@@ -54,7 +54,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -701,7 +700,7 @@ private fun NameRow(s: Session, vm: CanvasViewModel, control: ExportControl, tex
             EndCaretField(
                 typed,
                 onValueChange = { editing = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusLeft { commit() },
                 singleLine = true,
                 textStyle = TextStyle(color = ExportLook.text, fontSize = units(20f), fontFamily = Look.family),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -736,7 +735,7 @@ private fun FieldRow(s: Session, vm: CanvasViewModel, row: ExportItem, text: Str
                 EndCaretField(
                     typed,
                     onValueChange = { editing = it },
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusLeft { commit() },
                     singleLine = true,
                     textStyle = TextStyle(color = ExportLook.text, fontSize = units(14f), fontFamily = Look.family, textAlign = TextAlign.End),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -774,7 +773,7 @@ private fun BoxField(s: Session, vm: CanvasViewModel, b: ExportBox, modifier: Mo
                 EndCaretField(
                     typed,
                     onValueChange = { editing = it },
-                    modifier = Modifier.width(60.dp).focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
+                    modifier = Modifier.width(60.dp).focusRequester(focus).onFocusLeft { commit() },
                     singleLine = true,
                     textStyle = TextStyle(color = k.text, fontSize = units(14f), fontFamily = Look.family, textAlign = TextAlign.End),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),

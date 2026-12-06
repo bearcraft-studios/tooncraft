@@ -27,7 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -606,7 +605,7 @@ fun LoopPopover(s: Session, vm: CanvasViewModel, screenW: Float, screenH: Float,
                             ),
                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { commit() }),
                             modifier = Modifier.weight(1f).focusRequester(focus)
-                                .onFocusChanged { if (!it.isFocused && typed != null) commit() },
+                                .onFocusLeft { if (typed != null) commit() },
                         )
                     }
                 }
