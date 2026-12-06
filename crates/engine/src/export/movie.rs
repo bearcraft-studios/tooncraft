@@ -417,6 +417,11 @@ impl<W: Write + Seek> MovieWriter<W> {
         Ok(())
     }
 
+    /// The video samples written so far (a movie with none has no pictures).
+    pub fn frames(&self) -> usize {
+        self.samples.len()
+    }
+
     /// Writes the movie's index; the output back.
     pub fn finish(mut self) -> io::Result<W> {
         let data = self.pos - self.mdat_at - 8;

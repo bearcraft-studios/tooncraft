@@ -1535,7 +1535,32 @@ pub fn export_error_text(error: ExportError) -> String {
 /// Packs the folder at `folder` into a zip file at `out` (for sharing a sequence).
 #[uniffi::export]
 pub fn zip_folder(folder: String, out: String) -> Result<(), ExportError> {
-    export::zip_folder(Path::new(&folder), Path::new(&out)).map_err(ExportError::from)
+    let out = Path::new(&out);
+    let made =
+        export::zip_folder(Path::new(&folder), out).map_err(ExportError::from).and_then(|()| export::check_made(out));
+    if made.is_err() {
+        export::take_away(out, false);
+    }
+    made
+}
+
+/// What to tell before a job that won't fit in the `free` bytes where it writes starts (none when
+/// it fits).
+#[uniffi::export]
+pub fn export_space_short(info: crate::export::ExportJobInfo, free: u64) -> Option<String> {
+    export::space_short(&info, free)
+}
+
+/// A copy of what was made (`made` bytes) into the user's place checked: `copied` of it there.
+#[uniffi::export]
+pub fn export_check_copied(made: u64, copied: u64) -> Result<(), ExportError> {
+    export::check_copied(made, copied)
+}
+
+/// A failed export in words, with the free space (`free` bytes, if known) when it is short.
+#[uniffi::export]
+pub fn export_failure_text(error: ExportError, free: Option<u64>) -> String {
+    export::failure_text(&error, free)
 }
 
 /// The sizes the interfaces lay the sheet out by.

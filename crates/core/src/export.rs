@@ -1362,19 +1362,9 @@ impl ExportJob {
 
     /// Finishes the files; what was made.
     pub fn finish(mut self) -> Result<ExportResult, ExportError> {
-        match &mut self.output {
-            Output::Movie(m) => {
-                if let Some(m) = m.take() {
-                    m.finish()?;
-                }
-            }
-            Output::Gif(g) => {
-                if let Some(g) = g.take() {
-                    g.finish()?;
-                }
-            }
-            Output::Picture | Output::Folder | Output::ProjectFile => {}
-        }
+        let path = PathBuf::from(&self.result.path);
+        let ended = end_output(&mut self.output);
+        settle(&path, self.result.folder, ended)?;
         Ok(self.result)
     }
 
@@ -1382,7 +1372,130 @@ impl ExportJob {
     pub fn cancel(self) {
         let path = PathBuf::from(&self.result.path);
         drop(self.output);
-        let _ = if self.result.folder { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        take_away(&path, self.result.folder);
+    }
+}
+
+/// A job's writers ended: a movie that holds no pictures is an error, and what each buffered is
+/// written out and on the disk (a disk that filled up as it ended is told, not lost as the writer goes).
+fn end_output(output: &mut Output) -> Result<(), ExportError> {
+    match output {
+        Output::Movie(m) => match m.take() {
+            Some(m) if m.frames() == 0 => {
+                Err(ExportError::Video { reason: "the device's video encoder gave back no pictures".into() })
+            }
+            Some(m) => Ok(written(m.finish()?)?),
+            None => Ok(()),
+        },
+        Output::Gif(g) => match g.take() {
+            Some(g) => Ok(written(g.finish()?)?),
+            None => Ok(()),
+        },
+        Output::Picture | Output::Folder | Output::ProjectFile => Ok(()),
+    }
+}
+
+/// A writer's buffered tail written out, its output back (an error, where dropping it hid one).
+fn ended<W: std::io::Write>(out: BufWriter<W>) -> std::io::Result<W> {
+    out.into_inner().map_err(|e| e.into_error())
+}
+
+/// A file written whole and on the disk.
+fn written(out: BufWriter<File>) -> std::io::Result<()> {
+    ended(out)?.sync_all()
+}
+
+/// What a job left at `path` after it `ended`, checked as every export kind is: an error, or a file
+/// or folder that came out empty, takes it away.
+fn settle(path: &Path, folder: bool, ended: Result<(), ExportError>) -> Result<(), ExportError> {
+    let made = ended.and_then(|()| check_made(path));
+    if made.is_err() {
+        take_away(path, folder);
+    }
+    made
+}
+
+/// Whether `path` holds something: a file with bytes, or a folder with such a file somewhere in it.
+fn holds_bytes(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::read_dir(path).is_ok_and(|d| d.flatten().any(|e| holds_bytes(&e.path()))),
+        Ok(m) => m.len() > 0,
+        Err(_) => false,
+    }
+}
+
+/// What an export made at `path` checked before it is called made (the movie, the GIF, the picture,
+/// the sequence's folder or its zip, the project file): it must hold bytes.
+pub fn check_made(path: &Path) -> Result<(), ExportError> {
+    if holds_bytes(path) { Ok(()) } else { Err(ExportError::Write { reason: "the file came out empty".into() }) }
+}
+
+/// What an export left at `path` taken away (one failed or called off leaves nothing behind).
+pub fn take_away(path: &Path, folder: bool) {
+    let _ = if folder { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+}
+
+/// A copy of what was made (`made` bytes) into the user's place (the gallery, a folder picked)
+/// checked: all `copied` of it there.
+pub fn check_copied(made: u64, copied: u64) -> Result<(), ExportError> {
+    if made > 0 && copied == made {
+        Ok(())
+    } else {
+        Err(ExportError::Write { reason: format!("it was saved only in part ({copied} of {made} bytes)") })
+    }
+}
+
+/// About how many bytes a job writes: a movie at its bit rate (and its sound's), files at a byte a
+/// pixel (pictures packed as their formats do).
+pub fn estimated_bytes(info: &ExportJobInfo) -> u64 {
+    let steps = u64::from(info.steps.max(1));
+    match info.kind {
+        ExportJobKind::Video => {
+            let seconds = steps as f64 / f64::from(info.fps.max(1));
+            let bits = f64::from(info.bit_rate) + if info.audio { 128_000.0 } else { 0.0 };
+            (seconds * bits / 8.0) as u64
+        }
+        ExportJobKind::Files => steps * u64::from(info.width) * u64::from(info.height),
+    }
+}
+
+/// Room kept beyond a job's estimate (the system's own needs as it writes).
+const SPACE_MARGIN: u64 = 32 << 20;
+
+/// Under this much free, a failed export's words tell the free space.
+const LOW_SPACE: u64 = 1 << 30;
+
+/// An amount of bytes in words: `850 MB`, `1.2 GB`.
+fn amount(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MB", bytes >> 20)
+    }
+}
+
+/// What to tell before a job starts that won't fit in the `free` bytes where it writes (none when
+/// it fits).
+pub fn space_short(info: &ExportJobInfo, free: u64) -> Option<String> {
+    let need = estimated_bytes(info) + SPACE_MARGIN;
+    (need > free).then(|| {
+        format!(
+            "This export needs about {} of space, and only {} is free on this device. Free some space and try again.",
+            amount(need),
+            amount(free)
+        )
+    })
+}
+
+/// A failed export in words, with the free space (`free` bytes where it was written, if known) when
+/// it is short, the likely cause.
+pub fn failure_text(error: &ExportError, free: Option<u64>) -> String {
+    let text = error.to_string();
+    match (error, free) {
+        (ExportError::Write { .. } | ExportError::Video { .. }, Some(free)) if free < LOW_SPACE => {
+            format!("{text}. Only {} is free on this device: free some space and try again.", amount(free))
+        }
+        _ => text,
     }
 }
 
@@ -1745,5 +1858,134 @@ mod tests {
     fn bit_rates_follow_the_size() {
         assert_eq!(bit_rate(1920, 1080, 24), 9_953_280);
         assert_eq!(bit_rate(100, 100, 1), 1_000_000);
+    }
+}
+
+#[cfg(test)]
+mod made_checks {
+    use super::*;
+    use std::io::Write;
+
+    fn scratch(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("tc-made-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn a_movie_the_encoder_gave_no_pictures_is_an_error_and_leaves_no_file() {
+        let p = scratch("empty.mp4");
+        let movie = MovieWriter::new(BufWriter::new(File::create(&p).unwrap()), Container::Mp4, 16, 16, 24).unwrap();
+        let mut out = Output::Movie(Some(movie));
+        let made = settle(&p, false, end_output(&mut out));
+        assert!(matches!(made, Err(ExportError::Video { .. })), "{made:?}");
+        assert!(!p.exists(), "the empty movie is taken away");
+    }
+
+    #[test]
+    fn an_empty_file_is_an_error_and_is_taken_away() {
+        let p = scratch("empty.png");
+        File::create(&p).unwrap();
+        assert!(matches!(settle(&p, false, Ok(())), Err(ExportError::Write { .. })));
+        assert!(!p.exists());
+        // none at all is no export either
+        assert!(check_made(&p).is_err());
+        // one with bytes stays
+        std::fs::write(&p, b"picture").unwrap();
+        assert_eq!(settle(&p, false, Ok(())), Ok(()));
+        assert!(p.exists());
+        take_away(&p, false);
+    }
+
+    #[test]
+    fn a_folder_of_empty_files_is_an_error_and_one_with_a_picture_is_made() {
+        let dir = scratch("sequence");
+        std::fs::create_dir_all(dir.join("drawing")).unwrap();
+        File::create(dir.join("1.png")).unwrap();
+        File::create(dir.join("drawing").join("2.png")).unwrap();
+        assert!(settle(&dir, true, Ok(())).is_err());
+        assert!(!dir.exists(), "the empty folder is taken away");
+        std::fs::create_dir_all(dir.join("drawing")).unwrap();
+        std::fs::write(dir.join("drawing").join("2.png"), b"picture").unwrap();
+        assert_eq!(settle(&dir, true, Ok(())), Ok(()));
+        take_away(&dir, true);
+    }
+
+    #[test]
+    fn a_failed_step_takes_what_was_written_away() {
+        let p = scratch("half.gif");
+        std::fs::write(&p, b"GIF89a").unwrap();
+        let failed = Err(ExportError::Write { reason: "No space left on device".into() });
+        assert!(settle(&p, false, failed).is_err());
+        assert!(!p.exists());
+    }
+
+    /// A disk that is full as the writer's buffered tail goes out.
+    struct Full;
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("No space left on device"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_writer_failing_at_its_end_is_an_error_not_lost_as_it_goes() {
+        let mut out = BufWriter::new(Full);
+        out.write_all(b"the movie's index").unwrap();
+        assert!(ended(out).is_err());
+    }
+
+    #[test]
+    fn a_copy_into_the_users_place_is_checked_whole() {
+        assert_eq!(check_copied(10, 10), Ok(()));
+        assert!(check_copied(10, 4).is_err());
+        assert!(check_copied(0, 0).is_err(), "an empty copy is no save");
+    }
+
+    fn movie(steps: u32) -> ExportJobInfo {
+        ExportJobInfo {
+            kind: ExportJobKind::Video,
+            steps,
+            audio: true,
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            bit_rate: 9_953_280,
+        }
+    }
+
+    #[test]
+    fn an_export_that_wont_fit_is_told_before_it_starts() {
+        // 199 frames of a 1080p movie: about 10 MB
+        let mb = estimated_bytes(&movie(199)) >> 20;
+        assert!((9..=11).contains(&mb), "{mb} MB");
+        let told = space_short(&movie(199), 20 << 20).expect("20 MB free is short of it and the margin");
+        assert!(told.contains("only 20 MB is free"), "{told}");
+        assert_eq!(space_short(&movie(199), 1 << 30), None);
+        // 500 4K pictures in 1 GB
+        let pictures = ExportJobInfo {
+            kind: ExportJobKind::Files,
+            steps: 500,
+            audio: false,
+            width: 3840,
+            height: 2160,
+            fps: 24,
+            bit_rate: 0,
+        };
+        assert!(space_short(&pictures, 1 << 30).is_some());
+    }
+
+    #[test]
+    fn a_failure_with_little_space_free_says_how_much() {
+        let e = ExportError::Write { reason: "No space left on device".into() };
+        let told = failure_text(&e, Some(400 << 20));
+        assert!(told.starts_with("The export couldn't be written") && told.contains("Only 400 MB is free"), "{told}");
+        assert_eq!(failure_text(&e, Some(10 << 30)), e.to_string());
+        assert_eq!(failure_text(&e, None), e.to_string());
+        assert_eq!(failure_text(&ExportError::Cancelled, Some(0)), ExportError::Cancelled.to_string());
     }
 }

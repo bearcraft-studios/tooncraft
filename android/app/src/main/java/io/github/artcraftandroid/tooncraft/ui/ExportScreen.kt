@@ -89,7 +89,10 @@ import io.github.artcraftandroid.tooncraft.core.ExportResult
 import io.github.artcraftandroid.tooncraft.core.ExportRowKind
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.exportCheckCopied
 import io.github.artcraftandroid.tooncraft.core.exportErrorText
+import io.github.artcraftandroid.tooncraft.core.exportFailureText
+import io.github.artcraftandroid.tooncraft.core.exportSpaceShort
 import io.github.artcraftandroid.tooncraft.core.exportLayout
 import io.github.artcraftandroid.tooncraft.core.exportOverlay
 import io.github.artcraftandroid.tooncraft.core.exportSizes
@@ -257,7 +260,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
             Thread {
                 val failed = runCatching {
                     val out = resolver.openOutputStream(uri, "wt") ?: error("the place picked can't be written")
-                    out.use { o -> file.inputStream().use { it.copyTo(o) } }
+                    out.use { o -> file.inputStream().use { exportCheckCopied(file.length().toULong(), it.copyTo(o).toULong()) } }
                 }.exceptionOrNull()
                 if (failed != null) runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
                 vm.post {
@@ -266,7 +269,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                         made = null
                     } else {
                         io.github.artcraftandroid.tooncraft.RunLog.failed("saving the export", failed)
-                        alert = Triple("Export", failed.message ?: failed.toString(), listOf("OK" to false))
+                        alert = Triple("Export", failureText(failed, context.cacheDir.usableSpace), listOf("OK" to false))
                     }
                 }
             }.start()
@@ -291,7 +294,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                     made = null
                 } else {
                     io.github.artcraftandroid.tooncraft.RunLog.failed("saving the export to the gallery", failed)
-                    alert = Triple("Export", failed.message ?: failed.toString(), listOf("OK" to false))
+                    alert = Triple("Export", failureText(failed, context.cacheDir.usableSpace), listOf("OK" to false))
                 }
             }
         }.start()
@@ -323,6 +326,13 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
             s.exportStart(folder.absolutePath)
         } catch (e: ExportException) {
             alert = Triple("Export", exportErrorText(e), listOf("OK" to false))
+            return
+        }
+        // one that won't fit in the free space is told before it starts, not after minutes of work
+        val short = exportSpaceShort(info, folder.usableSpace.toULong())
+        if (short != null) {
+            s.exportCancel()
+            alert = Triple("Export", short, listOf("OK" to false))
             return
         }
         val running = Job(info.steps.toInt())
@@ -364,7 +374,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                     s.exportCancel()
                     if (e !is ExportException.Cancelled) {
                         io.github.artcraftandroid.tooncraft.RunLog.failed("exporting", e)
-                        val text = if (e is ExportException) exportErrorText(e) else (e.message ?: "The export stopped on an error the system gave no reason for (${e.javaClass.simpleName}).")
+                        val text = failureText(e, folder.usableSpace)
                         io.github.artcraftandroid.tooncraft.core.logLine(io.github.artcraftandroid.tooncraft.core.LogLevel.ERROR, "export", "failed: $text")
                         alert = Triple("Export", text, listOf("OK" to false))
                     }
@@ -496,13 +506,18 @@ private fun saveToGallery(resolver: ContentResolver, file: File, result: ExportR
     val uri = resolver.insert(place, values) ?: error("the gallery didn't take it")
     try {
         val out = resolver.openOutputStream(uri, "w") ?: error("the gallery can't be written")
-        out.use { o -> file.inputStream().use { it.copyTo(o) } }
+        out.use { o -> file.inputStream().use { exportCheckCopied(file.length().toULong(), it.copyTo(o).toULong()) } }
         resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     } catch (e: Exception) {
         resolver.delete(uri, null, null)
         throw e
     }
 }
+
+/** A failed export or save in words: the core's, with the free space ([free] bytes) when it is short. */
+private fun failureText(e: Throwable, free: Long): String =
+    if (e is ExportException) exportFailureText(e, free.toULong())
+    else (e.message ?: "The export stopped on an error the system gave no reason for (${e.javaClass.simpleName}).")
 
 /** The file to hand out for what was made: a sequence's folder as its zip. */
 private fun shareFile(result: ExportResult): File? {
