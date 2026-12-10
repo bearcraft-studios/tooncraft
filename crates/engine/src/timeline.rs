@@ -76,6 +76,16 @@ impl AnimationLayer {
         }
     }
 
+    /// Lengthens drawing `index` by `by` frames and moves every drawing after it along as far, the
+    /// gaps between them kept (Extend on a drawing).
+    pub fn extend_moving_later(&mut self, index: usize, by: u32) {
+        let Some(end) = self.drawings.get(index).map(Drawing::end) else { return };
+        self.push_from(end.saturating_add(1), by);
+        if let Some(d) = self.drawings.get_mut(index) {
+            d.length = d.length.saturating_add(by);
+        }
+    }
+
     /// Takes drawing `index` off the row, leaving its frames empty.
     pub fn remove(&mut self, index: usize) -> Option<Drawing> {
         (index < self.drawings.len()).then(|| self.drawings.remove(index))

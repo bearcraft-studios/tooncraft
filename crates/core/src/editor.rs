@@ -4481,8 +4481,8 @@ impl Editor {
         self.quick_delete_rows = rows;
     }
 
-    /// Lengthens the drawing on the current frame of each selected row by a frame (the later ones
-    /// pushed along when the next frame is taken). On an empty frame the drawing before stretches
+    /// Lengthens the drawing on the current frame of each selected row by a frame, every later
+    /// drawing on the row moving along a frame (the gaps kept). On an empty frame the drawing before stretches
     /// to it; with none before, a new drawing fills the row from its first frame to it. One undo
     /// step. With a sound row among the selected rows, nothing: pieces of sound keep their lengths
     /// and no drawing goes on a sound row.
@@ -4501,7 +4501,7 @@ impl Editor {
                     .then(|| e.project.new_drawing(1, frame));
                 let Some(row) = e.clip_mut().and_then(|c| c.layers.get_mut(k)) else { continue };
                 if let Some(i) = row.drawing_at(frame) {
-                    row.extend(i, 1);
+                    row.extend_moving_later(i, 1);
                 } else if let Some((i, end)) =
                     row.drawing_before(frame).and_then(|i| row.drawings.get(i).map(|d| (i, d.end())))
                 {

@@ -2218,6 +2218,33 @@ mod tests {
         assert_eq!(beside(&e), none());
     }
 
+    #[test]
+    fn extend_on_a_drawing_moves_every_later_drawing_along_a_frame_with_the_gaps_kept() {
+        let mut e = editor();
+        // R1: A[1] B[2-3] gap C[5] gap D[8-9]
+        let row = &mut e.clip_mut().unwrap().layers[0];
+        row.drawings.truncate(2);
+        for (s, n) in [(5, 1), (8, 2)] {
+            let d = e.project.new_drawing(s, n);
+            e.clip_mut().unwrap().layers[0].drawings.push(d);
+        }
+        assert_eq!(spans(&e)[0], [(1, 1), (2, 2), (5, 1), (8, 2)]);
+        // on B's last frame: B grows to frame 4, C and D a frame along though the frame was free
+        e.go_to_frame(3);
+        assert!(e.extend_drawing());
+        assert_eq!(spans(&e)[0], [(1, 1), (2, 3), (6, 1), (9, 2)]);
+        // on A: B, C and D a frame along again
+        e.go_to_frame(1);
+        assert!(e.extend_drawing());
+        assert_eq!(spans(&e)[0], [(1, 2), (3, 3), (7, 1), (10, 2)]);
+        // on an empty frame after C: C stretches to it, D stays
+        e.go_to_frame(8);
+        assert!(e.extend_drawing());
+        assert_eq!(spans(&e)[0], [(1, 2), (3, 3), (7, 2), (10, 2)]);
+        // the other rows untouched
+        assert_eq!(spans(&e)[1], [(1, 1), (2, 2), (4, 1)]);
+    }
+
     /// One row with one drawing over frames 1 to `length`, chosen (the row selected on frame 1).
     fn one_drawing(length: u32) -> Editor {
         drawing_at(1, length)
