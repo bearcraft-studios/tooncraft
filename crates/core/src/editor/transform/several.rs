@@ -27,14 +27,16 @@ pub(in crate::editor) struct Part {
 }
 
 /// The box round several things: what it frames, the box (canvas units), how the gesture has moved
-/// it since, and each part's transform as the box last left it (any other change makes the box
-/// again, upright round them).
+/// it since, and each part's transform and box on the canvas as the box last left them (any other
+/// change, a part drawn on, undone or showing another drawing among them, makes the box again,
+/// upright round them).
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::editor) struct MultiBox {
     pub parts: Vec<Part>,
     pub bounds: [f32; 4],
     pub transform: Transform,
     pub left: Vec<Transform>,
+    pub shown: Vec<Option<[f32; 4]>>,
 }
 
 /// A part as it is on the frame: its transform there (keys over plain values), the map from its
@@ -156,23 +158,28 @@ impl Editor {
     /// The box round `parts`: kept while they are as it left them, else made again round them.
     pub(super) fn multi_framed(&mut self, parts: &[Part]) -> Option<Framed> {
         let nows: Vec<Transform> = parts.iter().map(|p| self.part_now(*p).map(|n| n.now)).collect::<Option<_>>()?;
-        let kept =
-            self.xf.multi.as_ref().filter(|m| m.parts == parts && m.left == nows).map(|m| (m.bounds, m.transform));
+        // (each part's box as it shows now: one drawn on or undone with no transform changed, or a
+        // group of rows showing other drawings on another frame, makes the box again)
+        let shown: Vec<Option<[f32; 4]>> = parts.iter().map(|p| self.part_box(*p)).collect();
+        let kept = self
+            .xf
+            .multi
+            .as_ref()
+            .filter(|m| m.parts == parts && m.left == nows && m.shown == shown)
+            .map(|m| (m.bounds, m.transform));
         let (bounds, mut transform) = match kept {
             Some(k) => k,
             None => {
                 let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-                for p in parts {
-                    if let Some([x0, y0, x1, y1]) = self.part_box(*p) {
-                        b = [b[0].min(x0), b[1].min(y0), b[2].max(x1), b[3].max(y1)];
-                    }
+                for [x0, y0, x1, y1] in shown.iter().flatten() {
+                    b = [b[0].min(*x0), b[1].min(*y0), b[2].max(*x1), b[3].max(*y1)];
                 }
                 if !(b.iter().all(|v| v.is_finite()) && b[0] < b[2] && b[1] < b[3]) {
                     self.xf.multi = None;
                     return None;
                 }
                 let t = Transform { auto_pivot: false, ..Transform::still_at(middle(b)) };
-                self.xf.multi = Some(MultiBox { parts: parts.to_vec(), bounds: b, transform: t, left: nows });
+                self.xf.multi = Some(MultiBox { parts: parts.to_vec(), bounds: b, transform: t, left: nows, shown });
                 (b, t)
             }
         };
@@ -205,9 +212,11 @@ impl Editor {
     pub(super) fn keep_multi(&mut self, t: Transform) {
         let Some(parts) = self.xf.multi.as_ref().map(|m| m.parts.clone()) else { return };
         let nows: Option<Vec<Transform>> = parts.iter().map(|p| self.part_now(*p).map(|n| n.now)).collect();
+        let shown: Vec<Option<[f32; 4]>> = parts.iter().map(|p| self.part_box(*p)).collect();
         if let (Some(m), Some(nows)) = (self.xf.multi.as_mut(), nows) {
             m.transform = t;
             m.left = nows;
+            m.shown = shown;
         }
     }
 
@@ -445,5 +454,37 @@ mod tests {
         // a locked one: no box
         e.project.scenes[0].layers[1].locked = true;
         assert!(e.transform_gizmo().is_none());
+    }
+
+    #[test]
+    fn the_box_round_several_takes_in_what_is_drawn_on_them_undone_and_redone() {
+        let mut e = editor();
+        // pivots that stay where they are as the layers are drawn on (put by hand), so no
+        // transform changes with the drawing
+        for l in &mut e.project.scenes[0].layers[0].drawings[0].layers {
+            l.transform.auto_pivot = false;
+        }
+        swipe_layer(&mut e, 1);
+        let box_of = |e: &mut Editor| {
+            let g = e.transform_gizmo().unwrap();
+            (g.corners[0].x, g.corners[0].y, g.corners[2].x, g.corners[2].y)
+        };
+        assert_eq!(box_of(&mut e), (40.0, 40.0, 120.0, 60.0));
+        // more drawn on the chosen layer with the brush, right of and below the box, both layers
+        // still selected, then the transform tool taken up again
+        e.tap_tool(Tool::Brush);
+        assert!(e.stroke_begin(Vec2::new(150.0, 80.0), 1.0));
+        e.stroke_to(Vec2::new(160.0, 85.0), 1.0);
+        e.stroke_to(Vec2::new(170.0, 90.0), 1.0);
+        e.stroke_end();
+        e.tap_tool(Tool::Pointer);
+        assert!(e.transforms_several());
+        let drawn = box_of(&mut e);
+        assert!(drawn.0 == 40.0 && drawn.1 == 40.0 && drawn.2 > 165.0 && drawn.3 > 85.0, "{drawn:?}");
+        // undone: round the squares alone again; redone: round the stroke too
+        assert!(e.undo());
+        assert_eq!(box_of(&mut e), (40.0, 40.0, 120.0, 60.0));
+        assert!(e.redo());
+        assert_eq!(box_of(&mut e), drawn);
     }
 }
