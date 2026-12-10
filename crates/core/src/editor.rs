@@ -5640,6 +5640,7 @@ impl Editor {
         self.liquify_update_preview();
         self.show_symbols();
         let cap = tooncraft_engine::effects::render::cap(self.effect_quality);
+        self.hold_bends();
         match open_clip_of(&self.project, self.scene, self.entered.last().map(|e| e.clip)) {
             Some(clip) if self.effects_shown() => self.effects.update(clip, self.frame, cap, &self.project.file),
             // hidden: their pictures put aside for when they show again

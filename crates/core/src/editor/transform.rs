@@ -1842,6 +1842,16 @@ impl Editor {
         }
     }
 
+    /// Bends by bones held while the transform tool is pressed (see
+    /// `EffectCache::hold_bends`): whether that changed (let go, the held layers are bent again
+    /// where they lie).
+    pub(super) fn hold_bends(&mut self) -> bool {
+        let hold = self.transform_pressing();
+        let changed = self.effects.holds_bends() != hold;
+        self.effects.hold_bends(hold);
+        changed
+    }
+
     pub(super) fn transform_pressing(&self) -> bool {
         self.xf.drag.is_some()
             || self.xf.pick.is_some()

@@ -162,6 +162,9 @@ impl Editor {
         self.take_context_made();
         let context_away = self.ask_context();
         let place = (self.scene, self.open_symbol(), self.frame);
+        if self.hold_bends() {
+            self.pictures_current = None;
+        }
         // the last frame's pictures all there for the same (the view moved since, or nothing):
         // nothing to make, nor to copy the project for
         let reused = self.pictures_current == Some((self.kept, self.shown_revision, place));

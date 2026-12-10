@@ -25,6 +25,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::render::FullPicture;
 use super::timing::{self, EffectTime, Owner};
@@ -275,6 +276,10 @@ fn full_key(key: &Key) -> FullKey {
 /// [`EffectCache::set_budget`]).
 pub const KEPT_BYTES: u64 = 512 << 20;
 
+/// A layer whose bend by bones took this long or longer (a frame of a 60 Hz screen) is held bent
+/// as it was while the transform tool drags it (see [`EffectCache::hold_bends`]).
+pub const LIVE_BEND_MOST: Duration = Duration::from_millis(16);
+
 /// A picture made for a frame shown before, kept while what it shows is out of sight: what it was
 /// made from, the picture, the scene frame it was made for, the memory it holds, and when it was
 /// kept (a count).
@@ -313,6 +318,13 @@ pub struct EffectCache {
     length: u32,
     /// What each effect run took since they were last asked for (see [`EffectCache::take_times`]).
     times: Vec<EffectTime>,
+    /// Whether bends are held (see [`EffectCache::hold_bends`]), and each held layer's map into
+    /// its rig's space as the hold found it.
+    hold: bool,
+    held_maps: HashMap<Id, Affine>,
+    /// The last picture made of each layer bent by bones: what it took to make, and the layer's
+    /// map into its rig's space it was bent at.
+    bent_last: HashMap<Id, (Duration, Affine)>,
     /// How many pictures were drawn at full size, and how many pictures effects made (for the
     /// tests).
     #[cfg(test)]
@@ -351,6 +363,9 @@ impl EffectCache {
             frame: 1,
             length: 1,
             times: Vec::new(),
+            hold: false,
+            held_maps: HashMap::new(),
+            bent_last: HashMap::new(),
             #[cfg(test)]
             draws: 0,
             #[cfg(test)]
@@ -373,6 +388,42 @@ impl EffectCache {
     /// Whether it holds no picture at all (nothing it was brought up to date for has effects).
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.kept.is_empty() && self.full.is_empty()
+    }
+
+    /// Holds bends while `hold` (a drag of the transform tool under way): a layer bent by bones
+    /// whose last bend took [`LIVE_BEND_MOST`] or longer is bent as it lay when the hold found it,
+    /// that picture carried as the layer moves, scales or turns, and bent where it lies once the
+    /// hold ends. A layer bent quicker is bent again wherever it goes. (A layer moved within a rig's
+    /// reach was bent again at every move of the drag: on a phone, the frames came a second apart.)
+    pub fn hold_bends(&mut self, hold: bool) {
+        self.hold = hold;
+        if !hold {
+            self.held_maps.clear();
+        }
+    }
+
+    /// Whether bends are held (see [`EffectCache::hold_bends`]).
+    pub fn holds_bends(&self) -> bool {
+        self.hold
+    }
+
+    /// Layer `id`'s bend `bend` (in its own space): while bends are held and its last bend was
+    /// slow (see [`EffectCache::hold_bends`]), as the layer lay in its rig's space in the picture
+    /// shown as the hold began (a rig moving with the layer leaves that the same, one it moves
+    /// within doesn't; the first frame of a drag may come after its first moves).
+    fn held_bend(&mut self, id: Id, bend: Option<Bend>) -> Option<Bend> {
+        let bend = bend?;
+        let Some(&(took, shown)) = self.bent_last.get(&id) else { return Some(bend) };
+        if !(self.hold && took >= LIVE_BEND_MOST) {
+            return Some(bend);
+        }
+        let to_rig = *self.held_maps.entry(id).or_insert(shown);
+        if to_rig == bend.to_rig {
+            return Some(bend);
+        }
+        // (the map came from a bend made: it turns back)
+        let Bend { rig, pose, pulls, .. } = bend;
+        Bend::new(rig, pose, pulls, to_rig)
     }
 
     /// Lets go of the pictures drawn at the quality's full size (each can be large): drawn again
@@ -562,6 +613,8 @@ impl EffectCache {
             }
         }
         self.made_at.retain(|id, _| live.contains(id));
+        self.bent_last.retain(|id, _| live.contains(id));
+        self.held_maps.retain(|id, _| live.contains(id));
         self.carried.retain(|id, _| live.contains(id));
         self.full.retain(|id, _| live.contains(id));
         let held = ids_in(clip);
@@ -799,21 +852,26 @@ impl EffectCache {
 
     /// Layer `l`'s effects drawing at `local` (at `at`), and the bend of the bones reaching it: the
     /// first shown Mesh or Warp effect takes the bones for its points (the layer itself is then
-    /// left as it is); else see [`EffectCache::bones_of`].
+    /// left as it is); else see [`EffectCache::bones_of`]. Last, when bones bend it either way, its
+    /// map into the rig's space it is bent at.
     fn effects_of(
         &mut self,
         scene: &Scene<'_>,
         at: &InScene<'_>,
         l: &DrawingLayer,
         local: i64,
-    ) -> (Vec<EffectKind>, Option<Bend>) {
+    ) -> (Vec<EffectKind>, Option<Bend>, Option<Affine>) {
         let Some(target) = l.effects.iter().find(|e| e.visible && bends_points(e)) else {
-            return (drawn_at(&l.effects, local), self.bones_of(scene, at, l));
+            let bend = self.bones_of(scene, at, l);
+            let bent = bend.as_ref().map(|b| b.to_rig);
+            return (drawn_at(&l.effects, local), bend, bent);
         };
         let bend = at.effect_bend(scene.ids, target.id).and_then(|(_, bend)| {
             let (row, time) = (scene.clip.layers.get(at.row)?, scene.times.get(at.row)?.as_ref()?);
             bend.in_space(row.world_at(l, time, at.local(), scene.clip.fps, true))
         });
+        let bend = self.held_bend(l.id, bend);
+        let bent = bend.as_ref().map(|b| b.to_rig);
         let effects = l
             .effects
             .iter()
@@ -833,7 +891,7 @@ impl EffectCache {
             })
             .filter(|k| !k.is_identity())
             .collect();
-        (effects, None)
+        (effects, None, bent)
     }
 
     /// Where the bones reaching layer `l` (at `at`) carry it: a text or symbol layer placed (kept
@@ -848,7 +906,8 @@ impl EffectCache {
             return None;
         }
         let (row, time) = (scene.clip.layers.get(at.row)?, scene.times.get(at.row)?.as_ref()?);
-        bend.in_space(row.world_at(l, time, at.local(), scene.clip.fps, true))
+        let bend = bend.in_space(row.world_at(l, time, at.local(), scene.clip.fps, true));
+        self.held_bend(l.id, bend)
     }
 
     fn update_row(&mut self, scene: &Scene<'_>, r: usize, d: &Drawing, cap: u32, live: &mut HashSet<Id>) {
@@ -861,7 +920,7 @@ impl EffectCache {
             // vector or path layer's points before them; a text or symbol layer carried whole; or,
             // with a Mesh or Warp effect, only that effect's points
             let at = InScene { clip: scene.clip, times: scene.times, row: r, drawing: d, layer: i };
-            let (effects, bend) = self.effects_of(scene, &at, l, local);
+            let (effects, bend, bent) = self.effects_of(scene, &at, l, local);
             // (its frame with effects carried, if it had one: kept below while it is the same)
             let was_carried = self.carried.remove(&l.id);
             // a pixel layer whose only effect drawing is a mesh too small to draw shows nothing
@@ -946,19 +1005,20 @@ impl EffectCache {
                 let papered = paper.map(|p| crate::symbol::over_paper(&l.pixels, p));
                 let own = papered.as_ref().unwrap_or(&l.pixels);
                 let size = (l.pixels.width(), l.pixels.height());
-                let bent =
+                let started = Instant::now();
+                let bent_art =
                     key.bend.as_ref().filter(|_| !l.is_pixel()).and_then(|b| bones::vector::bent_art(l.shapes()?, b));
                 let linear = [m.a, m.b, m.c, m.d];
                 // shapes and text under a pixelate, halftone, perspective, mesh or warp are worked
                 // on at the quality's full size (drawn there once while only the effects change)
                 let full = render::needs_full_size(&key.effects);
-                let art = bent.as_ref().or_else(|| l.shapes()).filter(|_| full);
+                let art = bent_art.as_ref().or_else(|| l.shapes()).filter(|_| full);
                 let text = l.text.as_ref().filter(|_| full && art.is_none());
                 let (made, list) = timing::timed(|| match (art, text) {
                     (None, None) => {
                         // drawn past the picture's edges as far as it reaches, as the shapes unbent
                         // are: a bone may carry a shape out of its layer's own box
-                        let shaped = bent.as_ref().map(|art| art.render_reaching(size.0, size.1));
+                        let shaped = bent_art.as_ref().map(|art| art.render_reaching(size.0, size.1));
                         let made = render::apply(shaped.as_ref().unwrap_or(own), &key.effects, cap, linear);
                         match &key.bend {
                             Some(bend) if l.is_pixel() => {
@@ -997,6 +1057,9 @@ impl EffectCache {
                     }
                 });
                 self.entries.insert(l.id, (key, made));
+                if let Some(map) = bent {
+                    self.bent_last.insert(l.id, (started.elapsed(), map));
+                }
                 timing::keep(&mut self.times, Owner::Layer, &l.name, list);
             }
         }
