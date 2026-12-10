@@ -381,6 +381,141 @@ fn a_vector_stroke_under_way_past_100_percent_shows_on_every_frame() {
     assert!(red(&after, 175.0, 100.0) < 128 && red(&after, 40.0, 40.0) < 128, "the line and the square, lifted");
 }
 
+/// A tester's vector strokes flickered: as one lifted, the shapes it merged into vanished for a few
+/// frames. Strokes of each vector brush laid over a shape at 70 % and 200 %, a frame drawn every
+/// few samples and for a while after the lift: the shape and, once lifted, the stroke show in every
+/// frame.
+#[test]
+fn vector_strokes_never_hide_the_shapes_they_are_laid_on_as_they_lift() {
+    use tooncraft_engine::brush::BrushMode;
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (512, 512);
+    let mut trouble = Vec::new();
+    for mode in [BrushMode::VectorShape, BrushMode::VectorStroke] {
+        for zoom in [0.7, 2.0] {
+            let p = vector_project((256, 256), &[([20.0, 20.0, 60.0, 60.0], 0x000000)]);
+            let s = session_at(p, size, zoom);
+            assert!(s.open_brush_editor());
+            s.with(|st| st.editor.edit_brush(|b| b.working.mode = mode));
+            s.close_brush_editor(true);
+            s.with(|st| st.editor.set_colour(Rgba::BLACK));
+            let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            let out = target(&gpu, size);
+            until_settled(&s, &gpu, &mut r, &out, size);
+            let m = s.view_map();
+            let screen = |x: f32, y: f32| Vec2::new(m[0] * x + m[4], m[3] * y + m[5]);
+            let red = |px: &[u8], x: f32, y: f32| {
+                let p = screen(x, y);
+                px[((p.y as u32 * size.0 + p.x as u32) * 4) as usize]
+            };
+            let (mut frames, mut hidden, mut unlaid) = (0, 0, 0);
+            let mut look = |r: &mut Renderer, lifted: bool| {
+                frame(&s, &gpu, r, &out, size);
+                let px = read_texture(&gpu, &out, size.0, size.1).unwrap();
+                frames += 1;
+                hidden += usize::from(red(&px, 28.0, 52.0) > 128);
+                unlaid += usize::from(lifted && red(&px, 100.0, 40.0) > 128);
+            };
+            // strokes from inside the shape out to the right, two in a row
+            for k in 0..2 {
+                let y = 40.0 + 6.0 * k as f32;
+                s.with(|st| assert!(st.editor.stroke_begin(screen(40.0, y), 1.0)));
+                for i in 1..=40 {
+                    s.with(|st| st.editor.stroke_to(screen(40.0 + 2.0 * i as f32, y), 1.0));
+                    if i % 4 == 0 {
+                        look(&mut r, false);
+                    }
+                }
+                s.with(|st| st.editor.stroke_end());
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(8));
+                    look(&mut r, true);
+                }
+            }
+            eprintln!(
+                "{mode:?} at {zoom}: of {frames} frames, {hidden} without the shape, {unlaid} lifted without the stroke"
+            );
+            if hidden + unlaid > 0 {
+                trouble.push(format!(
+                    "{mode:?} at {zoom}: {hidden} frames without the shape, {unlaid} without the stroke"
+                ));
+            }
+        }
+    }
+    assert!(trouble.is_empty(), "{trouble:#?}");
+}
+
+/// As [`vector_strokes_never_hide_the_shapes_they_are_laid_on_as_they_lift`] with the system short
+/// of memory around each lift (a tablet's log said so every few seconds): the GPU's textures kept
+/// only to draw quicker and the session's caches let go of during the stroke, just before it lifts
+/// and just after.
+#[test]
+fn vector_strokes_never_hide_the_shapes_they_are_laid_on_when_memory_runs_short() {
+    use tooncraft_engine::brush::BrushMode;
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (512, 512);
+    let mut trouble = Vec::new();
+    for mode in [BrushMode::VectorShape, BrushMode::VectorStroke] {
+        for zoom in [0.7, 1.0, 2.0] {
+            let p = vector_project((256, 256), &[([20.0, 20.0, 60.0, 60.0], 0x000000)]);
+            let s = session_at(p, size, zoom);
+            assert!(s.open_brush_editor());
+            s.with(|st| st.editor.edit_brush(|b| b.working.mode = mode));
+            s.close_brush_editor(true);
+            s.with(|st| st.editor.set_colour(Rgba::BLACK));
+            let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            let out = target(&gpu, size);
+            until_settled(&s, &gpu, &mut r, &out, size);
+            let m = s.view_map();
+            let screen = |x: f32, y: f32| Vec2::new(m[0] * x + m[4], m[3] * y + m[5]);
+            let red = |px: &[u8], x: f32, y: f32| {
+                let p = screen(x, y);
+                px[((p.y as u32 * size.0 + p.x as u32) * 4) as usize]
+            };
+            let (mut frames, mut hidden, mut unlaid) = (0, 0, 0);
+            let mut look = |r: &mut Renderer, lifted: bool| {
+                frame(&s, &gpu, r, &out, size);
+                let px = read_texture(&gpu, &out, size.0, size.1).unwrap();
+                frames += 1;
+                hidden += usize::from(red(&px, 28.0, 52.0) > 128);
+                unlaid += usize::from(lifted && red(&px, 100.0, 40.0) > 128);
+            };
+            let short = |r: &mut Renderer| {
+                let _ = s.trim_memory(15);
+                let _ = r.trim();
+            };
+            for k in 0..2 {
+                let y = 40.0 + 6.0 * k as f32;
+                s.with(|st| assert!(st.editor.stroke_begin(screen(40.0, y), 1.0)));
+                for i in 1..=40 {
+                    s.with(|st| st.editor.stroke_to(screen(40.0 + 2.0 * i as f32, y), 1.0));
+                    if i == 20 || i == 40 {
+                        short(&mut r);
+                    }
+                    if i % 4 == 0 {
+                        look(&mut r, false);
+                    }
+                }
+                s.with(|st| st.editor.stroke_end());
+                short(&mut r);
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(8));
+                    look(&mut r, true);
+                }
+            }
+            eprintln!(
+                "{mode:?} at {zoom}, short of memory: of {frames} frames, {hidden} without the shape, {unlaid} lifted without the stroke"
+            );
+            if hidden + unlaid > 0 {
+                trouble.push(format!(
+                    "{mode:?} at {zoom}: {hidden} frames without the shape, {unlaid} without the stroke"
+                ));
+            }
+        }
+    }
+    assert!(trouble.is_empty(), "{trouble:#?}");
+}
+
 /// How many neighbouring pixels of rows `ys` within `xs` are alike and part way between the paper
 /// and the ink: an edge shown as the canvas's pixels scaled up (blocky) shows such pairs.
 fn alike_pairs(px: &[u8], width: u32, ys: &[u32], xs: std::ops::Range<u32>) -> usize {
