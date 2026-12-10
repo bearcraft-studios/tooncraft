@@ -129,30 +129,34 @@ impl Smoother {
         }
     }
 
-    /// From where the smoothing reached to `pen` along the end's curve, in `steps` steps.
+    /// From where the smoothing reached to `pen` along the end's curve, in `steps` steps; with
+    /// fewer than three smoothed places known, straight to the pen.
+    ///
+    /// The curve's way is read from the smoothed place two back (`r2`): the line's way now runs
+    /// from it, its way before from the oldest place kept to it, and the way to the pen from it.
+    /// It leaves toward a point `pull` ahead along the line's way and bends half as far toward it as
+    /// a quadratic through that point would: `start (1 - t) + pull t (1 - t) + pen t²`.
     fn curve_to(&self, pen: Sample, steps: usize) -> Vec<Sample> {
         let Some(&from) = self.recent.back() else { return Vec::new() };
         let start = Vec2::new(from.x, from.y);
         let end = Vec2::new(pen.x, pen.y);
-        let gap = end - start;
-        let length = gap.length();
+        let length = (end - start).length();
         if length.is_nan() || length <= 1e-3 {
             return Vec::new();
         }
-        let to_pen = gap.normalized_or(Vec2::ZERO);
-        // the line's way now, and over its last few places
-        let back = |k: usize| self.recent.iter().rev().nth(k).map(|q| Vec2::new(q.x, q.y));
-        let now = back(1).map_or(to_pen, |b| (start - b).normalized_or(to_pen));
-        let over = self.recent.front().map_or(now, |q| (start - Vec2::new(q.x, q.y)).normalized_or(now));
-        let last_step = back(1).map_or(0.0, |b| start.distance(b));
-        let near = if last_step > 0.0 { 1.0 - (length / (200.0 * last_step)).min(1.0) } else { 0.0 };
+        let Some(r2) = self.recent.iter().rev().nth(2).map(|q| Vec2::new(q.x, q.y)) else { return vec![pen] };
+        let oldest = self.recent.front().map_or(r2, |q| Vec2::new(q.x, q.y));
+        let to_pen = (end - r2).normalized_or(Vec2::ZERO);
+        let now = (start - r2).normalized_or(to_pen);
+        let over = (r2 - oldest).normalized_or(now);
+        let step = start.distance(r2);
+        let near = if step > 0.0 { 1.0 - (length / (200.0 * step)).min(1.0) } else { 0.0 };
         let reach = self.k + (1.0 - self.k) * near * (1.0 + over.dot(to_pen)) / 2.0;
-        let control = start + now * (length * reach.clamp(0.0, 1.0));
+        let pull = start + now * (length * reach.clamp(0.0, 1.0));
         (1..=steps)
             .map(|i| {
                 let t = i as f32 / steps as f32;
-                let u = 1.0 - t;
-                let at = start * (u * u) + control * (2.0 * u * t) + end * (t * t);
+                let at = start * (1.0 - t) + pull * (t * (1.0 - t)) + end * (t * t);
                 let pressure = from.pressure + (pen.pressure - from.pressure) * t.powf(1.6);
                 Sample { x: at.x, y: at.y, pressure, ..pen }
             })
@@ -375,5 +379,67 @@ mod tests {
         // at the pen already: nothing
         let (s, out) = run(0.5, false, 0.0, 50);
         assert!(s.tail(*out.last().unwrap()).is_empty());
+    }
+
+    /// The end's curve after a pen running right `step` px a sample at `smoothing`, the pen then
+    /// lifted `aside` px off the line's way: the smoother, the curve, and where its rule puts each
+    /// of its points (worked out here from the smoothed places).
+    fn curve_after(smoothing: f32, step: f32, aside: f32) -> (Smoother, Vec<Sample>, Vec<Vec2>) {
+        let (s, out) = run(smoothing, false, step, 400);
+        let pen_at = Vec2::new(399.0 * step, aside);
+        let curve = s.catch_up(Sample::new(pen_at.x, pen_at.y, 1.0));
+        let last = out[399];
+        let start = Vec2::new(last.x, last.y);
+        let places: Vec<Vec2> = s.recent.iter().map(|q| Vec2::new(q.x, q.y)).collect();
+        let r2 = places[places.len() - 3];
+        let (now, over, to_pen) = (
+            (start - r2).normalized_or(Vec2::ZERO),
+            (r2 - places[0]).normalized_or(Vec2::ZERO),
+            (pen_at - r2).normalized_or(Vec2::ZERO),
+        );
+        let length = start.distance(pen_at);
+        let near = 1.0 - (length / (200.0 * start.distance(r2))).min(1.0);
+        let reach = s.k + (1.0 - s.k) * near * (1.0 + over.dot(to_pen)) / 2.0;
+        let pull = start + now * (length * reach);
+        let n = curve.len();
+        let rule = (1..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                start * (1.0 - t) + pull * (t * (1.0 - t)) + pen_at * (t * t)
+            })
+            .collect();
+        (s, curve, rule)
+    }
+
+    #[test]
+    fn the_ends_curve_takes_its_way_from_two_places_back_and_bends_half_a_quadratics_way() {
+        // slow, middling and fast pens, at 10 %, 50 % and 90 %, the pen lifted off to the side
+        for smoothing in [0.1, 0.5, 0.9] {
+            for step in [0.5, 2.0, 8.0] {
+                let (s, curve, rule) = curve_after(smoothing, step, 40.0);
+                assert_eq!(curve.len(), (s.window() / 3).max(1));
+                let off = curve.iter().zip(&rule).map(|(q, r)| Vec2::new(q.x, q.y).distance(*r)).fold(0.0f32, f32::max);
+                // how far the curve swings past the straight way to the pen, ahead along the line
+                let ahead = curve.iter().map(|q| q.x - 399.0 * step).fold(0.0f32, f32::max);
+                println!(
+                    "{smoothing} at {step} px a sample: {} steps, {ahead:.2} px past the pen's x, {off:.4} px off the rule",
+                    curve.len()
+                );
+                assert!(off < 1e-3, "{smoothing} {step}: {off} px off the rule");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stroke_of_fewer_than_three_smoothed_places_ends_straight_on_the_pen() {
+        let mut s = Smoother::new(0.5, false);
+        s.add(Sample::new(0.0, 0.0, 1.0));
+        s.add(Sample::new(1.0, 0.0, 1.0));
+        let pen = Sample::new(30.0, 20.0, 0.4);
+        assert_eq!(s.catch_up(pen), vec![pen]);
+        assert_eq!(s.tail(pen), vec![pen]);
+        // the third place known: a curve
+        s.add(Sample::new(2.0, 0.0, 1.0));
+        assert_eq!(s.catch_up(pen).len(), s.window() / 3);
     }
 }

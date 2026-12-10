@@ -154,13 +154,18 @@ fn pick_engine_brush(session: &Session, name: &str) -> Binding {
 /// A stroke across the canvas at `y` (canvas pixels, from 20 to 180 a pixel at a time, the pen
 /// pressed fully) on a new layer: its pixels (premultiplied RGBA, 200 × 120).
 fn draw(session: &Session, y: f32) -> Vec<u8> {
+    draw_to(session, y, 180)
+}
+
+/// [`draw`] ending at `end` (canvas x).
+fn draw_to(session: &Session, y: f32, end: i32) -> Vec<u8> {
     let mut st = session.shared.state.lock();
     let e = &mut st.editor;
     e.pick_tool(Tool::Brush);
     e.set_brush_strength(1.0);
     assert!(e.add_drawing_layer() || e.current_drawing().is_none());
     let to = e.view().to_screen();
-    let points: Vec<Vec2> = (20..=180).map(|x| to.apply(Vec2::new(x as f32, y))).collect();
+    let points: Vec<Vec2> = (20..=end).map(|x| to.apply(Vec2::new(x as f32, y))).collect();
     let (first, rest) = points.split_first().unwrap();
     assert!(e.stroke_begin(*first, 1.0));
     for p in rest {
@@ -587,7 +592,11 @@ fn krita_presets_and_bundles_come_in_and_draw_their_squares_where_krita_lays_the
     let binding = pick_engine_brush(&session, "Squares");
     assert!(plugins.engines.look_settled(&binding));
     session.shared.state.lock().editor.set_colour(Rgba::BLACK);
-    let on = draw(&session, 60.0);
+    // the strokes with squares end a pixel past the last square's middle: a dab exactly at a
+    // stroke's end lands or not by the engine's float walk along the path (160 px walked in
+    // steps can come a hair short at 180), so the end mustn't decide it (the next dab would be
+    // at 200, 260 for the bigger tip)
+    let on = draw_to(&session, 60.0, 181);
     // squares 20 across where Krita lays them, 40 apart from the first sample on: exactly these
     // pixels painted along the stroke's middle and across the first square, nothing between
     let painted = |row: Option<usize>, column: Option<usize>, pixels: &[u8]| -> Vec<usize> {
@@ -633,7 +642,7 @@ fn krita_presets_and_bundles_come_in_and_draw_their_squares_where_krita_lays_the
     assert!(plugins.engines.look_settled(&now));
     // kept beside the library, the brush's file naming it
     assert!(library.join("engine-data").join(&now.data).is_file());
-    let bigger = draw(&session, 60.0);
+    let bigger = draw_to(&session, 60.0, 181);
     let wider: Vec<usize> =
         [20_usize, 100, 180].iter().flat_map(|&c| c.saturating_sub(20)..(c + 20).min(200)).collect();
     assert_eq!(painted(Some(60), None, &bigger), wider, "squares 40 across, 80 apart");
