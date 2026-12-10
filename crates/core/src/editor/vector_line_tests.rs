@@ -169,15 +169,28 @@ fn a_long_vector_line_costs_each_batch_about_what_a_short_one_does() {
         times.push(began.elapsed());
         changed.push(before.iter().zip(tiles(&layer)).filter(|(a, b)| **a != *b).count());
     }
-    let ms = |d: &[Duration]| d.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / d.len().max(1) as f64;
+    // the median of the batches, so one batch the machine held up (a 20 ms spike from another
+    // job, seen once) doesn't decide it
+    let ms = |d: &[Duration]| {
+        let mut v: Vec<f64> = d.iter().map(|t| t.as_secs_f64() * 1000.0).collect();
+        v.sort_by(f64::total_cmp);
+        match v.len() {
+            0 => 0.0,
+            n if n % 2 == 1 => v[n / 2],
+            n => (v[n / 2 - 1] + v[n / 2]) / 2.0,
+        }
+    };
+    let mean = |d: &[Duration]| d.iter().map(Duration::as_secs_f64).sum::<f64>() * 1000.0 / d.len().max(1) as f64;
     let (first, last) = (&times[10..60], &times[times.len() - 50..]);
     let most = times.iter().max().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
     let tiles_first = changed[10..60].iter().max().copied().unwrap_or(0);
     let tiles_last = changed[changed.len() - 50..].iter().max().copied().unwrap_or(0);
     println!(
-        "a batch: {:.2} ms at the start, {:.2} ms once {} points long (most {most:.2} ms); tiles changed a batch: {tiles_first} at the start, {tiles_last} at the end (of {}; {TILE} px each)",
+        "a batch (median, mean): {:.2}, {:.2} ms at the start, {:.2}, {:.2} ms once {} points long (most {most:.2} ms); tiles changed a batch: {tiles_first} at the start, {tiles_last} at the end (of {}; {TILE} px each)",
         ms(first),
+        mean(first),
         ms(last),
+        mean(last),
         points.len(),
         changed.len()
     );
