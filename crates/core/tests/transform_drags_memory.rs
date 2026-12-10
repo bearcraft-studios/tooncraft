@@ -116,6 +116,8 @@ enum Held {
     OwnRig,
     /// A pixel layer in a group whose rig of bones bends it.
     GroupRig,
+    /// That group, its rig bending the two layers in it.
+    RigGroup,
     /// A rectangle selected on a pixel layer, its pixels lifted.
     Selection,
     /// A pixel layer among [`MANY_ROWS`] × [`MANY_LAYERS`] others.
@@ -209,7 +211,7 @@ fn project(held: Held) -> (Project, u32) {
             let shape = VectorShape::filled(&[ring(540.0, 500.0, 260.0)], colour);
             d.layers = vec![p.new_path_layer("Path", PathArt { shape, ..PathArt::default() })];
         }
-        Held::Group | Held::GroupRig => {
+        Held::Group | Held::GroupRig | Held::RigGroup => {
             let mut g = p.new_layer_group("Group");
             g.transform.pivot = Some(Vec2::new(540.0, 540.0));
             let mut a = p.new_drawing_layer("A");
@@ -218,8 +220,10 @@ fn project(held: Held) -> (Project, u32) {
             let mut b = p.new_drawing_layer("B");
             b.pixels = painted(530, false);
             b.depth = 1;
-            if held == Held::GroupRig {
+            if held != Held::Group {
                 g.effects.push(rig(&mut p));
+            }
+            if held == Held::GroupRig {
                 chosen = 1;
             }
             d.layers = vec![g, a, b];
@@ -560,6 +564,7 @@ fn every_transform_on_a_phone_short_of_memory_holds_no_event() {
         Held::Group,
         Held::OwnRig,
         Held::GroupRig,
+        Held::RigGroup,
         Held::Selection,
         Held::Many,
         Held::Heavy,
