@@ -547,6 +547,33 @@ fn a_bone_carrying_the_layer_past_the_canvas_keeps_what_lies_there() {
     assert_eq!(at(20, 195), 0);
 }
 
+/// A layer moved, scaled and turned with its own rig keeps its bend: its picture isn't bent
+/// again. (Its map into the rig's space, the identity but for each placing's rounding, was a new
+/// one at every move of a drag, and the picture was bent again at each.)
+#[test]
+fn a_layer_placed_anew_with_its_own_rig_is_not_bent_again() {
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 0, 0, 0.4);
+    let (mut p, id) = rigged(bar_rig(false), k);
+    let mut cache = EffectCache::default();
+    cache.update(&p.scenes[0], 1, 2048, &p.file);
+    let first = cache.get(id).cloned().unwrap();
+    let made = cache.made();
+    for i in 1..=12 {
+        let f = i as f32;
+        p.scenes[0].layers[0].drawings[0].layers[0].transform = crate::transform::Transform {
+            position: Vec2::new(100.0 + 3.3 * f, 100.0 - 1.7 * f),
+            rotation: 0.113 * f,
+            scale: Vec2::new(1.0 + 0.037 * f, 1.0 + 0.051 * f),
+            pivot: Some(Vec2::new(100.0, 100.0)),
+            ..Default::default()
+        };
+        cache.update(&p.scenes[0], 1, 2048, &p.file);
+    }
+    assert_eq!(cache.made() - made, 0, "bent again");
+    assert_eq!(cache.get(id), Some(&first));
+}
+
 #[test]
 fn a_child_turned_bends_the_layer_at_the_joint_through_one_smooth_patch() {
     let mut k = Keyframes::default();

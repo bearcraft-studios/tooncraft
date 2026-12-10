@@ -46,9 +46,10 @@ impl Bend {
         Some(Bend { rig, pose, pulls, to_rig, from_rig })
     }
 
-    /// The same rig and pull for points in a space `m` takes into this bend's.
+    /// The same rig and pull for points in a space `m` takes into this bend's (the map rounded,
+    /// see [`steady`]).
     pub fn in_space(&self, m: Affine) -> Option<Bend> {
-        Bend::new(self.rig.clone(), self.pose.clone(), self.pulls.clone(), m.then(self.to_rig))
+        Bend::new(self.rig.clone(), self.pose.clone(), self.pulls.clone(), steady(m.then(self.to_rig)))
     }
 
     /// Where point `p` goes; none when no bone pulls it.
@@ -92,6 +93,27 @@ impl Bend {
         let rotation = if d.length() > 0.0 { d.y.atan2(d.x) } else { t.rotation };
         Some(Transform { position: to, rotation, ..t })
     }
+}
+
+/// The steps a layer's map into its rig's space is rounded to: its turn and scale to 1/16384, its
+/// move to 1/16 of a pixel (each a power of two, so a value on a step stays exact).
+const TURN_STEP: f32 = 1.0 / 16384.0;
+const MOVE_STEP: f32 = 1.0 / 16.0;
+
+/// Map `m` (a layer's space into its rig's) rounded to [`TURN_STEP`] and [`MOVE_STEP`]: a layer
+/// moved, scaled or turned together with the rig bending it (the rig its own, or on a group moved
+/// with it) keeps the same map, not one off by each placing's rounding, and so the same bend: its
+/// picture isn't bent again at every move of a drag. (Rounded, a point lands at most 1/32 of a
+/// pixel, plus under 1/16384 of its distance from the space's corner, from where the exact map
+/// takes it.)
+fn steady(m: Affine) -> Affine {
+    let round = |v: f32, step: f32| {
+        let r = (v / step).round() * step;
+        if r.is_finite() { r } else { v }
+    };
+    let turn = |v: f32| round(v, TURN_STEP);
+    let place = |v: f32| round(v, MOVE_STEP);
+    Affine { a: turn(m.a), b: turn(m.b), c: turn(m.c), d: turn(m.d), e: place(m.e), f: place(m.f) }
 }
 
 /// The warp over `area` whose points (at the area's thirds, moved by `rest`'s offsets) go where
