@@ -4342,13 +4342,14 @@ impl Editor {
     }
 
     /// The selected rows a drawing can go on: the selected one, then those selected beside it (not
-    /// groups), by place among the scene's rows.
+    /// groups, nor sound rows: Add Drawing and Duplicate Drawing pass a sound row by), by place
+    /// among the scene's rows.
     fn drawing_rows(&self) -> Vec<usize> {
         let Some(clip) = self.clip() else { return Vec::new() };
         let beside = self.secondary_rows.iter().filter_map(|id| clip.layers.iter().position(|r| r.id == *id));
         let mut rows: Vec<usize> = std::iter::once(self.layer).chain(beside).collect();
         rows.dedup();
-        rows.retain(|&k| clip.layers.get(k).is_some_and(AnimationLayer::holds_drawings));
+        rows.retain(|&k| clip.layers.get(k).is_some_and(|r| r.holds_drawings() && !r.sound));
         rows
     }
 
@@ -4390,8 +4391,11 @@ impl Editor {
     /// The drawing menu's Add Drawing, and the empty frame's Add Drawing and Duplicate Drawing: a
     /// new drawing (blank, or with `copy` a copy of the one on the current frame or before it) on
     /// the selected row alone, placed as Add Drawing places one; the current frame stays. One undo
-    /// step.
+    /// step. Nothing on a sound row.
     pub fn add_drawing_here(&mut self, copy: bool) -> bool {
+        if self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| r.sound) {
+            return false;
+        }
         self.step(Step::NewDrawing, |e| {
             let (k, frame) = (e.layer, e.frame);
             let drawing = if copy {

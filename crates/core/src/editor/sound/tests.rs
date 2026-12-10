@@ -134,6 +134,40 @@ fn extend_leaves_sound_rows_alone() {
 }
 
 #[test]
+fn add_and_duplicate_drawing_put_nothing_on_a_sound_row() {
+    let mut e = editor();
+    e.go_to_frame(5);
+    assert!(e.import_sound("Song", &level(44_100, 0.5, 1.0), false));
+    assert_eq!(spans(&e, 0), [(5, 24)]);
+    let steps = e.history.len();
+    // the sound row selected: Add Drawing (Shift+A), Duplicate Drawing (Shift+D) and the drawing
+    // menu's and empty frame's Add and Duplicate do nothing, before its piece, on it and after it
+    for frame in [3, 10, 40] {
+        e.go_to_frame(frame);
+        assert!(!e.add_drawing(), "add, frame {frame}");
+        assert!(!e.duplicate_drawing(), "duplicate, frame {frame}");
+        assert!(!e.add_drawing_here(false), "add here, frame {frame}");
+        assert!(!e.add_drawing_here(true), "duplicate here, frame {frame}");
+        assert_eq!(spans(&e, 0), [(5, 24)], "frame {frame}");
+    }
+    assert_eq!(e.history.len(), steps, "no step taken");
+    // a picture row selected with the sound row beside it: the picture row takes the drawing, the
+    // sound row keeps its piece alone
+    e.select_layer(1);
+    e.go_to_frame(3);
+    let song = e.clip().unwrap().layers[0].id;
+    e.swipe_entry(LayerList::Rows, song);
+    assert!(e.is_secondary(LayerList::Rows, song));
+    assert!(e.add_drawing());
+    assert_eq!(spans(&e, 0), [(5, 24)]);
+    assert_eq!(spans(&e, 1).len(), 2);
+    e.swipe_entry(LayerList::Rows, song);
+    assert!(e.duplicate_drawing());
+    assert_eq!(spans(&e, 0), [(5, 24)]);
+    assert_eq!(spans(&e, 1).len(), 3);
+}
+
+#[test]
 fn the_speaker_mutes_sound_rows_only() {
     let mut e = editor();
     assert!(e.import_sound("Song", &level(44_100, 0.5, 1.0), false));
