@@ -5,10 +5,10 @@
 use tooncraft_engine::brush::{BrushMode, BrushSettings, Dab};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::VectorFillMode;
-use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::geom::{IRect, Vec2};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::project::Project;
-use tooncraft_engine::raster::Raster;
+use tooncraft_engine::raster::{Raster, TILE};
 use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::path::Subpath;
 use tooncraft_engine::vector::path_layer::PathArt;
@@ -43,6 +43,9 @@ pub(super) struct VectorStroke {
     width: f32,
     brush: BrushSettings,
     behind: bool,
+    /// The stamp of the layer's picture as the line last left it: while it is still so, the next
+    /// points redraw only the tiles their piece of line reaches.
+    shown: Option<u64>,
 }
 
 /// The colour a vector brush lays: the colour with the brush's opacity range read at the tool's
@@ -78,6 +81,7 @@ impl VectorStroke {
             width,
             brush: brush.clone(),
             behind: brush.draw_behind,
+            shown: None,
         }
     }
 
@@ -100,6 +104,34 @@ impl VectorStroke {
         shape
     }
 
+    /// The whole tiles (canvas pixels, within the layer's reach) the line can change in once the
+    /// points from `had` on join it: round its piece from the point before its last (its end's cap
+    /// made a join) and with a fill, round its first point too (the fill's closing edge moves
+    /// from the old last point to the new). None for its first points.
+    fn changed_tiles(&self, had: usize) -> Option<IRect> {
+        if had == 0 {
+            return None;
+        }
+        let mut r = self.line(self.points.get(had.saturating_sub(2)..)?).bounds();
+        if self.fill.is_some() {
+            let first = self.points.first()?;
+            let (x, y) = (first.x.clamp(-1.0e7, 1.0e7), first.y.clamp(-1.0e7, 1.0e7));
+            r = r.union(IRect::new(
+                x.floor() as i32 - 1,
+                y.floor() as i32 - 1,
+                x.ceil() as i32 + 1,
+                y.ceil() as i32 + 1,
+            ));
+        }
+        let r = r.intersect(self.base.reach());
+        if r.is_empty() {
+            return Some(IRect::EMPTY);
+        }
+        let t = TILE as i32;
+        let up = |v: i32| v.div_euclid(t) * t + if v.rem_euclid(t) > 0 { t } else { 0 };
+        Some(IRect::new(r.x0.div_euclid(t) * t, r.y0.div_euclid(t) * t, up(r.x1), up(r.y1)))
+    }
+
     /// Auto Fill on a shape's stroke: the outline the pen drew (`path`, the layer's pixels, closed
     /// back to its start) filled into the stamped stroke, so that the shape traced from it is the
     /// stroke and all it goes round, in the stroke's colour (a line fills its own, see
@@ -120,11 +152,33 @@ impl VectorStroke {
     pub fn add(&mut self, dabs: &[Dab], layer: &mut Raster) {
         match self.kind {
             VectorKind::Line => {
+                let had = self.points.len();
                 self.points.extend(dabs.iter().map(|d| Vec2::new(d.x, d.y)));
-                let mut shown = self.base.clone();
-                let clip = shown.reach();
-                self.line(&self.points).draw_within(&mut shown, clip);
-                *layer = shown;
+                if self.points.len() == had {
+                    return;
+                }
+                let line = self.line(&self.points);
+                let reach = self.base.reach();
+                match self.changed_tiles(had).filter(|_| self.shown == Some(layer.stamp())) {
+                    // only the tiles the new piece reaches, put back as they were and the whole
+                    // line drawn within them (the same pixels as drawing it all again: a line
+                    // that long redrawn at each batch held the frames up longer the longer it got)
+                    Some(tiles) => {
+                        let t = TILE as i32;
+                        for ty in tiles.y0 / t..tiles.y1 / t {
+                            for tx in tiles.x0 / t..tiles.x1 / t {
+                                layer.set_tile_at(tx, ty, self.base.tile_at(tx, ty));
+                            }
+                        }
+                        line.draw_within(layer, tiles.intersect(reach));
+                    }
+                    None => {
+                        let mut shown = self.base.clone();
+                        line.draw_within(&mut shown, reach);
+                        *layer = shown;
+                    }
+                }
+                self.shown = Some(layer.stamp());
             }
             VectorKind::Shape | VectorKind::Erase => {
                 if let Some(s) = self.stamper.as_mut() {
@@ -391,6 +445,10 @@ pub const OPEN_AREA: &str = "The area isn't closed";
 #[cfg(test)]
 #[path = "vector_ends_tests.rs"]
 mod ends_tests;
+
+#[cfg(test)]
+#[path = "vector_line_tests.rs"]
+mod line_tests;
 
 #[cfg(test)]
 mod tests {

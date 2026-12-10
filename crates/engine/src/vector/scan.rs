@@ -94,6 +94,11 @@ pub fn coverage(outlines: &[Vec<Vec2>], rule: FillRule, clip: IRect) -> Coverage
                 continue;
             }
             let (top, bottom, winding) = if a.y < b.y { (a, b, 1) } else { (b, a, -1) };
+            // (an edge wholly above or below the rows filled crosses none of their lines: a long
+            // line drawn again within a few tiles sorts only the edges there)
+            if bottom.y <= rect.y0 as f32 || top.y >= rect.y1 as f32 {
+                continue;
+            }
             let slope = (bottom.x - top.x) / (bottom.y - top.y);
             edges.push(Edge { top: top.y, bottom: bottom.y, x: top.x, slope, winding });
         }
