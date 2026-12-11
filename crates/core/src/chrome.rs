@@ -397,15 +397,22 @@ pub const HIGHLIGHT_RADIUS: f32 = 4.0;
 /// The right bar's undo and redo, from the bar's top.
 pub const UNDO_Y: f32 = 342.0;
 pub const REDO_Y: f32 = 392.0;
-/// The top bar's size and strength sliders: narrow below this screen width, wide above (and above
-/// it Projects, Library and Actions take the burger's place).
+/// On a screen wider than this Projects, Library and Actions take the burger's place in the top
+/// bar (and the size and strength sliders are short until [`SLIDER_SHORT_UNTIL`]).
 pub const WIDE_SCREEN: f32 = 744.0;
 /// The tool options in the top bar are compact (the narrow sizes and gaps, the small labels) on a
 /// bar narrower than this, wide from it on: a screen between [`WIDE_SCREEN`] and this (a tablet's
 /// portrait 800) shows the words with compact options, which leave the words clear.
 pub const COMPACT_BAR: f32 = 1000.0;
+/// The size and strength sliders: 206 wide (on a compact bar 0.8 of it, 165), and 130 (104) on a
+/// screen under [`SLIDER_SHORT_BELOW`] or one between [`WIDE_SCREEN`] and [`SLIDER_SHORT_UNTIL`],
+/// where Projects, Library and Actions take the bar's left.
 pub const SLIDER_NARROW: f32 = 165.0;
 pub const SLIDER_WIDE: f32 = 206.0;
+pub const SLIDER_SHORT: f32 = 130.0;
+pub const SLIDER_SHORT_BELOW: f32 = 586.0;
+pub const SLIDER_SHORT_UNTIL: f32 = 792.0;
+pub const SLIDER_COMPACT_FACTOR: f32 = 0.8;
 pub const SLIDER_GAP: f32 = 6.0;
 pub const SLIDER_THUMB: f32 = 30.0;
 pub const SLIDER_TRACK: f32 = 4.0;
@@ -438,7 +445,7 @@ pub const BAR_LABEL: f32 = 12.0;
 pub const BAR_LABEL_WIDE: f32 = 17.0;
 
 /// The top bar's tool options as laid out on a screen `width` wide (see [`COMPACT_BAR`]; the
-/// sliders' width by [`WIDE_SCREEN`]).
+/// sliders' width by [`slider_width`]).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct BarLooks {
     pub slider_width: f32,
@@ -1755,10 +1762,13 @@ pub fn bottom_bar_fit(width: f32, from_right: f32, icons_end: f32) -> BarFit {
 /// with the curves button (a key picked) one button further.
 pub const BAR_ICONS_END: f32 = 352.0;
 
-/// The size and strength sliders' width for a screen `width` wide.
+/// The size and strength sliders' width for a screen `width` wide (see [`SLIDER_SHORT`]): short
+/// under 586 and between the words' 744 and 792, at 0.8 of their width on a compact bar.
 #[uniffi::export]
 pub fn slider_width(width: f32) -> f32 {
-    if width > WIDE_SCREEN { SLIDER_WIDE } else { SLIDER_NARROW }
+    let short = width < SLIDER_SHORT_BELOW || (width > WIDE_SCREEN && width < SLIDER_SHORT_UNTIL);
+    let full = if short { SLIDER_SHORT } else { SLIDER_WIDE };
+    if roomy_bar(width) { full } else { (full * SLIDER_COMPACT_FACTOR).round() }
 }
 
 /// The fill tool's More button's width for a screen `width` wide.
@@ -2607,28 +2617,64 @@ mod tests {
                 (60.0, 6.0, 21.0, 12.0),
                 "{width}"
             );
-            // the brush's sliders (206 each above 744), their labels' tab and arrow
-            let size_left = options_right(width) - 2.0 * l.slider_width - l.slider_gap;
-            // the transform tool with every option, the selection tool, the path tool, the fill tool
-            let snapping = transform_option_places(width, true, true)[0].left;
-            let add = selection_option_places(width)[0].left;
-            let path = path_option_lefts(width)[0];
-            let fill = options_right(width) - l.more_width - l.more_gap - l.slider_width;
-            let firsts = [size_left, snapping, add, path, fill];
-            let before = l.arrow_before.max(l.tab_before);
-            println!(
-                "{width}: first options from {firsts:?}, their tab and arrow from {:?}",
-                firsts.map(|f| f - before)
-            );
-            for first in firsts {
-                assert!(first - before >= actions_end, "{width}: an option from {first} reaches Actions");
-            }
         }
         // from 1000 on, wide (as the landscape bar); the reference's portrait 744 and below, compact
         assert_eq!(bar_looks(1000.0).option_width, 100.0);
         assert_eq!(bar_looks(744.0).option_width, 60.0);
         assert_eq!((more_width(800.0), more_width(1133.0)), (60.0, 100.0));
-        assert_eq!((slider_width(800.0), slider_width(744.0)), (206.0, 165.0));
+    }
+
+    /// The sliders as the reference sizes them: 206 at 0.8 on a compact bar (165, measured on the
+    /// iPad's portrait 744), 206 from 1000 on (its landscape 1133); 130 (104 compact) under 586
+    /// and between the words' 744 and 792 (a 768 iPad's portrait; a 750 tablet's).
+    #[test]
+    fn the_sliders_are_short_where_the_words_crowd_the_bar_and_at_0_8_on_a_compact_one() {
+        let widths =
+            [500.0, 585.0, 586.0, 600.0, 744.0, 745.0, 750.0, 768.0, 791.0, 792.0, 800.0, 999.0, 1000.0, 1133.0];
+        let want = [104.0, 104.0, 165.0, 165.0, 165.0, 104.0, 104.0, 104.0, 104.0, 165.0, 165.0, 165.0, 206.0, 206.0];
+        assert_eq!(widths.map(slider_width), want);
+    }
+
+    /// Every tool's options in the top bar on every screen from the narrowest that shows the bar
+    /// (a window under [`FORCED_FULLSCREEN_BELOW`] shows the canvas alone) to past the landscape
+    /// bar, the disclosure arrow's touch box and the labels' tab before the first of them: clear of
+    /// the burger, or of Actions where the words show (#80: on a 750 tablet the smudge's Liquify
+    /// button ran over Library and Actions, the selection tool's Add over Actions).
+    #[test]
+    fn every_tools_options_stay_clear_of_the_bars_left_items_at_every_width() {
+        let actions_end = wide_bar_words().last().map(|w| w.x + w.width).unwrap();
+        let mut tightest = (f32::INFINITY, 0.0, "");
+        for w in (FORCED_FULLSCREEN_BELOW as u32)..=1400 {
+            let width = w as f32;
+            let l = bar_looks(width);
+            let left_items_end = if width > WIDE_SCREEN { actions_end } else { BUTTON };
+            // the brush, the eraser and the smudge: Size and Strength; the smudge's Liquify (on a
+            // pixel layer) and the brush's or eraser's Edit Shape (after Shape Assist) before them
+            let size_left = options_right(width) - 2.0 * l.slider_width - l.slider_gap;
+            let liquify = liquify_option_left(width, width);
+            // the fill tool: Threshold, then More
+            let fill = options_right(width) - l.more_width - l.more_gap - l.slider_width;
+            let firsts = [
+                ("brush", size_left),
+                ("liquify or edit shape", liquify),
+                ("fill", fill),
+                ("transform", transform_option_places(width, true, true)[0].left),
+                ("selection", selection_option_places(width)[0].left),
+                ("path", path_option_lefts(width)[0]),
+            ];
+            // the arrow's touch box (25 wide, its middle `arrow_before` before) or the labels' tab
+            let reach = (l.arrow_before + 12.5).max(l.tab_before);
+            for (tool, first) in firsts {
+                let room = first - reach - left_items_end;
+                assert!(room >= 0.0, "{width}: the {tool}'s options from {first} reach the bar's left items");
+                if room < tightest.0 {
+                    tightest = (room, width, tool);
+                }
+            }
+        }
+        println!("the least room left: {:.1} at {} ({})", tightest.0, tightest.1, tightest.2);
+        // 20 or more to spare everywhere, the reporter's 750 (1200 pixels across at 1.6) among them
+        assert!(tightest.0 >= 20.0, "{tightest:?}");
     }
 
     #[test]
