@@ -225,7 +225,7 @@ impl Editor {
                 self.duplicate_drawing_layer(i);
             }
             (LayerList::DrawingLayers, Act::Delete) => {
-                self.delete_drawing_layer(i);
+                self.delete_panel_layer(i, false);
             }
             (LayerList::Scenes, Act::Rename) => {
                 self.swipe_outcome = Some(SwipeOutcome::RenameScene { index: i as u32 })

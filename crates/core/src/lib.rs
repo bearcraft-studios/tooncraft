@@ -3018,7 +3018,7 @@ impl Session {
             LayerAction::PasteAbove => e.paste_layers(),
             LayerAction::Duplicate => e.duplicate_chosen(list, i),
             LayerAction::Clear => e.clear_drawing_layer(i),
-            LayerAction::Delete => e.delete_chosen(list, i),
+            LayerAction::Delete => e.delete_panel_layer(i, true),
             LayerAction::MergeDown => e.merge_down(i),
             LayerAction::Rasterize => e.rasterize_layer(i),
             LayerAction::MergeAllVisible => e.merge_all_visible(i),

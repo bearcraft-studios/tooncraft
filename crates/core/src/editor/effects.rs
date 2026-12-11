@@ -1239,6 +1239,21 @@ impl Editor {
         self.delete_chosen(super::LayerList::DrawingLayers, i) || self.empty_current_drawing()
     }
 
+    /// The Layers panel's Delete on layer `index` of the current drawing: by its menu (`chosen`)
+    /// with the layers selected beside it, by its swipe alone. When that is all of the drawing's
+    /// layers, the drawing stays on its frames, empty, as the trash leaves it (it once did nothing).
+    pub fn delete_panel_layer(&mut self, index: usize, chosen: bool) -> bool {
+        if self.current_drawing().is_none_or(|d| index >= d.layers.len()) {
+            return false;
+        }
+        let deleted = if chosen {
+            self.delete_chosen(super::LayerList::DrawingLayers, index)
+        } else {
+            self.delete_drawing_layer(index)
+        };
+        deleted || self.empty_current_drawing()
+    }
+
     /// Every layer of the current drawing deleted, a fresh empty layer in their place (nothing done
     /// when it holds only such a layer already). One undo step.
     fn empty_current_drawing(&mut self) -> bool {
@@ -1594,6 +1609,56 @@ mod tests {
         assert!(!e.trash(None));
         e.undo();
         assert_eq!(e.current_drawing().map(|d| d.layers[0].effects.len()), Some(1));
+    }
+
+    #[test]
+    fn the_layers_panels_delete_on_a_drawings_last_layer_leaves_the_drawing_empty_as_the_trash_does() {
+        use crate::editor::LayerList;
+        let mut e = editor();
+        // the drawing's only layer, drawn on (it once did nothing, by its menu or its swipe)
+        let drawn = |e: &mut Editor| {
+            if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
+                l.pixels.paste(1, 1, 1, 1, &[0, 0, 0, 255]);
+            }
+        };
+        drawn(&mut e);
+        let before = e.current_drawing().map(|d| (d.id, d.layers.len(), d.layers[0].id));
+        assert_eq!(before.map(|b| b.1), Some(1));
+        let emptied = |e: &Editor| {
+            e.current_drawing().is_some_and(|d| {
+                Some(d.id) == before.map(|b| b.0)
+                    && d.layers.len() == 1
+                    && d.layers[0].pixels.is_clear()
+                    && Some(d.layers[0].id) != before.map(|b| b.2)
+            })
+        };
+        for chosen in [true, false] {
+            assert!(e.delete_panel_layer(0, chosen), "chosen {chosen}");
+            assert!(emptied(&e), "chosen {chosen}: the drawing kept, a fresh empty layer in it");
+            // one undo step back to the drawn layer
+            assert!(e.undo());
+            assert!(e.current_drawing().is_some_and(|d| d.layers.len() == 1 && !d.layers[0].pixels.is_clear()));
+        }
+        // with a second layer selected beside it, the menu's Delete takes both: the drawing empty
+        assert!(e.add_drawing_layer());
+        let at = e.current_drawing().and_then(|d| d.layers.iter().position(|l| !l.pixels.is_clear())).unwrap_or(0);
+        e.select_drawing_layer(at);
+        let other = e.current_drawing().and_then(|d| d.layers.iter().find(|l| l.pixels.is_clear()).map(|l| l.id));
+        e.swipe_entry(LayerList::DrawingLayers, other.unwrap_or_default());
+        assert_eq!(e.secondary_layers.len(), 1, "the empty one selected beside the drawn one");
+        assert!(e.delete_panel_layer(at, true));
+        assert!(e.current_drawing().is_some_and(|d| d.layers.len() == 1 && d.layers[0].pixels.is_clear()));
+        assert!(e.undo());
+        assert_eq!(e.current_drawing().map(|d| d.layers.len()), Some(2));
+        // of two layers, one goes as before (the drawn one stays)
+        let top = e.current_drawing().and_then(|d| d.layers.iter().position(|l| l.pixels.is_clear())).unwrap_or(0);
+        assert!(e.delete_panel_layer(top, false));
+        assert!(e.current_drawing().is_some_and(|d| d.layers.len() == 1 && !d.layers[0].pixels.is_clear()));
+        // a bare drawing: nothing more to take; a place past its layers: nothing
+        assert!(e.delete_panel_layer(0, true));
+        assert!(!e.delete_panel_layer(0, true));
+        assert!(!e.delete_panel_layer(0, false));
+        assert!(!e.delete_panel_layer(5, true));
     }
 
     #[test]
