@@ -428,6 +428,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The bone the panel's Bone list has picked.
+    fn bone_picked(plugins: &Plugins) -> Option<u32> {
+        use crate::plugins::panel::PanelRow;
+        plugins.panel()?.rows().iter().find_map(|r| match r {
+            PanelRow::Choice { label, chosen, .. } if label == "Bone" => Some(*chosen),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn smart_bones_panel_opens_on_the_bone_selected_on_the_rig() {
+        use tooncraft_engine::bones::Bone;
+        use tooncraft_engine::effects::EffectKind;
+        use tooncraft_engine::geom::Vec2;
+        let dir = crate::plugins::tests::store("smart-bones-selected");
+        let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        let session = crate::Session::with_canvas(64, 48, 24);
+        session.use_plugins(Arc::clone(&plugins));
+        assert_eq!(plugins.set_on(SMART_BONES.into(), true), None);
+        let wait = Duration::from_secs(20);
+        let started = || {
+            plugins.plugins().iter().any(|p| p.id == SMART_BONES && p.adds.iter().any(|a| a.starts_with("listens for")))
+        };
+        assert!(crate::plugins::tests::wait_for(wait, started));
+        let host = plugins.host(SMART_BONES).unwrap();
+        let mut state = host::HostState::bare(Arc::clone(&host));
+        let (layer, rig, _) = crate::plugins::tests::rigged(&session, &mut state);
+        // three bones in a chain, the rig picked on the layer's effects and its second bone selected
+        assert!(session.shared.state.lock().editor.plugin_edit_effects(layer, |list| {
+            let Some(EffectKind::Bones(b)) = list.iter_mut().find(|e| e.id == rig).map(|e| &mut e.kind) else {
+                return false;
+            };
+            let mut b2 = Bone::new("B2", 0, Vec2::new(30.0, 10.0));
+            b2.length = 20.0;
+            let mut b3 = Bone::new("B3", 1, Vec2::new(50.0, 10.0));
+            b3.length = 20.0;
+            b.bones.extend([b2, b3]);
+            true
+        }));
+        session.select_effect(Some(rig));
+        session.select_hierarchy_bone(1);
+        let listed =
+            crate::plugins::api::call(&mut state, "bones.list", serde_json::json!({ "layer": layer })).unwrap();
+        assert_eq!(listed["selected"], serde_json::json!(1), "{listed}");
+        // opened: on B2, not on the first bone (as it once was)
+        reshown(&plugins, "Add Pose");
+        assert!(
+            crate::plugins::tests::wait_for(wait, || bone_picked(&plugins) == Some(1)),
+            "{:?}",
+            bone_picked(&plugins)
+        );
+        // B3 picked on the panel holds while the rig keeps B2 selected
+        let row = panel_row(&plugins, "Bone").unwrap();
+        assert!(plugins.panel_touched(row, 2.0));
+        assert!(crate::plugins::tests::wait_for(wait, || bone_picked(&plugins) == Some(2)));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(bone_picked(&plugins), Some(2));
+        // the first bone selected on the rig, the panel opened again: on it
+        session.select_hierarchy_bone(0);
+        reshown(&plugins, "Add Pose");
+        assert!(
+            crate::plugins::tests::wait_for(wait, || bone_picked(&plugins) == Some(0)),
+            "{:?}",
+            bone_picked(&plugins)
+        );
+        // no bone selected (the rig's effect not picked): bones.list says none
+        session.select_effect(None);
+        let listed =
+            crate::plugins::api::call(&mut state, "bones.list", serde_json::json!({ "layer": layer })).unwrap();
+        assert_eq!(listed["selected"], serde_json::Value::Null, "{listed}");
+        plugins.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Layer or row `id`'s own key on `channel` at `frame` (as its keys count), if it has one there.
     fn layer_key(session: &crate::Session, id: u64, channel: &str, frame: i64) -> Option<KeyValue> {
         let st = session.shared.state.lock();

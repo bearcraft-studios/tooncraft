@@ -1,7 +1,7 @@
 {
   "id": "io.github.artcraftandroid.smart-bones",
   "name": "Smart Bones",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "apps": {
     "tooncraft": "0.0.1"
   },

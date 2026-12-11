@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "smart-bones"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
  "tooncraft-plugin",

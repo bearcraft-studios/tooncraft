@@ -182,6 +182,9 @@ struct Rig {
     effect: u64,
     #[serde(default)]
     bones: Vec<RigBone>,
+    /// The bone selected on the rig in the editor, if one is.
+    #[serde(default)]
+    selected: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -207,6 +210,9 @@ struct SmartBones {
     open: bool,
     /// The bone picked on the panel, by its rig's layer, effect and number, and the row it is on.
     picked: Option<(Id, u64, usize, Id)>,
+    /// The bone selected on the rig in the editor as the panel last looked (none as it opens), by
+    /// its rig's layer, effect and number.
+    seen: Option<(Id, u64, usize)>,
     /// The pose picked on the panel, by its place in the bone's poses.
     pose: usize,
     /// The driven layer picked on the panel, by its place in the bone's.
@@ -635,8 +641,22 @@ impl SmartBones {
         Some(Found { layer, row, rig })
     }
 
-    /// The bone picked on rig `found`: the first one if none of its is.
+    /// The bone picked on rig `found`: the one selected on the rig in the editor as the panel opens
+    /// or once that changes, else the one picked here, else its first.
     fn bone_on(&mut self, found: &Found) -> usize {
+        let selected = found.rig.selected.filter(|&i| i < found.rig.bones.len());
+        let now = selected.map(|i| (found.layer, found.rig.effect, i));
+        if now != self.seen {
+            self.seen = now;
+            if let Some(i) = selected {
+                if self.picked.map(|(layer, effect, at, _)| (layer, effect, at)) != now {
+                    self.picked = Some((found.layer, found.rig.effect, i, found.row));
+                    self.pose = 0;
+                    self.driven = 0;
+                }
+                return i;
+            }
+        }
         match self.picked {
             Some((layer, effect, i, _))
                 if layer == found.layer && effect == found.rig.effect && i < found.rig.bones.len() =>
@@ -865,6 +885,8 @@ impl Plugin for SmartBones {
 
     fn command(&mut self, name: &str, _args: Value) {
         if name == "smart_bones" {
+            // it opens on the bone selected on the rig, if one is
+            self.seen = None;
             self.show();
         }
     }
@@ -875,6 +897,7 @@ impl Plugin for SmartBones {
         }
         if event == events::DOCUMENT_OPEN {
             self.picked = None;
+            self.seen = None;
             self.pose = 0;
             self.driven = 0;
         }

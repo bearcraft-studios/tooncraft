@@ -357,9 +357,10 @@ interface effects {
 }
 
 /// The bones on a drawing layer or a row, posed at a frame (the current one if none) after their
-/// keys, limits and IK: `effect`, `frame` (as its keys count them), `start`, and `bones`, each
+/// keys, limits and IK: `effect`, `frame` (as its keys count them), `start`, `bones`, each
 /// `index`, `name`, `parent`, `rest` and `rotation` (radians from the parent's), `turn` (from rest,
-/// within a half turn either way), `world` (on the canvas), `length`, `head`, `tail`.
+/// within a half turn either way), `world` (on the canvas), `length`, `head`, `tail`, and
+/// `selected`, the index of the bone selected on the rig in the editor (null when none is).
 interface bones {
     use types.{error, id};
 

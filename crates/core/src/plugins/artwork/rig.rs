@@ -223,6 +223,8 @@ pub(super) fn bones_list(state: &Call<'_>, args: &Value) -> Answer {
             });
             let Some((fx, rig)) = rigged else { return Some(Err(ApiError::not_found("no bones on that layer"))) };
             let pose = Pose::at(rig, &fx.keyframes, local);
+            // the bone selected on this rig in the editor (by the bone tool or the hierarchy)
+            let selected = e.rig_host().filter(|h| h.effect == fx.id).and_then(|_| e.selected_bone());
             let bones: Vec<Value> = rig
                 .bones
                 .iter()
@@ -248,7 +250,7 @@ pub(super) fn bones_list(state: &Call<'_>, args: &Value) -> Answer {
                     })
                 })
                 .collect();
-            Some(Ok(json!({ "effect": fx.id, "frame": local, "start": start, "bones": bones })))
+            Some(Ok(json!({ "effect": fx.id, "frame": local, "start": start, "bones": bones, "selected": selected })))
         })
         .ok_or_else(ApiError::no_document)?;
     found.unwrap_or_else(|| Err(ApiError::not_found("no such layer or row")))
