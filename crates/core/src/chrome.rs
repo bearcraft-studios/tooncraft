@@ -397,8 +397,13 @@ pub const HIGHLIGHT_RADIUS: f32 = 4.0;
 /// The right bar's undo and redo, from the bar's top.
 pub const UNDO_Y: f32 = 342.0;
 pub const REDO_Y: f32 = 392.0;
-/// The top bar's size and strength sliders: narrow below this screen width, wide above.
+/// The top bar's size and strength sliders: narrow below this screen width, wide above (and above
+/// it Projects, Library and Actions take the burger's place).
 pub const WIDE_SCREEN: f32 = 744.0;
+/// The tool options in the top bar are compact (the narrow sizes and gaps, the small labels) on a
+/// bar narrower than this, wide from it on: a screen between [`WIDE_SCREEN`] and this (a tablet's
+/// portrait 800) shows the words with compact options, which leave the words clear.
+pub const COMPACT_BAR: f32 = 1000.0;
 pub const SLIDER_NARROW: f32 = 165.0;
 pub const SLIDER_WIDE: f32 = 206.0;
 pub const SLIDER_GAP: f32 = 6.0;
@@ -415,7 +420,7 @@ pub const OPTION_WIDTH: f32 = 60.0;
 pub const OPTION_HEIGHT: f32 = 40.0;
 pub const OPTION_GAP: f32 = 6.0;
 pub const OPTION_RADIUS: f32 = 8.0;
-/// On a screen wider than [`WIDE_SCREEN`] the options are wider and further apart (chips 100
+/// On a bar [`COMPACT_BAR`] wide or wider the options are wider and further apart (chips 100
 /// across at a pitch of 116, measured on the landscape bar); the transform tool's flips stay a
 /// double button of two 60s, and the selection tool's Add and Subtract sit side by side.
 pub const OPTION_WIDTH_WIDE: f32 = 100.0;
@@ -432,7 +437,8 @@ pub const BAR_TAB_BEFORE_WIDE: f32 = 67.0;
 pub const BAR_LABEL: f32 = 12.0;
 pub const BAR_LABEL_WIDE: f32 = 17.0;
 
-/// The top bar's tool options as laid out on a screen `width` wide (see [`WIDE_SCREEN`]).
+/// The top bar's tool options as laid out on a screen `width` wide (see [`COMPACT_BAR`]; the
+/// sliders' width by [`WIDE_SCREEN`]).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct BarLooks {
     pub slider_width: f32,
@@ -451,7 +457,7 @@ pub struct BarLooks {
 
 #[uniffi::export]
 pub fn bar_looks(width: f32) -> BarLooks {
-    let wide = width > WIDE_SCREEN;
+    let wide = roomy_bar(width);
     BarLooks {
         slider_width: slider_width(width),
         slider_gap: if wide { SLIDER_GAP_WIDE } else { SLIDER_GAP },
@@ -464,6 +470,11 @@ pub fn bar_looks(width: f32) -> BarLooks {
         option_width: if wide { OPTION_WIDTH_WIDE } else { OPTION_WIDTH },
         option_gap: if wide { OPTION_GAP_WIDE } else { OPTION_GAP },
     }
+}
+
+/// Whether a top bar `width` wide lays its tool options out wide (see [`COMPACT_BAR`]).
+fn roomy_bar(width: f32) -> bool {
+    width >= COMPACT_BAR
 }
 
 /// The right edge of the last option in a top bar whose right edge is at `bar_right`.
@@ -513,7 +524,7 @@ pub fn selection_option_places(bar_right: f32) -> Vec<OptionPlace> {
     let last = options_right(bar_right) - w;
     let mut lefts: Vec<f32> = (0..4u8).rev().map(|k| last - f32::from(k) * (l.option_gap + w)).collect();
     let subtract = lefts.first().copied().unwrap_or(last);
-    let add = if bar_right > WIDE_SCREEN { subtract - w } else { subtract - (l.option_gap + w) };
+    let add = if roomy_bar(bar_right) { subtract - w } else { subtract - (l.option_gap + w) };
     lefts.insert(0, add);
     lefts.into_iter().map(|left| OptionPlace { left, width: w }).collect()
 }
@@ -1753,7 +1764,7 @@ pub fn slider_width(width: f32) -> f32 {
 /// The fill tool's More button's width for a screen `width` wide.
 #[uniffi::export]
 pub fn more_width(width: f32) -> f32 {
-    if width > WIDE_SCREEN { MORE_WIDE } else { MORE_NARROW }
+    if roomy_bar(width) { MORE_WIDE } else { MORE_NARROW }
 }
 
 /// The colours of the theme Settings' Theme row picks (`light`: Light).
@@ -2580,6 +2591,44 @@ mod tests {
         assert_eq!(selection_option_lefts(744.0), [351.0, 417.0, 483.0, 549.0, 615.0]);
         assert_eq!(transform_option_lefts(744.0, true, false), [423.0, 489.0, 555.0, 615.0]);
         assert_eq!(path_option_lefts(744.0), [549.0, 615.0]);
+    }
+
+    /// A screen wider than the reference's portrait but under [`COMPACT_BAR`] (a tablet's portrait,
+    /// 800): Projects, Library and Actions show, and the tool options, compact, leave Actions clear
+    /// (laid out wide, the snapping chip's arrow covered Actions and the Size slider ran over it).
+    #[test]
+    fn a_portrait_bar_with_the_words_keeps_its_options_clear_of_actions() {
+        let actions_end = wide_bar_words().last().map(|w| w.x + w.width).unwrap();
+        assert_eq!(actions_end, 261.0);
+        for width in [800.0, 834.0, 900.0, 999.0] {
+            let l = bar_looks(width);
+            assert_eq!(
+                (l.option_width, l.option_gap, l.arrow_before, l.label_size),
+                (60.0, 6.0, 21.0, 12.0),
+                "{width}"
+            );
+            // the brush's sliders (206 each above 744), their labels' tab and arrow
+            let size_left = options_right(width) - 2.0 * l.slider_width - l.slider_gap;
+            // the transform tool with every option, the selection tool, the path tool, the fill tool
+            let snapping = transform_option_places(width, true, true)[0].left;
+            let add = selection_option_places(width)[0].left;
+            let path = path_option_lefts(width)[0];
+            let fill = options_right(width) - l.more_width - l.more_gap - l.slider_width;
+            let firsts = [size_left, snapping, add, path, fill];
+            let before = l.arrow_before.max(l.tab_before);
+            println!(
+                "{width}: first options from {firsts:?}, their tab and arrow from {:?}",
+                firsts.map(|f| f - before)
+            );
+            for first in firsts {
+                assert!(first - before >= actions_end, "{width}: an option from {first} reaches Actions");
+            }
+        }
+        // from 1000 on, wide (as the landscape bar); the reference's portrait 744 and below, compact
+        assert_eq!(bar_looks(1000.0).option_width, 100.0);
+        assert_eq!(bar_looks(744.0).option_width, 60.0);
+        assert_eq!((more_width(800.0), more_width(1133.0)), (60.0, 100.0));
+        assert_eq!((slider_width(800.0), slider_width(744.0)), (206.0, 165.0));
     }
 
     #[test]
