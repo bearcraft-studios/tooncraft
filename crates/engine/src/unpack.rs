@@ -354,7 +354,9 @@ pub fn unpacking() -> bool {
 }
 
 /// `pixels` when its pixels are there (kept until another frame is drawn); else a clear picture
-/// of its size in its place, and it unpacked as soon as a worker is free (drawing it can't wait).
+/// of its size in its place (told apart as one, see [`Raster::is_placeholder`]: the canvas keeps
+/// showing what it showed for the layer meanwhile), and it unpacked as soon as a worker is free
+/// (drawing it can't wait).
 pub fn ready_or_placeholder(pixels: &Raster) -> &Raster {
     if pixels.is_unpacked() {
         pixels.mark_drawn();
@@ -387,15 +389,16 @@ pub fn unpack_now(pictures: Vec<Arc<Packed>>) {
     }
 }
 
-/// A clear picture of `width` × `height`, made once a size and kept.
+/// A clear picture of `width` × `height` standing in for one still packed (see
+/// [`Raster::placeholder`]), made once a size and kept.
 fn placeholder(width: u32, height: u32) -> &'static Raster {
     static MADE: OnceLock<Mutex<HashMap<(u32, u32), &'static Raster>>> = OnceLock::new();
     let made = MADE.get_or_init(Mutex::default);
     let Ok(mut m) = made.lock() else {
         static ONE: OnceLock<Raster> = OnceLock::new();
-        return ONE.get_or_init(|| Raster::new(1, 1));
+        return ONE.get_or_init(|| Raster::placeholder(1, 1));
     };
-    m.entry((width, height)).or_insert_with(|| Box::leak(Box::new(Raster::new(width, height))))
+    m.entry((width, height)).or_insert_with(|| Box::leak(Box::new(Raster::placeholder(width, height))))
 }
 
 #[cfg(test)]
@@ -411,6 +414,27 @@ mod tests {
         let bytes = encode(&Texture { width: side, height: side, pixels: px }).unwrap();
         let source = PackedSource { bytes: Arc::new(bytes), at: (0, 0), area: (side.into(), side.into()) };
         Raster::packed(side.into(), side.into(), source)
+    }
+
+    /// A picture still packed shows a clear one of its size in its place, told apart as standing
+    /// in (the canvas keeps what it showed for the layer meanwhile); once unpacked it shows
+    /// itself. No picture of the project's is ever taken for one standing in.
+    #[test]
+    fn a_packed_picture_shows_a_stand_in_told_apart_until_it_is_unpacked() {
+        let p = packed(64, 90);
+        let shown = ready_or_placeholder(&p);
+        assert!(shown.is_placeholder());
+        assert_eq!((shown.width(), shown.height()), (64, 64));
+        assert!(shown.read_rect(shown.bounds()).iter().all(|&v| v == 0));
+        unpack_now(p.packed_part().into_iter().collect());
+        let shown = ready_or_placeholder(&p);
+        assert!(!shown.is_placeholder());
+        assert_eq!(shown.pixel(10, 10), [90, 90, 90, 255]);
+        let mut painted = Raster::new(64, 64);
+        assert!(!painted.is_placeholder() && !p.is_placeholder());
+        painted.paste(0, 0, 1, 1, &[1, 2, 3, 4]);
+        assert!(!painted.is_placeholder());
+        assert!(!ready_now(&packed(8, 1)).is_placeholder());
     }
 
     /// Past the budget, the pictures not drawn now are let go of, the least recently drawn first,

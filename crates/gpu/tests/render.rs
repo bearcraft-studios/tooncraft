@@ -1468,3 +1468,65 @@ fn played_rows_changing_every_few_frames_keep_the_still_rows_under_them_as_one_p
         }
     }
 }
+
+/// A clear picture standing in for one still being unpacked (an undo bringing back a picture let
+/// go of, a vector layer drawn again from its shapes) leaves its layer showing what it showed until
+/// the picture itself comes: in a composite made whole (the renderer having let go of what it
+/// keeps only to draw quicker) and in one made again only where another layer moved over it. Once
+/// there, the picture shows in its place. (A tester's canvas showed nothing for a while after each
+/// undo: the stand-in's texture was kept, but laid only where its own clear tiles were painted.)
+#[test]
+fn a_picture_standing_in_for_one_being_unpacked_leaves_its_layer_showing_what_it_showed() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (200, 120);
+    let mut ink = Raster::new(w, h);
+    fill(&mut ink, 10, 10, 90, 90, [0, 0, 0, 255]);
+    // a picture drawn when first wanted: until then a clear one of its size stands in for it
+    let mut later = Raster::new(w, h);
+    fill(&mut later, 120, 10, 190, 90, [0, 0, 255, 255]);
+    let drawn = Raster::drawn(w, h, false, std::sync::Arc::new(move |_: u32, _: u32| later.clone()));
+    let standing_in = tooncraft_engine::unpack::ready_or_placeholder(&drawn);
+    assert!(standing_in.is_placeholder());
+    let mut dot = Raster::new(w, h);
+    fill(&mut dot, 0, 0, 8, 8, [255, 0, 0, 255]);
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |r: &mut Renderer, layer: &Raster, dot_x: f32, revision: u64| {
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0; 3]),
+            paper_infinite: false,
+            layers: vec![
+                Layered::One(placed(1, layer, UNMOVED)),
+                Layered::One(placed(2, &dot, [1.0, 0.0, 0.0, 1.0, dot_x, 40.0])),
+            ],
+            selection: None,
+            revision,
+        };
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0; 4])]);
+        r.read_canvas(&gpu).unwrap()
+    };
+    let black = [0, 0, 0, 255];
+    // made whole: after the renderer let go of what it keeps
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    assert!(close(at(&draw(&mut r, &ink, 150.0, 1), w, 50, 50), black));
+    let _ = r.trim();
+    let px = draw(&mut r, standing_in, 150.0, 2);
+    let whole = [(20, 20), (50, 50), (85, 85)].map(|(x, y)| at(&px, w, x, y));
+    // made again where the dot went: from right of the square to over its middle row
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let _ = draw(&mut r, &ink, 150.0, 1);
+    assert!(close(at(&draw(&mut r, &ink, 150.0, 2), w, 60, 44), black));
+    let px = draw(&mut r, standing_in, 40.0, 3);
+    let part = [(60, 44), (80, 40), (20, 20)].map(|(x, y)| at(&px, w, x, y));
+    assert!(close(at(&px, w, 44, 44), [255, 0, 0, 255]), "the dot moved: {:?}", at(&px, w, 44, 44));
+    println!("the square while a clear picture stands in: made whole {whole:?}, made again in part {part:?}");
+    assert!(whole.iter().chain(&part).all(|&p| close(p, black)), "made whole {whole:?}, made again in part {part:?}");
+    // the picture itself, once unpacked, in its place
+    tooncraft_engine::unpack::unpack_now(drawn.packed_part().into_iter().collect());
+    let shown = tooncraft_engine::unpack::ready_or_placeholder(&drawn);
+    assert!(!shown.is_placeholder());
+    let px = draw(&mut r, shown, 40.0, 4);
+    assert!(close(at(&px, w, 150, 50), [0, 0, 255, 255]), "{:?}", at(&px, w, 150, 50));
+    assert!(close(at(&px, w, 60, 60), [255, 255, 255, 255]), "{:?}", at(&px, w, 60, 60));
+}

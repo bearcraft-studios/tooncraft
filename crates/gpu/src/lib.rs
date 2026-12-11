@@ -1083,7 +1083,8 @@ fn area_rect(area: Area) -> IRect {
 /// The part of the plane (canvas pixels) all that the first `count` items of `frame` lay over
 /// its paper lies in: the page under a paper, and each picture's reach (see [`reach_on`]; a
 /// picture laid as it is lays nothing past its painted tiles). None when that can't be told: a
-/// paper without edges, a symbol frame's composite, a map out of reach of numbers.
+/// paper without edges, a symbol frame's composite, a map out of reach of numbers, a clear picture
+/// standing in for one still being unpacked (its texture keeps what the layer showed).
 fn held_within(frame: &Frame<'_>, count: usize, page: (u32, u32)) -> Option<IRect> {
     let paper = frame.paper.is_some();
     if paper && frame.paper_infinite {
@@ -1091,7 +1092,7 @@ fn held_within(frame: &Frame<'_>, count: usize, page: (u32, u32)) -> Option<IRec
     }
     let mut held = if paper { area_rect(Area { x: 0, y: 0, width: page.0, height: page.1 }) } else { IRect::EMPTY };
     for layer in frame.layers.iter().take(count).flat_map(|item| item.leaves()) {
-        if layer.nested.is_some() {
+        if layer.nested.is_some() || layer.pixels.is_placeholder() {
             return None;
         }
         let reach = if layer.transform == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
@@ -1427,8 +1428,13 @@ fn plan(
 /// lay anything on: its painted tiles where its map puts them, a pixel more each way on both sides
 /// of the map (a moved picture blends the four pixels round where each target pixel looks back
 /// into it, reaching half a pixel past its painted part). Empty when nothing is painted; none
-/// (all of it) when the map takes it out of reach of numbers.
+/// (all of it) when the map takes it out of reach of numbers, or for a clear picture standing in
+/// for one still being unpacked: its texture keeps what the layer showed (see
+/// [`Renderer::sync_layer`]), which its own tiles don't tell.
 fn reach_on(layer: &FrameLayer<'_>, area: [f32; 4]) -> Option<[i32; 4]> {
+    if layer.pixels.is_placeholder() {
+        return None;
+    }
     reach_of(layer.pixels.content_tile_bounds(), layer.transform, area)
 }
 
@@ -2856,9 +2862,15 @@ impl Renderer {
     /// texture it had (a picture shown as it is, as a played drawing or a still row, takes no more
     /// than its painted tiles: room round each of a frame's pictures took the textures past the
     /// budget of a phone, which then lays them in turns and sends them all again at every frame; a
-    /// sharp picture, which never changes, never takes room).
+    /// sharp picture, which never changes, never takes room). A clear picture standing in for one
+    /// still being unpacked leaves the texture where it lies (see [`Renderer::sync_layer`]).
     fn placement(&self, id: u64, pixels: &Raster) -> Placement {
         let full = (pixels.width(), pixels.height());
+        if pixels.is_placeholder()
+            && let Some(t) = self.layers.get(&id).filter(|t| t.full == full)
+        {
+            return t.placement;
+        }
         let painted = painted_tiles(pixels);
         // (past the canvas, the last tiles whole: pixels past its edge may lie in them)
         let (cols, rows) = pixels.grid();
@@ -2889,7 +2901,10 @@ impl Renderer {
     }
 
     /// Brings the texture of picture `id` up to date with `pixels`, lying at `place`; true when
-    /// anything was sent.
+    /// anything was sent. A clear picture standing in for one still being unpacked (an undo
+    /// bringing back a picture moved out of memory, a vector layer drawn again from its shapes) is
+    /// never sent over a texture the layer has: it keeps showing what it showed until the picture
+    /// itself comes (a low-end phone's canvas showed nothing for seconds after each undo).
     fn sync_layer(
         &mut self,
         device: &wgpu::Device,
@@ -2901,6 +2916,12 @@ impl Renderer {
         let full = (pixels.width(), pixels.height());
         let size = place.size;
         let renders = self.renders;
+        if pixels.is_placeholder()
+            && let Some(t) = self.layers.get_mut(&id).filter(|t| t.full == full && t.placement == place)
+        {
+            t.used = renders;
+            return false;
+        }
         // (made anew over other tiles: what the texture before held, to tell what changes with it)
         let before = self
             .layers

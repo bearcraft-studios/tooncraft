@@ -3917,6 +3917,8 @@ mod sharp_tests;
 #[cfg(test)]
 mod symbol_context_tests;
 #[cfg(test)]
+mod undo_frames_tests;
+#[cfg(test)]
 mod vendored_tests;
 
 #[cfg(test)]

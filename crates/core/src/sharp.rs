@@ -152,10 +152,15 @@ impl SharpVectors {
             }
         }
         let arts = vector_layers(editor);
+        // (a layer whose picture is still being unpacked, a clear one standing in, keeps the sharp
+        // picture it showed meanwhile: none is drawn for the stand-in)
+        let standing_in = |stamp: u64| stamp == tooncraft_engine::raster::PLACEHOLDER_STAMP;
         let wanted: Vec<Shown> = shown
             .iter()
             .copied()
-            .filter(|(id, stamp, t)| arts.get(id).is_some_and(|a| a.1 == *stamp) && (!in_canvas || gpu::resized(*t)))
+            .filter(|(id, stamp, t)| {
+                arts.get(id).is_some_and(|a| a.1 == *stamp || standing_in(*stamp)) && (!in_canvas || gpu::resized(*t))
+            })
             .collect();
         if wanted.is_empty() {
             gpu::let_go(self.shown.take());
@@ -171,6 +176,7 @@ impl SharpVectors {
         done.retain(|id, _| wanted.iter().any(|w| w.0 == *id));
         let jobs: Vec<Job> = wanted
             .iter()
+            .filter(|(_, stamp, _)| !standing_in(*stamp))
             .filter(|(id, stamp, t)| done.get(id).is_none_or(|s| s.stamp != *stamp || s.transform != *t))
             .filter_map(|&(id, stamp, transform)| Some(Job { id, art: arts.get(&id)?.0.clone(), stamp, transform }))
             .collect();

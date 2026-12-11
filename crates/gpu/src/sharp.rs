@@ -86,11 +86,15 @@ impl Sharp {
         Sharp { plane, holds, layers, generation: GENERATION.fetch_add(1, Ordering::Relaxed) }
     }
 
-    /// The one usable for `layer`: drawn for its picture as it is, where it is.
+    /// The one usable for `layer`: drawn for its picture as it is, where it is (or, while its
+    /// picture is still being unpacked and a clear one stands in, the one it showed: see
+    /// [`Raster::is_placeholder`]).
     fn for_layer(&self, layer: &FrameLayer<'_>) -> Option<&SharpLayer> {
-        self.layers
-            .get(&layer.id)
-            .filter(|s| layer.nested.is_none() && s.stamp == layer.pixels.stamp() && s.transform == layer.transform)
+        self.layers.get(&layer.id).filter(|s| {
+            layer.nested.is_none()
+                && (s.stamp == layer.pixels.stamp() || layer.pixels.is_placeholder())
+                && s.transform == layer.transform
+        })
     }
 
     /// Whether `layer` is one of the vector layers these are for, its picture as drawn or not.

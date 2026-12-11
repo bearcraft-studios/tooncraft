@@ -32,6 +32,10 @@ pub const TILE_BYTES: usize = (TILE * TILE * 4) as usize;
 
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
 
+/// The stamp of a clear picture standing in for one still packed (see [`Raster::placeholder`]):
+/// never a version's.
+pub const PLACEHOLDER_STAMP: u64 = u64::MAX;
+
 /// A new version stamp, never 0 (0 stands for "no tile").
 pub fn next_version() -> u64 {
     NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
@@ -657,6 +661,20 @@ impl Raster {
             beyond: None,
             past_edge: false,
         }
+    }
+
+    /// A clear picture of `width` × `height` standing in on the screen for one still packed while
+    /// that is unpacked (see [`crate::unpack::ready_or_placeholder`]): told apart by
+    /// [`Raster::is_placeholder`], so that what showed for its layer can stay meanwhile.
+    pub(crate) fn placeholder(width: u32, height: u32) -> Raster {
+        Raster { stamp: PLACEHOLDER_STAMP, ..Raster::new(width, height) }
+    }
+
+    /// Whether it is a clear picture standing in for one still being unpacked (see
+    /// [`Raster::placeholder`]): it holds nothing of that picture's, so what showed for its layer
+    /// before stands in for it better.
+    pub fn is_placeholder(&self) -> bool {
+        self.stamp == PLACEHOLDER_STAMP
     }
 
     /// A picture of `width` × `height` holding `source`'s pixels, left packed until they are first
