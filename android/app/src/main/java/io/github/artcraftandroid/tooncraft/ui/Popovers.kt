@@ -490,9 +490,12 @@ fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, screenH: Floa
                 ActionStrip(left, y, 320f, rowH, shift, actions)
                 MovedRow(left + shift.coerceAtMost(0f), y, 320f, rowH, held?.scale ?: 1f, 1f) {
                     SceneRow(name, open, renaming == i, text, onText = { text = it }) {
-                        renaming = null
-                        s.renameScene(i.toUInt(), text)
-                        vm.changed()
+                        // (the text is this row's while it is the one being renamed)
+                        if (renaming == i) {
+                            renaming = null
+                            s.renameScene(i.toUInt(), text)
+                            vm.changed()
+                        }
                     }
                 }
             }
@@ -506,9 +509,12 @@ fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, screenH: Floa
     }
 }
 
-/** A scene's row: its name (white on the accent while open), or the field renaming it. */
+/**
+ * A scene's row: its name (white on the accent while open), or the field renaming it, whose typing
+ * is kept by [onEnd] when it ends (Done, a press outside it).
+ */
 @Composable
-private fun SceneRow(name: String, open: Boolean, renaming: Boolean, text: String, onText: (String) -> Unit, onDone: () -> Unit) {
+private fun SceneRow(name: String, open: Boolean, renaming: Boolean, text: String, onText: (String) -> Unit, onEnd: () -> Unit) {
     val t = Look.theme
     Box(Modifier.fillMaxSize().background(rgb(if (open) t.accent2 else t.background2)).padding(start = 20.dp), contentAlignment = Alignment.CenterStart) {
         if (!renaming) {
@@ -523,8 +529,8 @@ private fun SceneRow(name: String, open: Boolean, renaming: Boolean, text: Strin
                 textStyle = androidx.compose.ui.text.TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }),
                 modifier = Modifier.focusRequester(focus),
+                onEnd = onEnd,
             )
         }
     }

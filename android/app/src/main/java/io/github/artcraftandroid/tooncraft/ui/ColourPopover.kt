@@ -783,7 +783,6 @@ private fun PaletteCell(
     if (renaming) {
         val focus = remember { FocusRequester() }
         var text by remember { mutableStateOf(palette.name) }
-        var focused by remember { mutableStateOf(false) }
         val commit = {
             onRenamed()
             s.renamePalette(i, text)
@@ -797,11 +796,9 @@ private fun PaletteCell(
                 textStyle = TextStyle(color = grey, fontSize = units(z.titleSize), fontFamily = Look.family),
                 cursorBrush = SolidColor(rgb(Look.theme.accent1)),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { commit() }),
-                modifier = Modifier.focusRequester(focus).onFocusChanged {
-                    if (focused && !it.isFocused) commit()
-                    focused = it.isFocused
-                },
+                modifier = Modifier.focusRequester(focus),
+                // kept when typing ends: Done, a press outside it
+                onEnd = { commit() },
             )
         }
         LaunchedEffect(Unit) { focus.requestFocus() }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import io.github.artcraftandroid.tooncraft.core.BrushAction
 import io.github.artcraftandroid.tooncraft.core.ClipAddItem
 import io.github.artcraftandroid.tooncraft.core.clipAddLabel
@@ -60,7 +59,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -401,23 +399,19 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
     message?.let { m -> Alert(w, h, "Brushes", m, listOf("OK" to false)) { message = null } }
 }
 
-/** A name typed in place: Done (or leaving it) keeps it. */
+/** A name typed in place (a rename): Done, a press outside it or leaving it keeps it ([onEnd]). */
 @Composable
-private fun InPlaceName(value: String, size: Float, colour: Color, onChange: (String) -> Unit, onDone: () -> Unit) {
+private fun InPlaceName(value: String, size: Float, colour: Color, onChange: (String) -> Unit, onEnd: () -> Unit) {
     val focus = remember { FocusRequester() }
-    var focused by remember { mutableStateOf(false) }
     EndCaretField(
         value,
         onChange,
-        Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
-            if (focused && !it.isFocused) onDone()
-            focused = it.isFocused
-        },
+        Modifier.fillMaxWidth().focusRequester(focus),
         singleLine = true,
         textStyle = TextStyle(color = colour, fontSize = units(size), fontFamily = Look.family),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { onDone() }),
         cursorBrush = androidx.compose.ui.graphics.SolidColor(colour),
+        onEnd = onEnd,
     )
     LaunchedEffect(Unit) { focus.requestFocus() }
 }
@@ -830,11 +824,12 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
                         singleLine = true,
                         textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = TextAlign.End),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = {
-                            s.renameEditedBrush(name)
+                        // kept when typing ends: Done, a press outside it
+                        onEnd = {
+                            renaming?.let { s.renameEditedBrush(it) }
                             renaming = null
                             vm.changed()
-                        }),
+                        },
                     )
                 }
             }

@@ -646,12 +646,13 @@ private fun RowCell(
                 textStyle = TextStyle(color = ink, fontSize = units(15f), fontFamily = Look.family),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(rgb(t.accent1)),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
+                modifier = Modifier.focusRequester(focus),
+                // kept when typing ends: Done, a press outside it
+                onEnd = {
                     s.renameLayer(index, text)
                     onRenamed()
                     vm.changed()
-                }),
-                modifier = Modifier.focusRequester(focus),
+                },
             )
             androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
         } else {

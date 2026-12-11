@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -306,12 +305,13 @@ private fun LayerRow(
                 textStyle = TextStyle(color = ink, fontSize = units(15f), fontFamily = Look.family),
                 cursorBrush = SolidColor(rgb(t.accent1)),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = {
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                // kept when typing ends: Done, a press outside it
+                onEnd = {
                     s.renameDrawingLayer(i.toUInt(), text)
                     onRenamed()
                     vm.changed()
-                }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                },
             )
             LaunchedEffect(Unit) { focus.requestFocus() }
         } else {

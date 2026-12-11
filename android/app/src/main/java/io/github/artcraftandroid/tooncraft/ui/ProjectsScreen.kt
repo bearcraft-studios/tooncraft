@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -54,7 +53,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -599,7 +597,6 @@ private fun NameLine(
     if (renaming?.first == item.id) {
         val focus = remember { FocusRequester() }
         var text by remember { mutableStateOf(renaming.second) }
-        var focused by remember { mutableStateOf(false) }
         val latestText by rememberUpdatedState(text)
         val commit = remember(item.id) {
             Once {
@@ -615,11 +612,9 @@ private fun NameLine(
                 textStyle = TextStyle(color = rgb(k.name), fontSize = units(size), fontFamily = Look.family, fontWeight = weight),
                 cursorBrush = SolidColor(rgb(Look.theme.accent1)),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { commit() }),
-                modifier = Modifier.focusRequester(focus).onFocusChanged {
-                    if (focused && !it.isFocused) commit()
-                    focused = it.isFocused
-                },
+                modifier = Modifier.focusRequester(focus),
+                // kept when typing ends: Done, a tap on nothing in particular
+                onEnd = { commit() },
             )
         }
         LaunchedEffect(Unit) { focus.requestFocus() }

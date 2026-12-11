@@ -194,6 +194,48 @@ class TextFieldsTest {
         assertEquals(12.5f, typedNumber(" 12.5° "))
     }
 
+    /**
+     * Every rename field keeps its typing however it ends (EndCaretField's onEnd: Done, a press
+     * outside it, the field going), as the effect, Transform and marker fields do: the layer, the
+     * timeline row, the scene, the symbol, the palette and the brush renames ended only on Done
+     * (or on their own focus handling) and kept typing on a press outside. Read from the sources:
+     * each one-line field typed into near a rename.
+     */
+    @Test
+    fun everyRenameFieldKeepsItsTypingHoweverItEnds() {
+        val ui = java.io.File("src/main/java/io/github/artcraftandroid/tooncraft/ui")
+        val renames = mutableListOf<String>()
+        val notKept = mutableListOf<String>()
+        for (file in ui.listFiles().orEmpty().filter { it.name.endsWith(".kt") && it.name != "TextFields.kt" }.sortedBy { it.name }) {
+            val src = file.readText()
+            var at = src.indexOf("EndCaretField(")
+            while (at >= 0) {
+                val args = callArguments(src, at + "EndCaretField".length)
+                val near = src.substring(maxOf(0, at - 700), at) + args
+                if ("singleLine = true" in args && Regex("renam", RegexOption.IGNORE_CASE).containsMatchIn(near)) {
+                    val where = "${file.name}:${src.substring(0, at).count { it == '\n' } + 1}"
+                    renames += where
+                    if ("onEnd" !in args) notKept += where
+                }
+                at = src.indexOf("EndCaretField(", at + 1)
+            }
+        }
+        assertTrue("the renames found: $renames", renames.size >= 9)
+        assertEquals("rename fields whose typing isn't kept when it ends", emptyList<String>(), notKept)
+    }
+
+    /** The arguments of the call whose opening parenthesis is at [open] in [src], with their parentheses. */
+    private fun callArguments(src: String, open: Int): String {
+        var depth = 0
+        for (i in open until src.length) {
+            when (src[i]) {
+                '(' -> depth++
+                ')' -> if (--depth == 0) return src.substring(open, i + 1)
+            }
+        }
+        return src.substring(open)
+    }
+
     @Test
     fun aFieldOfManyLinesKeepsItsCaretAndATapsCaret() {
         // a marker's comment: opened by code with the caret at the end, tapped where the tap lands
