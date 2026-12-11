@@ -3159,6 +3159,27 @@ impl Editor {
         true
     }
 
+    /// The page's stroke area (a quarter page past each edge, see
+    /// [`tooncraft_engine::raster::stroke_area`]) where `back` (the map from the canvas to a
+    /// layer's own pixels) puts it: the box round it there. A stroke lays within it besides its
+    /// layer's own stroke area, so that on a layer moved, turned or scaled (or its row's group)
+    /// nothing drawn on the page or a quarter page round it is cut (a tester's lines on a layer
+    /// moved left ended inside the page's right edge, at the layer's own area's).
+    fn page_stroke_area(&self, back: Affine) -> tooncraft_engine::geom::IRect {
+        let (w, h) = self.canvas_size();
+        let page = tooncraft_engine::raster::stroke_area(w, h);
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (x, y) in [(page.x0, page.y0), (page.x1, page.y0), (page.x0, page.y1), (page.x1, page.y1)] {
+            let at = back.apply(Vec2::new(x as f32, y as f32));
+            (x0, y0, x1, y1) = (x0.min(at.x), y0.min(at.y), x1.max(at.x), y1.max(at.y));
+        }
+        if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
+            return tooncraft_engine::geom::IRect::EMPTY;
+        }
+        let side = |v: f32| v.clamp(-1.0e7, 1.0e7) as i32;
+        tooncraft_engine::geom::IRect::new(side(x0.floor()), side(y0.floor()), side(x1.ceil()), side(y1.ceil()))
+    }
+
     /// A brush, eraser or smudge stroke is set up on the selected layer (making the drawing or
     /// layer it needs). False when the layer can't be painted (hidden or locked).
     fn begin_paint_stroke(&mut self, mode: PaintMode) -> bool {
@@ -3292,16 +3313,20 @@ impl Editor {
         // an engine's brush whose stamps move paint smudges with the brush too
         let smudging =
             self.tool == Tool::Smudge || engine.as_ref().is_some_and(|e| e.smudges && mode != PaintMode::Erase);
+        // what is drawn on the page and a quarter page round it is kept wherever the layer lies
+        // (its own canvas moved, turned or scaled away from the page)
+        let page_area = self.page_stroke_area(back);
         let mut held = None;
         let paint = if smudging {
             held = clip.map(|m| (m, target.pixels.clone()));
-            let mut smudge = Smudge::new(&brush, self.brush_strength());
+            let mut smudge = Smudge::new(&brush, self.brush_strength()).also_within(page_area);
             if let Some(e) = &engine {
                 smudge = smudge.with_tips(e.tips);
             }
             Painter::Smudge(if alpha_locked { smudge.keeping_alpha() } else { smudge })
         } else {
-            let mut p = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode);
+            let mut p = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode)
+                .also_within(page_area);
             if let Some(e) = &engine {
                 p = p.with_tips(e.tips, e.second_tips).building(e.build, e.second_build);
             }
@@ -3316,6 +3341,7 @@ impl Editor {
         let vector = (target.vector.is_some() || target.is_path() || target.is_group()).then(|| {
             let kind = VectorStroke::kind_for(mode == PaintMode::Erase, &brush);
             VectorStroke::new(kind, &target.pixels, &brush, (self.colour, self.secondary), self.brush_strength(), size)
+                .also_within(page_area)
         });
         let Some(drawing) = self.current_drawing().map(|d| d.id) else { return false };
         let drawing_layer = target.id;
@@ -7518,8 +7544,10 @@ mod tests {
         assert_eq!(named(&mut e), None);
         assert!(painted(&e));
         // the layer moved 60 to the right: the line (x 40 to 160 on the page) starts past the
-        // layer's canvas, within its area, and says nothing; moved 300, it is past the area (the
-        // notice is told for a pen sample whose stamps all lie past it)
+        // layer's canvas, within its area, and says nothing; moved 300, it is past the layer's own
+        // area but on the page, which is kept wherever the layer lies: laid there and nothing
+        // said; past the page's area and the layer's both, the notice is told (for a pen sample
+        // whose stamps all lie past them)
         assert!(e.add_drawing_layer());
         let i = e.selected_drawing_layer();
         let moved = |e: &mut Editor, x: f32| {
@@ -7537,7 +7565,15 @@ mod tests {
         assert!(on.pixel_at(-10, 50)[3] > 200, "{:?}", on.pixel_at(-10, 50));
         moved(&mut e, 300.0);
         line(&mut e, 50.0);
+        assert_eq!(named(&mut e), None);
+        let on = e.current_drawing().map(|d| d.layers[i].pixels.clone()).unwrap();
+        // (x 40 to 160 on the page: -260 to -140 in the layer's own pixels)
+        assert!(on.pixel_at(-200, 50)[3] > 200, "{:?}", on.pixel_at(-200, 50));
+        assert!(on.pixel_at(-143, 50)[3] > 200, "{:?}", on.pixel_at(-143, 50));
+        line(&mut e, -60.0);
         assert_eq!(named(&mut e), Some((OUTSIDE_LAYER.to_owned(), crate::chrome::OUTSIDE_NOTICE_FADE)));
+        let on = e.current_drawing().map(|d| d.layers[i].pixels.clone()).unwrap();
+        assert_eq!(on.pixel_at(-200, -60), [0; 4]);
     }
 
     /// A tester's video: what was drawn past the page wouldn't erase. The eraser reaches all the

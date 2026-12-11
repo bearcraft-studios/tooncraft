@@ -251,6 +251,124 @@ fn no_frame_after_an_undo_lacks_what_stays() {
     assert!(trouble.is_empty(), "{trouble:#?}");
 }
 
+/// Where the layer drawn on lies.
+#[derive(Clone, Copy, Debug)]
+enum Moved {
+    /// Where it was made.
+    Not,
+    /// The layer itself moved this far right (left when less than 0).
+    Layer(f32),
+    /// Its row in a group of rows moved this far right.
+    Row(f32),
+}
+
+impl Moved {
+    fn x(self) -> f32 {
+        match self {
+            Moved::Not => 0.0,
+            Moved::Layer(x) | Moved::Row(x) => x,
+        }
+    }
+}
+
+/// A clear page `w` × `h` of one drawing of one layer of `kind`, it or its row `moved`; the row's
+/// index.
+fn clear_project(kind: Kind, w: u32, h: u32, moved: Moved) -> (Project, usize) {
+    let mut p = Project::new("edge", w, h, 24);
+    let mut row = p.new_animation_layer("Row");
+    let mut d = p.new_drawing(1, 1);
+    d.layers[0] = if kind == Kind::Pixel {
+        let mut l = p.new_drawing_layer("Pixels");
+        l.untyped = false;
+        l
+    } else {
+        p.new_vector_layer("Vector")
+    };
+    if let Moved::Layer(x) = moved {
+        d.layers[0].transform.position = Vec2::new(x, 0.0);
+    }
+    row.drawings = vec![d];
+    let at = if let Moved::Row(x) = moved {
+        let mut group = p.new_row_group("Group");
+        group.transform.position = Vec2::new(x, 0.0);
+        row.depth = 1;
+        p.scenes[0].layers = vec![group, row];
+        p.scenes[0].settle_groups();
+        1
+    } else {
+        p.scenes[0].layers = vec![row];
+        0
+    };
+    (p, at)
+}
+
+/// A tester's strokes drawn on past a page's right edge stopped short of it, 13 canvas pixels
+/// inside it on a 1520 × 1520 page (a layer moved left with the transform tool before). Each layer
+/// kind on that page and on a portrait one, the layer where it was made, moved 30 and 400 (more
+/// than a quarter page) to the left, and its row moved 400 left in a group: a stroke from inside the
+/// page to 300 past its right edge keeps what lies past the edge (a quarter page past the page is
+/// kept wherever the layer lies) and the canvas shows it there.
+#[test]
+fn a_stroke_past_the_pages_right_edge_is_kept_and_shown_there() {
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (512, 512);
+    let mut trouble = Vec::new();
+    for (w, h) in [(PAGE, PAGE), (1080, 1920)] {
+        for kind in [Kind::VectorShape, Kind::VectorLine, Kind::Pixel] {
+            for moved in [Moved::Not, Moved::Layer(-30.0), Moved::Layer(-400.0), Moved::Row(-400.0)] {
+                let s = Session::new();
+                let (p, row) = clear_project(kind, w, h, moved);
+                s.with(|st| {
+                    st.editor.open(p, &EditState::default());
+                    st.editor.select_layer(row);
+                });
+                s.set_viewport(size.0 as f32, size.1 as f32, 1.0, 0.0, 0.0, 0.0, 0.0);
+                // (zoomed out to half the fit: the surround past the right edge in sight)
+                s.with(|st| st.editor.gesture(Vec2::new(256.0, 256.0), Vec2::ZERO, 0.5, 0.0));
+                brush(&s, kind, 40.0);
+                let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+                let out = target(&gpu, size);
+                settle(&s, &gpu, &mut r, &out, size);
+                let (wf, y) = (w as f32, h as f32 / 2.0);
+                let m = s.view_map();
+                let screen = |x: f32, y: f32| Vec2::new(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+                s.with(|st| assert!(st.editor.stroke_begin(screen(wf - 200.0, y), 1.0)));
+                for i in 1..=50 {
+                    s.with(|st| st.editor.stroke_to(screen(wf - 200.0 + 10.0 * i as f32, y), 1.0));
+                }
+                s.with(|st| st.editor.stroke_end());
+                settle(&s, &gpu, &mut r, &out, size);
+                let (layers, bounds, kept, notice) = s.with(|st| {
+                    let notice = st.editor.take_timed_notice().map(|(t, _)| t.into_owned());
+                    let d = &st.editor.project.scenes[0].layers[row].drawings[0];
+                    let l = &d.layers[0];
+                    (d.layers.len(), l.pixels.content_bounds(), l.vector.as_ref().map(|a| a.bounds()), notice)
+                });
+                let px = frame(&s, &gpu, &mut r, &out, size);
+                let shown: Vec<bool> = [wf - 100.0, wf - 10.0, wf + 10.0, wf + 150.0, wf + 250.0]
+                    .iter()
+                    .map(|&x| red(at(&s, &px, size, x, y)))
+                    .collect();
+                eprintln!(
+                    "{kind:?} on {w}×{h}, {moved:?}: picture to x {} (shapes {kept:?}); shown red at page edge -100, -10, +10, +150, +250: {shown:?}",
+                    bounds.x1
+                );
+                // (the stroke ends 300 past the edge in the page's space, 20 more with the brush's
+                // round end, kept as far as a quarter page past it, 270 on the portrait page: in the
+                // layer's space that less the move; one layer, the one drawn on, and no notice)
+                let kept_to = wf + 320.0f32.min(wf / 4.0) - 10.0 - moved.x();
+                if (bounds.x1 as f32) < kept_to || shown.iter().any(|s| !s) || layers != 1 || notice.is_some() {
+                    trouble.push(format!(
+                        "{kind:?} on {w}×{h}, {moved:?}: to x {}, shown {shown:?}, {layers} layers, notice {notice:?}",
+                        bounds.x1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(trouble.is_empty(), "{trouble:#?}");
+}
+
 /// How long the modelled slow phone takes to draw a vector layer's picture from its shapes.
 const SLOW_DRAW: Duration = Duration::from_millis(300);
 

@@ -170,24 +170,37 @@ fn local(dab: &Dab, (cos, sin): (f32, f32), dx: f32, dy: f32) -> (f32, f32) {
 }
 
 /// The patch a brush carries along a stroke, the brush's own colour it is pulled toward, and
-/// whether it smears (a smudge: the pick-up mixed with what it held, not laid over it).
+/// whether it smears (a smudge: the pick-up mixed with what it held, not laid over it); where it
+/// lays besides the picture's stroke area (see [`WetMix::also_within`]).
 #[derive(Clone, Debug)]
 pub(crate) struct WetMix {
     patch: Option<Patch>,
     reservoir: [f32; 4],
     smearing: bool,
+    also: IRect,
 }
 
 impl WetMix {
     /// A wet brush's mix, pulled toward `colour` by its attack.
     pub(crate) fn brush(colour: Rgba) -> WetMix {
         let c = colour.clamped();
-        WetMix { patch: None, reservoir: [linear(c.r), linear(c.g), linear(c.b), 1.0], smearing: false }
+        WetMix {
+            patch: None,
+            reservoir: [linear(c.r), linear(c.g), linear(c.b), 1.0],
+            smearing: false,
+            also: IRect::EMPTY,
+        }
     }
 
     /// A smudge's mix: it smears and has no colour of its own.
     pub(crate) fn smudge() -> WetMix {
-        WetMix { patch: None, reservoir: [0.0, 0.0, 0.0, 1.0], smearing: true }
+        WetMix { patch: None, reservoir: [0.0, 0.0, 0.0, 1.0], smearing: true, also: IRect::EMPTY }
+    }
+
+    /// It lays within `area` too (in the picture's own pixels, within its reach) besides the
+    /// picture's stroke area (see [`crate::paint::StrokePaint::also_within`]).
+    pub(crate) fn also_within(&mut self, area: IRect) {
+        self.also = self.also.union(area);
     }
 
     /// The patch renewed at `dab` on `picture`: what is under the stamp taken into what it held
@@ -264,7 +277,7 @@ impl WetMix {
         let steps = dabs.iter().zip(dabs.iter().skip(1)).map(|(a, b)| (b.x - a.x).hypot(b.y - a.y)).sum::<f32>();
         let apart = steps / dabs.len().saturating_sub(1).max(1) as f32;
         let passes = passes(dabs.len(), apart, look.spacing());
-        let changed = lay_all(target, look, &dabs, (&before, &after), strength, keep_alpha, passes);
+        let changed = lay_all(target, self.also, look, &dabs, (&before, &after), strength, keep_alpha, passes);
         self.patch = Some(after);
         changed
     }
@@ -311,10 +324,11 @@ const COVERED: f32 = 1e-4;
 /// gives it there. Worked out pixel by pixel, all the stamps at once: each pixel is read and stored
 /// once, its stamps taken from the last back, stopping once those after hide what is under them (a
 /// stamp a pixel apart on a big brush covers what the ones before laid); tiles shared among
-/// threads. With a run a stamp, the same pixels as laying stamp after stamp. Returns the pixels
-/// changed.
+/// threads. With a run a stamp, the same pixels as laying stamp after stamp. Laid within the
+/// picture's stroke area and `also` (within its reach). Returns the pixels changed.
 fn lay_all(
     target: &mut Raster,
+    also: IRect,
     look: &Look,
     dabs: &[&Dab],
     (before, after): (&Patch, &Patch),
@@ -325,8 +339,9 @@ fn lay_all(
     let count = dabs.len();
     let passes = passes.clamp(1, count.max(1));
     let n = count as f32;
-    // (past the canvas too, a quarter of it past each edge)
-    let bounds = target.stroke_area();
+    // (past the canvas too, a quarter of it past each edge, and where the page's lies on a moved
+    // layer)
+    let bounds = target.stroke_area().union(also.intersect(target.reach()));
     let strength = strength.clamp(0.0, 1.0);
     let stamps: Vec<Ready> = dabs
         .iter()
@@ -828,10 +843,20 @@ mod tests {
                 lay_each(&mut each, &look, &dabs, (&before, &after), keep_alpha);
                 slow += at.elapsed();
                 let at = std::time::Instant::now();
-                let changed = lay_all(&mut layer, &look, &refs, (&before, &after), 1.0, keep_alpha, refs.len());
+                let changed =
+                    lay_all(&mut layer, IRect::EMPTY, &look, &refs, (&before, &after), 1.0, keep_alpha, refs.len());
                 quick += at.elapsed();
                 let at = std::time::Instant::now();
-                lay_all(&mut tens, &look, &refs, (&before, &after), 1.0, keep_alpha, passes(refs.len(), 1.0, 0.0));
+                lay_all(
+                    &mut tens,
+                    IRect::EMPTY,
+                    &look,
+                    &refs,
+                    (&before, &after),
+                    1.0,
+                    keep_alpha,
+                    passes(refs.len(), 1.0, 0.0),
+                );
                 in_runs += at.elapsed();
                 assert!(!changed.is_empty());
                 let (a, b) = (layer.read_rect(layer.bounds()), each.read_rect(each.bounds()));
@@ -887,10 +912,10 @@ mod tests {
             let before = mix.patch.clone().unwrap();
             let mut each = layer.clone();
             let at = std::time::Instant::now();
-            lay_all(&mut each, &look, &refs, (&before, &after), 1.0, false, count);
+            lay_all(&mut each, IRect::EMPTY, &look, &refs, (&before, &after), 1.0, false, count);
             let one_a_pass = at.elapsed();
             let at = std::time::Instant::now();
-            lay_all(&mut layer, &look, &refs, (&before, &after), 1.0, false, passes(count, 1.0, 0.0));
+            lay_all(&mut layer, IRect::EMPTY, &look, &refs, (&before, &after), 1.0, false, passes(count, 1.0, 0.0));
             println!(
                 "{count} stamps: patch renewed in {:.1} ms, laid in {:.1} ms ({:.1} ms a stamp a pass)",
                 renewed.as_secs_f64() * 1e3,
@@ -923,7 +948,7 @@ mod tests {
         let after = mix.renew(&layer, &look, &dabs[24]);
         let before = mix.patch.clone().unwrap();
         let at = work_here();
-        lay_all(&mut layer, &look, &refs, (&before, &after), 1.0, false, refs.len());
+        lay_all(&mut layer, IRect::EMPTY, &look, &refs, (&before, &after), 1.0, false, refs.len());
         let each = work_here().since(at);
         println!("25 stamps of 300 px: {} pixels mixed in 2 passes, {} in 25", w.mixed, each.mixed);
         assert_eq!((each.runs, each.stamps, each.passes), (1, 25, 25), "{each:?}");

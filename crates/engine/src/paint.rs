@@ -470,6 +470,33 @@ impl StrokePaint {
         self
     }
 
+    /// The same stroke, before any stamp, laying within `area` too (in the layer's own pixels,
+    /// within its reach, see [`Raster::reach`]) besides what it lays within already: the page's
+    /// stroke area where the layer's map puts it, so that a layer moved, turned or scaled keeps
+    /// what is drawn on the page and a quarter page round it wherever its own canvas lies.
+    pub fn also_within(mut self, area: IRect) -> StrokePaint {
+        let area = self.grid.area.union(area.intersect(self.before.reach()));
+        if area == self.grid.area {
+            return self;
+        }
+        let grid = Grid::over(area);
+        let tiles = grid.len();
+        self.grid = grid;
+        self.mask = vec![None; tiles];
+        if let Some((m, _, _)) = self.second.as_mut() {
+            *m = vec![None; tiles];
+        }
+        if let Some(c) = self.colours.as_mut() {
+            *c = vec![None; tiles];
+        }
+        self.changed_tiles = vec![false; tiles];
+        self.shown_tiles.clear();
+        if let Some(w) = self.wet.as_mut() {
+            w.1.also_within(area);
+        }
+        self
+    }
+
     /// The stroke with every stamp working out every pixel it reaches (see
     /// [`StrokePaint::every_pixel`]).
     #[cfg(test)]
@@ -2289,6 +2316,59 @@ mod tests {
         assert_eq!(s.area(), IRect::new(-12, -12, 62, 62));
         assert!(s.add_dabs(&[dab(-100.0, -100.0, 10.0), dab(f32::NAN, 1.0, 3.0)]).is_empty());
         assert!(s.add_dabs(&[Dab { flow: 0.0, ..dab(10.0, 10.0, 3.0) }]).is_empty());
+    }
+
+    /// A layer moved 425 to the right of a 300 × 200 page: the page's stroke area lies at -500 to
+    /// -50 in its own pixels, left of its own (-75 to 375). A stroke laying within that too keeps
+    /// what it lays there, dry and wet, as far as -500 and no farther, says nothing for stamps
+    /// there, and still lays its own area; an area past the picture's reach is cut to it. Without
+    /// it, the same stroke is cut at -75 (a tester's lines ended inside the page's edge).
+    #[test]
+    fn a_stroke_laying_within_the_pages_area_too_keeps_what_it_lays_there() {
+        let layer = Raster::new(300, 200);
+        let page = IRect::new(-500, -50, -50, 250);
+        // (pulled all the way to the brush's colour: a wet brush on clear lays its own colour then,
+        // not the clear it picks up)
+        let line: Vec<Dab> =
+            (0..=160).map(|i| Dab { wet: 0.5, attack: 1.0, ..dab(-600.0 + 5.0 * i as f32, 100.0, 12.0) }).collect();
+        let far: Vec<Dab> = (0..=5).map(|i| dab(-400.0 + 20.0 * i as f32, 100.0, 12.0)).collect();
+        let mut wet = BrushSettings::new_brush();
+        wet.wetness = 0.8;
+        for (name, brush) in [("dry", BrushSettings::new_brush()), ("wet", wet)] {
+            let painted = |also: Option<IRect>| {
+                let mut s = StrokePaint::new(&layer, Rgba::BLACK, 1.0, &brush, PaintMode::Paint);
+                if let Some(a) = also {
+                    s = s.also_within(a);
+                }
+                assert_eq!(s.is_wet(), name == "wet");
+                let outside = s.outside(&far);
+                let area = s.area();
+                let mut out = layer.clone();
+                let r = s.add_dabs(&line);
+                s.apply(&mut out, r);
+                (out, area, outside)
+            };
+            let (out, area, outside) = painted(Some(page));
+            assert_eq!(area, IRect::new(-500, -50, 375, 250), "{name}");
+            assert!(!outside, "{name}");
+            // (a wet brush picks up the clear picture: thinner, but laid)
+            let least = if name == "wet" { 0 } else { 200 };
+            for x in [-499, -400, -200, -60, -50, -1, 100] {
+                assert!(out.pixel_at(x, 100)[3] > least, "{name} {x}: {:?}", out.pixel_at(x, 100));
+            }
+            for x in [-600, -520, -501] {
+                assert_eq!(out.pixel_at(x, 100), [0; 4], "{name} {x}");
+            }
+            let (out, area, outside) = painted(None);
+            assert_eq!(area, layer.stroke_area(), "{name}");
+            assert!(outside, "{name}");
+            assert_eq!(out.pixel_at(-400, 100), [0; 4], "{name}");
+            assert!(out.content_bounds().x0 >= -75, "{name}: {:?}", out.content_bounds());
+        }
+        let s =
+            StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint).also_within(IRect::new(-100_000, 0, 0, 10));
+        assert_eq!(s.area().x0, layer.reach().x0);
+        assert_eq!(s.area().union(layer.stroke_area()), s.area());
     }
 
     /// A stroke going past the canvas keeps what it lays there, as far as a quarter of the canvas

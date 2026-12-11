@@ -53,6 +53,14 @@ impl Smudge {
         self
     }
 
+    /// The same smudge, before any stamp, laying within `area` too (in the layer's own pixels,
+    /// within its reach) besides its stroke area: see
+    /// [`StrokePaint::also_within`](crate::paint::StrokePaint::also_within).
+    pub fn also_within(mut self, area: IRect) -> Smudge {
+        self.mix.also_within(area);
+        self
+    }
+
     /// Everything the stroke has changed so far.
     pub fn touched(&self) -> IRect {
         self.touched
@@ -88,11 +96,22 @@ mod tests {
     /// A smudge stroke along y = `y` from `from` to `to`, `size` across, at `strength`: a pen
     /// sample a pixel, each sample's stamps laid together (as a pen gives them).
     fn smudge(layer: &mut Raster, from: f32, to: f32, y: f32, size: f32, strength: f32) -> IRect {
+        smudge_within(layer, (from, to, y), size, strength, IRect::EMPTY)
+    }
+
+    /// As [`smudge`], laying within `also` too.
+    fn smudge_within(
+        layer: &mut Raster,
+        (from, to, y): (f32, f32, f32),
+        size: f32,
+        strength: f32,
+        also: IRect,
+    ) -> IRect {
         let mut b = BrushSettings::new_brush();
         b.smoothing = 0.0;
         let colours = Colours { primary: Rgba::BLACK, secondary: Rgba::WHITE };
         let mut builder = StrokeBuilder::new(&b, size, colours, 3).smudging(strength);
-        let mut s = Smudge::new(&b, strength);
+        let mut s = Smudge::new(&b, strength).also_within(also);
         let mut r = IRect::EMPTY;
         let steps = (to - from).abs().ceil().max(1.0) as usize;
         for i in 0..=steps {
@@ -126,6 +145,24 @@ mod tests {
         smudge(&mut back, -20.0, 20.0, 10.0, 10.0, 1.0);
         let on = back.pixel(6, 10);
         assert!(on[3] > 40 && on[0] >= on[1], "{on:?}");
+    }
+
+    /// On a layer moved 200 right of an 80 × 20 page, the page's stroke area lies at -220 to -100
+    /// in its own pixels: a smudge laying within it too drags colour there, as far as its edge;
+    /// without it, nothing past its own stroke area (20 past the canvas) changes.
+    #[test]
+    fn a_smudge_laying_within_the_pages_area_too_drags_colour_there() {
+        let red = |layer: &mut Raster| layer.paste_past_canvas(-200, 0, 20, 20, &[255, 0, 0, 255].repeat(20 * 20));
+        let mut moved = Raster::new(80, 20);
+        red(&mut moved);
+        smudge_within(&mut moved, (-190.0, -140.0, 10.0), 10.0, 1.0, IRect::new(-220, -5, -100, 25));
+        let dragged = moved.pixel_at(-170, 10);
+        assert!(dragged[3] > 40 && dragged[0] >= dragged[1], "{dragged:?}");
+        let mut not = Raster::new(80, 20);
+        red(&mut not);
+        let before = not.clone();
+        assert!(smudge(&mut not, -190.0, -140.0, 10.0, 10.0, 1.0).is_empty());
+        assert_eq!(not, before);
     }
 
     #[test]

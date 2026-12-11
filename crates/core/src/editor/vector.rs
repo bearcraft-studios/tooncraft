@@ -89,6 +89,14 @@ impl VectorStroke {
         }
     }
 
+    /// The same stroke, before any point, stamping within `area` too (in the layer's own pixels,
+    /// within its reach) besides its own stroke area: the page's, where the layer's map puts it
+    /// (see [`StrokePaint::also_within`]).
+    pub fn also_within(mut self, area: IRect) -> VectorStroke {
+        self.stamper = self.stamper.map(|s| s.also_within(area));
+        self
+    }
+
     /// The kind a stroke of `tool`'s brush makes on a vector layer.
     pub fn kind_for(erasing: bool, brush: &BrushSettings) -> VectorKind {
         match (erasing, brush.mode) {
