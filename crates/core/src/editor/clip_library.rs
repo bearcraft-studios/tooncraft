@@ -310,14 +310,20 @@ impl Editor {
 
     /// Project `read` (from a project file: see `media_import`) taken into the open project whole
     /// (see [`tooncraft_engine::merge`]), its folders and loose items into the Library's open
-    /// folder: one undo step. What came in.
+    /// folder: one undo step. What came in. The thumbnails its file came with go to the next save
+    /// (see [`Editor::thumbnails_given`]).
     pub(crate) fn import_project(&mut self, read: Project) -> tooncraft_engine::merge::Merged {
         let (into, now) = (self.open_folder(), crate::unix_now_ms());
         let mut merged = tooncraft_engine::merge::Merged::default();
+        let mut given = tooncraft_engine::projfile::Thumbnails::default();
         self.step(Step::Import, |e| {
-            merged = e.project.merge(read, into, now);
+            let from = read.file.clone();
+            let (m, ids) = e.project.merge_mapped(read, into, now);
+            merged = m;
+            given = tooncraft_engine::projfile::Thumbnails::merged(&from, &ids, &e.project);
             true
         });
+        self.thumbnails_given.extend(given);
         self.forget_symbol_pictures();
         merged
     }

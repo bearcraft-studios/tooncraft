@@ -20,6 +20,7 @@ pub mod png;
 mod read;
 pub(crate) mod sqlite;
 pub(crate) mod sqlitewrite;
+mod thumbnails;
 mod write;
 pub mod zip;
 
@@ -27,6 +28,7 @@ use std::path::Path;
 
 pub use ids::{FileIds, Kind, is_clip_name, is_plain, random_uuid};
 pub use json::{date, parse_date};
+pub use thumbnails::{SavedThumbnail, Thumbnails};
 pub use zip::{ZipReader, ZipWriter};
 
 use crate::onion::OnionSkin;
@@ -436,16 +438,20 @@ pub use write::{PackedPicture, Packs};
 
 /// Writes `project` as [`write`] does, packing again only the pictures painted since `before` was
 /// made (by the last save of the same project): the rest are taken from it as they were packed,
-/// and those it packs are packed side by side on several threads. Also hands back the packs to
-/// give the next save (every picture this one wrote anew, and no others).
+/// and those it packs are packed side by side on several threads; and a clip's thumbnail `before`
+/// holds is written again while the clip shows as it did (see [`Thumbnails`]). Also hands back
+/// the packs to give the next save (every picture this one wrote anew, and no others; every
+/// thumbnail it drew or took from `before`).
 pub fn write_reusing(
     project: &Project,
     state: &EditState,
     unix_seconds: i64,
     before: &Packs,
 ) -> Result<(Vec<u8>, Packs), Error> {
-    let packs = Packs::for_project(project, before);
-    let bytes = write::project_with(project, state, unix_seconds, &packs)?;
+    let mut packs = Packs::for_project(project, before);
+    let (bytes, thumbnails) = write::project_with(project, state, unix_seconds, &packs)?;
+    // (the thumbnails this save wrote anew or took from the save before, for the next)
+    packs.thumbnails = thumbnails;
     Ok((bytes, packs))
 }
 
@@ -577,3 +583,6 @@ mod paper_tests;
 
 #[cfg(test)]
 mod app_tests;
+
+#[cfg(test)]
+mod thumbnail_tests;

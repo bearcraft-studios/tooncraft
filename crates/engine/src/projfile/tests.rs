@@ -4183,11 +4183,13 @@ fn pictures_a_save_packed_are_backed_by_its_bytes_and_can_be_let_go_of() {
     p.scenes[0].layers[0].drawings = drawings;
     let painted: Vec<_> = p.scenes[0].layers[0].drawings.iter().map(|d| d.layers[0].pixels.clone()).collect();
     let state = EditState::default();
-    let (first, packs) = write_reusing(&p, &state, 1_700_000_000, &Packs::default()).unwrap();
+    let (first, mut packs) = write_reusing(&p, &state, 1_700_000_000, &Packs::default()).unwrap();
     let mut history = p.clone();
     let unshared = packs.bytes();
     let mut made = std::collections::HashMap::new();
     assert_eq!(packs.back(&mut p, &mut made), 3);
+    // (the scene's thumbnail handed on holds them backed too, as the app's save has it)
+    packs.back_thumbnails(&p);
     assert_eq!(packs.back(&mut history, &mut made), 3);
     assert_eq!(packs.back(&mut p, &mut made), 0, "backed already");
     assert!(unshared > 0 && packs.bytes() == 0, "the packed bytes are the pictures' now: {unshared}");
@@ -4204,9 +4206,9 @@ fn pictures_a_save_packed_are_backed_by_its_bytes_and_can_be_let_go_of() {
     let (again, packs) = write_reusing(&p, &state, 1_700_000_000, &packs).unwrap();
     assert_eq!((packs.len(), packs.fresh()), (3, 0));
     assert_eq!(again, first);
-    // (the save's thumbnail reads its frame's picture: no more)
+    // (the scene's thumbnail is the one the save before drew: no picture read for it)
     let unpacked = p.scenes[0].layers[0].drawings.iter().filter(|d| d.layers[0].pixels.is_unpacked()).count();
-    assert!(unpacked <= 1, "{unpacked} pictures unpacked by the save");
+    assert_eq!(unpacked, 0, "{unpacked} pictures unpacked by the save");
     // unpacked again, each as painted
     for (d, was) in p.scenes[0].layers[0].drawings.iter().zip(&painted) {
         assert_eq!(d.layers[0].pixels.cropped(), was.cropped());

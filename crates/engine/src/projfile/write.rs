@@ -20,6 +20,7 @@ use super::read::{
 };
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
+use super::thumbnails::Thumbnails;
 use super::zip::ZipWriter;
 use super::{EditState, Error, png};
 use crate::audio::{AudioUse, Sound, SoundType};
@@ -780,8 +781,10 @@ struct Writer<'a> {
     listed: HashSet<String>,
     /// The kept files left out, by their paths.
     dropped: Vec<String>,
-    /// Pictures packed already, by their stamps (see [`Packs`]).
+    /// Pictures packed already, by their stamps, and thumbnails drawn already (see [`Packs`]).
     packs: Option<&'a Packs>,
+    /// The thumbnails drawn here or taken from `packs`, for the next save.
+    thumbnails: Thumbnails,
 }
 
 /// A layer's picture packed for the file: where its painted part sits, its size, and the picture
@@ -801,6 +804,9 @@ pub struct Packs {
     by_stamp: HashMap<u64, std::sync::Arc<PackedPicture>>,
     /// How many of them this save packed itself (the rest it took from the save before).
     fresh: usize,
+    /// The clips' thumbnails it wrote (drawn, or taken from the save before), with what each was
+    /// drawn from: the next save writes one again while its clip shows the same.
+    pub(super) thumbnails: Thumbnails,
 }
 
 impl Packs {
@@ -817,6 +823,27 @@ impl Packs {
     /// How many of them the save that made it packed (the others came from the save before).
     pub fn fresh(&self) -> usize {
         self.fresh
+    }
+
+    /// The clips' thumbnails it holds for the next save.
+    pub fn thumbnails(&self) -> &Thumbnails {
+        &self.thumbnails
+    }
+
+    /// Thumbnails `given` for the next save too (the file of a project taken in came with them:
+    /// see [`Thumbnails::merged`]), in place of any it holds for the same clips.
+    pub fn give_thumbnails(&mut self, given: Thumbnails) {
+        self.thumbnails.extend(given);
+    }
+
+    /// After [`Packs::back`] gave `project` (the very project the save that made these packs
+    /// wrote) its pictures backed: its thumbnails' clips taken from it where they hold those
+    /// pictures as they were drawn, so that a thumbnail holds the pictures the project holds (their
+    /// memory let go of with theirs) and the next save finds them the same without unpacking any.
+    pub fn back_thumbnails(&mut self, project: &Project) {
+        let by_stamp = &self.by_stamp;
+        let backed = |r: &crate::raster::Raster| r.packed_part().is_none() && by_stamp.contains_key(&r.stamp());
+        self.thumbnails.rebase(project, &backed);
     }
 
     /// The bytes its packed pictures take that no picture of the project shares (those back a
@@ -850,7 +877,7 @@ impl Packs {
     /// file's own bytes, and one too large to save is left to the save to refuse).
     pub(super) fn for_project(p: &Project, before: &Packs) -> Packs {
         let kept = p.file.kept();
-        let mut out = Packs::default();
+        let mut out = Packs { thumbnails: before.thumbnails.clone(), ..Packs::default() };
         let mut todo: Vec<(u64, &crate::raster::Raster)> = Vec::new();
         let mut wanted = HashSet::new();
         for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &*s.clip)) {
@@ -939,6 +966,7 @@ impl<'a> Writer<'a> {
             listed: HashSet::new(),
             dropped: Vec::new(),
             packs: None,
+            thumbnails: Thumbnails::default(),
         };
         w.skip = w.left_out();
         w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
@@ -3220,7 +3248,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes the project file; the kept files it left out (Clean Up), by their paths.
-    fn run(mut self, state: &EditState, unix_seconds: i64) -> Result<(Vec<u8>, Vec<String>), Error> {
+    fn run(mut self, state: &EditState, unix_seconds: i64) -> Result<(Vec<u8>, Vec<String>, Thumbnails), Error> {
         let (p, ids, kept) = (self.p, self.ids, self.kept);
         let scenes: Vec<String> = p.scenes.iter().map(|c| ids.uuid(Kind::Object, c.id)).collect();
         let (tw, th) = thumbnail_size(p.width, p.height);
@@ -3231,22 +3259,32 @@ impl<'a> Writer<'a> {
         let clips = p
             .scenes
             .iter()
-            .map(|c| (c, (p.width, p.height), false))
-            .chain(p.symbols.iter().map(|s| (&*s.clip, (s.width, s.height), true)));
-        for ((clip, size, symbol), uuid) in clips.zip(scenes.iter().chain(&symbols)) {
+            .map(|c| (c, None, (p.width, p.height)))
+            .chain(p.symbols.iter().map(|s| (&*s.clip, Some(&s.clip), (s.width, s.height))));
+        let before = self.packs.map(|packs| &packs.thumbnails);
+        for ((clip, shared, size), uuid) in clips.zip(scenes.iter().chain(&symbols)) {
             let (db, changed) = self.scene(clip, size)?;
             files.insert(format!("Animations/{uuid}.tsanim"), Some(Cow::Owned(db)));
-            // a clip saved unchanged keeps its thumbnail
+            // a clip saved unchanged keeps its thumbnail; one changed since the file was read
+            // keeps the one the save before wrote while it shows the same (drawn on the
+            // processor, a thumbnail takes a phone a second: a pack of clips taken in held each
+            // save for minutes)
             let png = match pk.and_then(|pk| pk.thumbnails.get(uuid)).filter(|_| !changed) {
                 Some(png) => Cow::Borrowed(png.as_slice()),
-                None => {
-                    let (tw, th) = if symbol { thumbnail_size(size.0, size.1) } else { (tw, th) };
-                    let frame = clip.thumbnail_frame.max(1);
-                    let shown = p.with_symbols_at(clip, frame, size);
-                    Cow::Owned(
-                        png::encode(tw, th, &render_frame_on(&shown, &p.file, size, frame, tw, th)).unwrap_or_default(),
-                    )
-                }
+                None => match before.and_then(|b| b.current(uuid, p, clip, shared, size)) {
+                    Some(t) => {
+                        self.thumbnails.keep(uuid, std::sync::Arc::clone(t));
+                        Cow::Borrowed(t.png())
+                    }
+                    None => {
+                        let (tw, th) = if shared.is_some() { thumbnail_size(size.0, size.1) } else { (tw, th) };
+                        let frame = clip.thumbnail_frame.max(1);
+                        let shown = p.with_symbols_at(clip, frame, size);
+                        let png = png::encode(tw, th, &render_frame_on(&shown, &p.file, size, frame, tw, th))
+                            .unwrap_or_default();
+                        Cow::Owned(self.thumbnails.drew(uuid, p, clip, shared, size, png).png().to_vec())
+                    }
+                },
             };
             files.insert(format!("Thumbnails/{uuid}.png"), Some(png));
         }
@@ -3325,7 +3363,7 @@ impl<'a> Writer<'a> {
                 Some(bytes) => zip.file(&format!("{folder}/{path}"), bytes),
             }
         }
-        Ok((zip.finish(), self.dropped))
+        Ok((zip.finish(), self.dropped, self.thumbnails))
     }
 }
 
@@ -3473,14 +3511,21 @@ pub(super) fn render_frame_on(
 
 /// Writes the project file.
 pub(super) fn project(p: &Project, state: &EditState, unix_seconds: i64) -> Result<Vec<u8>, Error> {
-    Writer::new(p, unix_seconds).run(state, unix_seconds).map(|(bytes, _)| bytes)
+    Writer::new(p, unix_seconds).run(state, unix_seconds).map(|(bytes, _, _)| bytes)
 }
 
-/// As [`project`], with the pictures packed by `packs` (made by [`Packs::for_project`]).
-pub(super) fn project_with(p: &Project, state: &EditState, unix_seconds: i64, packs: &Packs) -> Result<Vec<u8>, Error> {
+/// As [`project`], with the pictures packed by `packs` (made by [`Packs::for_project`]) and the
+/// thumbnails it holds that still show their clips as they are; also every thumbnail written that
+/// wasn't the file's own (drawn here or taken from `packs`), for the next save.
+pub(super) fn project_with(
+    p: &Project,
+    state: &EditState,
+    unix_seconds: i64,
+    packs: &Packs,
+) -> Result<(Vec<u8>, Thumbnails), Error> {
     let mut w = Writer::new(p, unix_seconds);
     w.packs = Some(packs);
-    w.run(state, unix_seconds).map(|(bytes, _)| bytes)
+    w.run(state, unix_seconds).map(|(bytes, _, thumbnails)| (bytes, thumbnails))
 }
 
 /// As [`project`], leaving out the files kept from the file read that nothing in the project names
@@ -3492,5 +3537,5 @@ pub(super) fn project_cleaned(
 ) -> Result<(Vec<u8>, Vec<String>), Error> {
     let mut w = Writer::new(p, unix_seconds);
     w.clean = true;
-    w.run(state, unix_seconds)
+    w.run(state, unix_seconds).map(|(bytes, dropped, _)| (bytes, dropped))
 }

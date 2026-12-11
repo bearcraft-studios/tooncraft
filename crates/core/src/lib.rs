@@ -1814,27 +1814,39 @@ impl Session {
         // one save at a time: a second waits for the first to end, then finds nothing changed
         let mut saving = self.shared.saving.lock();
         let started = Instant::now();
-        let (path, project, state, minutes) = {
-            let st = self.shared.state.lock();
+        let (path, project, state, minutes, given) = {
+            let mut st = self.shared.state.lock();
             let Some(path) = st.file.clone() else { return Ok(None) };
             let now = (st.editor.project.clone(), st.editor.edit_state());
             if st.saved.as_ref() == Some(&now) {
                 return Ok(None);
             }
+            let given = std::mem::take(&mut st.editor.thumbnails_given);
             // the minutes since the last backup go with whatever else is saved (alone, they save nothing)
-            (path, now.0, now.1, st.backup.minutes)
+            (path, now.0, now.1, st.backup.minutes, given)
         };
         let held = started.elapsed();
-        // the pictures the last save of this file packed, to be taken as they are where unchanged
+        // thumbnails a project taken in came with: given to this save and those after (kept by
+        // them while their clips show the same, whether or not this one writes the file)
+        if !given.is_empty() {
+            if !saving.as_ref().is_some_and(|(p, _)| *p == path) {
+                *saving = Some((path.clone(), projfile::Packs::default()));
+            }
+            if let Some((_, packs)) = saving.as_mut() {
+                packs.give_thumbnails(given);
+            }
+        }
+        // the pictures the last save of this file packed, to be taken as they are where unchanged,
+        // and the thumbnails it wrote, where their clips show the same
         let none = projfile::Packs::default();
         let before = saving.as_ref().filter(|(p, _)| *p == path).map_or(&none, |(_, packs)| packs);
         let edit = projfile::EditState { minutes_open: minutes, ..state.clone() };
         let (bytes, packs) = projfile::write_reusing(&project, &edit, unix_now(), before)?;
-        let fresh = packs.fresh();
+        let (fresh, drawn) = (packs.fresh(), packs.thumbnails().drawn());
         // (kept whether or not the file is written: they are what those pictures pack to)
         *saving = Some((path.clone(), packs));
         write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
-        let packs = saving.as_ref().map(|(_, packs)| packs);
+        let packs = saving.as_mut().map(|(_, packs)| packs);
         let mut backed = 0;
         self.with(|st| {
             if st.file.as_ref() == Some(&path) {
@@ -1846,6 +1858,8 @@ impl Session {
                     let mut made = std::collections::HashMap::new();
                     backed = st.editor.back_pictures(packs, &mut made);
                     packs.back(&mut project, &mut made);
+                    // (the thumbnails' clips holding those pictures as backed too)
+                    packs.back_thumbnails(&project);
                 }
                 st.saved = Some((project, state));
             }
@@ -1859,7 +1873,8 @@ impl Session {
             "save",
             false,
             &format!(
-                "the project saved: {} KB in {} ms (the session held {} ms; {} pictures packed anew, {backed} backed by them)",
+                "the project saved: {} KB in {} ms (the session held {} ms; {} pictures packed anew, {backed} backed by them; \
+                 {drawn} thumbnails drawn)",
                 times.bytes / 1024,
                 times.whole.as_millis(),
                 times.held.as_millis(),

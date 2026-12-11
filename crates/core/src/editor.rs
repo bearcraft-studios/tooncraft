@@ -1046,6 +1046,9 @@ pub struct Editor {
     held: crate::app_values::Held,
     /// Brush engines outside the app (plugins'), asked as each paint stroke starts.
     stroke_engines: Option<std::sync::Arc<dyn outside::StrokeEngines>>,
+    /// Clips' thumbnails the file of a project taken in came with, for the next save to write
+    /// while those clips show the same, instead of drawing each (see `projfile::Thumbnails`).
+    pub(crate) thumbnails_given: tooncraft_engine::projfile::Thumbnails,
 }
 
 /// A timeline frame width kept within the timeline's least and most (a width that isn't one: the
@@ -1329,6 +1332,7 @@ impl Editor {
             surround_override: None,
             held: crate::app_values::Held::default(),
             stroke_engines: None,
+            thumbnails_given: tooncraft_engine::projfile::Thumbnails::default(),
         };
         e.fit();
         e
@@ -5220,6 +5224,8 @@ impl Editor {
         // what was copied takes along what it needs of the project it leaves
         self.stash_clipboard();
         self.project = project;
+        // (thumbnails an import gave belong to the project it came into)
+        self.thumbnails_given = tooncraft_engine::projfile::Thumbnails::default();
         // a project with no scene (a part of one the Library exported) opens on a new empty one
         if self.project.scenes.is_empty() {
             let fps = self.project.symbols.first().map_or(tooncraft_engine::project::DEFAULT_FPS, |s| s.clip.fps);
