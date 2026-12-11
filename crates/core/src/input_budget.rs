@@ -56,6 +56,8 @@ impl FrameInput {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use tooncraft_engine::wet::{WetWork, work_here};
+
     use super::{FrameInput, MOVE_BUDGET, later_moves};
     use crate::Session;
     use crate::editor::Tool;
@@ -139,7 +141,7 @@ mod tests {
 
     /// What a scrub did: how long after the mouse stopped the drawing caught up, the longest one
     /// move took, all the moves took, the canvas's ink (its pixels' alpha, summed) before and
-    /// after, and whether any pixel changed.
+    /// after, whether any pixel changed, and the wet mix's work in its moves.
     struct Scrub {
         caught: Duration,
         slowest: Duration,
@@ -147,6 +149,7 @@ mod tests {
         before: u64,
         after: u64,
         changed: bool,
+        wet: WetWork,
     }
 
     /// Tool `tool` (at its greatest size where it has one) scrubbed as in [`caught_up_after`] over
@@ -209,6 +212,7 @@ mod tests {
         // (when the last move was handled: the drawing caught up with the mouse)
         let last_move = events.len() - 2;
         let (mut caught, mut slowest, mut spent) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let wet_before = work_here();
         while next < events.len() {
             let due = events.iter().skip(next).take_while(|e| e.time <= clock.as_secs_f64()).count().max(1);
             let frame: Vec<PointerEvent> = events[next..next + due].to_vec();
@@ -235,7 +239,8 @@ mod tests {
         }
         // how long after the mouse stopped the drawing caught up with it
         let caught = caught.saturating_sub(Duration::from_millis(u64::from(last)));
-        Scrub { caught, slowest, spent, before, after: ink(&s), changed: pixels(&s) != was }
+        let wet = work_here().since(wet_before);
+        Scrub { caught, slowest, spent, before, after: ink(&s), changed: pixels(&s) != was, wet }
     }
 
     /// A big eraser scrubbed fast with the mouse never falls seconds behind it: with the frame's
@@ -257,25 +262,42 @@ mod tests {
 
     /// The smudge at its greatest size (507 px, a stamp every pixel along the stroke) scrubbed fast
     /// over stripes keeps up as the eraser does: caught up within 100 ms of the mouse stopping (or
-    /// four of its slowest moves, as a move can take longer than a frame), and no one move takes
-    /// 400 ms (laid stamp by stamp over each stamp's whole area, one move took 45 s and the drawing
-    /// caught up 5 s after the mouse stopped; all at once but mixed stamp by stamp, a move took
-    /// about 520 ms; mixed once a run of stamps, about 260 ms at most, and the drawing catches up
-    /// in about 300 ms, on the PC in a debug build).
+    /// four of its slowest moves, as a move can take longer than a frame). Its stamps are mixed in
+    /// once a run of them, not stamp by stamp: at least four stamps a pass, and fewer than
+    /// [`MIXED_A_STAMP`] pixels mixed a stamp. Counted, not timed, so a busy machine can't fail it
+    /// (laid stamp by stamp over each stamp's whole area, one move took 45 s and the drawing caught
+    /// up 5 s after the mouse stopped; all at once but mixed stamp by stamp, a move took about
+    /// 520 ms; mixed once a run of stamps, about 260 ms at most, and the drawing catches up in about
+    /// 300 ms, on a quiet PC in a debug build). No one move takes 5 s, a machine twenty times slower.
     #[test]
     fn a_big_smudge_scrubbed_fast_catches_up_with_the_mouse() {
         let r = scrub(Tool::Smudge, None, Some(MOVE_BUDGET));
+        let w = r.wet;
+        let a_pass = w.stamps as f64 / w.passes.max(1) as f64;
+        let a_stamp = w.mixed as f64 / w.stamps.max(1) as f64;
         println!(
-            "the smudge at its greatest size, scrubbed fast: caught up {:.0} ms after the mouse stopped (a move              {:.1} ms at most, {:.0} ms in all)",
+            "the smudge at its greatest size, scrubbed fast: caught up {:.0} ms after the mouse stopped (a move \
+             {:.1} ms at most, {:.0} ms in all); {} stamps in {} runs, {a_pass:.1} a pass, {a_stamp:.0} pixels \
+             mixed a stamp",
             r.caught.as_secs_f64() * 1000.0,
             r.slowest.as_secs_f64() * 1000.0,
-            r.spent.as_secs_f64() * 1000.0
+            r.spent.as_secs_f64() * 1000.0,
+            w.stamps,
+            w.runs,
         );
         assert!(r.changed, "it smudged");
+        assert!(w.runs > 0 && w.stamps > 0, "the wet mix laid it: {w:?}");
         let bound = Duration::from_millis(100).max(r.slowest * 4);
         assert!(r.caught < bound, "{:?} against {bound:?}", r.caught);
-        assert!(r.slowest < Duration::from_millis(400), "{:?}", r.slowest);
+        assert!(a_pass >= 4.0, "{a_pass:.1} stamps a pass: {w:?}");
+        assert!(a_stamp < MIXED_A_STAMP, "{a_stamp:.0} pixels mixed a stamp: {w:?}");
+        assert!(r.slowest < Duration::from_secs(5), "{:?}", r.slowest);
     }
+
+    /// The most pixels the big smudge's passes may mix a stamp, on average, in
+    /// [`a_big_smudge_scrubbed_fast_catches_up_with_the_mouse`]: mixed once a run of stamps, about
+    /// 5,500 (10 stamps a pass); stamp by stamp, about 43,500 (and a move took 2.3 s on a busy PC).
+    const MIXED_A_STAMP: f64 = 15_000.0;
 
     /// The same without the budget, to compare (`cargo test -p tooncraft-core --lib -- --ignored
     /// --nocapture without_the_budget`).

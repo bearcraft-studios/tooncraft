@@ -13,6 +13,8 @@
 //! carried as well as colour and nothing is made out of nothing; on a layer whose transparency is
 //! locked only the colours move.
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::brush::Dab;
@@ -24,6 +26,49 @@ use crate::raster::{Raster, TILE, TILE_BYTES};
 
 /// The most cells a patch has a side.
 const MOST_CELLS: usize = 2049;
+
+/// The work the wet mix was asked for on one thread (see [`work_here`]), whichever threads shared
+/// it: the runs of stamps it laid (a pen sample's each), their stamps, the passes they went down in
+/// and the pixels those passes mixed a colour into (a sample of the patch each). What a stroke cost,
+/// told apart from how long a machine took over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WetWork {
+    pub runs: u64,
+    pub stamps: u64,
+    pub passes: u64,
+    pub mixed: u64,
+}
+
+impl WetWork {
+    /// The work done since `earlier` (this thread's, read before).
+    pub fn since(self, earlier: WetWork) -> WetWork {
+        WetWork {
+            runs: self.runs.saturating_sub(earlier.runs),
+            stamps: self.stamps.saturating_sub(earlier.stamps),
+            passes: self.passes.saturating_sub(earlier.passes),
+            mixed: self.mixed.saturating_sub(earlier.mixed),
+        }
+    }
+}
+
+// (const already: the lint misreads the Android target's thread locals)
+#[allow(clippy::missing_const_for_thread_local)]
+mod per_thread {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// This thread's [`WetWork`](super::WetWork): runs, stamps, passes, pixels mixed.
+        pub(super) static WORK: Cell<[u64; 4]> = const { Cell::new([0; 4]) };
+    }
+}
+
+use per_thread::WORK;
+
+/// The work the wet mix was asked for on this thread so far.
+pub fn work_here() -> WetWork {
+    let [runs, stamps, passes, mixed] = WORK.with(Cell::get);
+    WetWork { runs, stamps, passes, mixed }
+}
 
 /// A patch over a stamp's own square (−1 … 1 each way, turned and stretched with the stamp):
 /// premultiplied linear RGBA, `n` cells a side.
@@ -326,9 +371,12 @@ fn lay_all(
     let laid: Vec<Mutex<TileLaid>> = jobs.iter().map(|_| Mutex::new(None)).collect();
     let pixels = reach.width() as usize * reach.height() as usize;
     let threads = sharing(jobs.len(), pixels >= SHARED_FROM);
+    let mixed = AtomicU64::new(0);
     let job = |k: usize| {
         if let (Some(j), Some(Ok(mut out))) = (jobs.get(k), laid.get(k).map(Mutex::lock)) {
-            *out = lay_tile(j, &stamps, look, (before, after), keep_alpha);
+            let (tile, n) = lay_tile(j, &stamps, look, (before, after), keep_alpha);
+            *out = tile;
+            mixed.fetch_add(n, Ordering::Relaxed);
         }
     };
     if threads <= 1 {
@@ -336,6 +384,10 @@ fn lay_all(
     } else {
         each_shared(jobs.len(), threads, job);
     }
+    WORK.with(|w| {
+        let [runs, laid, passed, mixed_in] = w.get();
+        w.set([runs + 1, laid + count as u64, passed + passes as u64, mixed_in + mixed.load(Ordering::Relaxed)]);
+    });
     let mut changed = IRect::EMPTY;
     for (j, slot) in jobs.iter().zip(laid) {
         let Ok(Some((px, rect))) = slot.into_inner() else { continue };
@@ -485,14 +537,15 @@ fn span(s: &Ready, y: i32, x0: i32, x1: i32) -> (i32, i32) {
 }
 
 /// Lays `job`'s stamps on its tile (see [`lay_all`]): the tile's new pixels and those laid, or none
-/// where nothing was laid (or a clear tile stays clear).
+/// where nothing was laid (or a clear tile stays clear); and how many pixels its passes mixed a
+/// colour into.
 fn lay_tile(
     job: &TileJob,
     stamps: &[Ready],
     look: &Look,
     (before, after): (&Patch, &Patch),
     keep_alpha: bool,
-) -> TileLaid {
+) -> (TileLaid, u64) {
     let (ox, oy) = (job.tx.saturating_mul(TILE as i32), job.ty.saturating_mul(TILE as i32));
     let side = TILE as usize;
     let mut px: Box<[u8]> = job.old.as_ref().map_or_else(|| vec![0; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
@@ -505,6 +558,7 @@ fn lay_tile(
         .intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
     let mut row = Row::new(side);
     let mut laid = IRect::EMPTY;
+    let mut mixed = 0u64;
     for y in rows.y0..rows.y1 {
         row.clear();
         let (mut left, mut right) = (i32::MAX, i32::MIN);
@@ -557,6 +611,7 @@ fn lay_tile(
                 if colour.is_none() {
                     *colour = Some(if s.t >= 1.0 { after.at(u, v) } else { mix(before.at(u, v), after.at(u, v), s.t) });
                     row.reached = (row.reached.0.min(j), row.reached.1.max(j));
+                    mixed += 1;
                 }
                 *own *= 1.0 - k;
                 left = left.min(x);
@@ -597,9 +652,9 @@ fn lay_tile(
     }
     // (a clear tile laid nothing but clear stays without a tile)
     if laid.is_empty() || (job.old.is_none() && px.iter().all(|b| *b == 0)) {
-        return None;
+        return (None, mixed);
     }
-    Some((px, laid))
+    (Some((px, laid)), mixed)
 }
 
 #[cfg(test)]
@@ -843,6 +898,49 @@ mod tests {
                 one_a_pass.as_secs_f64() * 1e3
             );
         }
+    }
+
+    /// The wet mix counts the work it was asked for on the thread asking (whichever threads shared
+    /// its tiles): 25 big stamps a pixel apart go down in 2 passes, each mixing the pixels its
+    /// stamps reach once; laid a stamp a pass, the same stamps mix more (78,298 pixels in 2 passes,
+    /// 89,674 in 25: later passes hide much of what earlier ones would mix).
+    #[test]
+    fn the_wet_mix_counts_its_work_on_the_thread_asking_for_it() {
+        let mut layer = Raster::new(600, 400);
+        layer.paste(0, 0, 600, 400, &[200, 120, 40, 255].repeat(600 * 400));
+        let look = Look::of(&BrushSettings::new_brush());
+        let dabs: Vec<Dab> = (0..25).map(|i| Dab { wet: 0.8, ..Dab::round(250.0 + i as f32, 200.0, 150.0) }).collect();
+        let at = work_here();
+        let mut mix = WetMix::smudge();
+        mix.lay(&mut layer, &look, &dabs, 1.0, false);
+        let w = work_here().since(at);
+        assert_eq!((w.runs, w.stamps, w.passes), (1, 25, 2), "{w:?}");
+        // (a pass's stamps reach a round of 150 px and a little more)
+        let round = std::f64::consts::PI * 150.0 * 150.0;
+        assert!(w.mixed > 0 && (w.mixed as f64) < 2.0 * round * 1.5, "{w:?}");
+        // the same stamps a pass each
+        let refs: Vec<&Dab> = dabs.iter().collect();
+        let after = mix.renew(&layer, &look, &dabs[24]);
+        let before = mix.patch.clone().unwrap();
+        let at = work_here();
+        lay_all(&mut layer, &look, &refs, (&before, &after), 1.0, false, refs.len());
+        let each = work_here().since(at);
+        println!("25 stamps of 300 px: {} pixels mixed in 2 passes, {} in 25", w.mixed, each.mixed);
+        assert_eq!((each.runs, each.stamps, each.passes), (1, 25, 25), "{each:?}");
+        assert!(each.mixed > w.mixed, "{each:?} against {w:?}");
+        // another thread's work is its own
+        let there = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let at = work_here();
+                    WetMix::smudge().lay(&mut layer, &look, &dabs, 1.0, false);
+                    work_here().since(at)
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!((there.runs, there.stamps, there.passes), (1, 25, 2), "{there:?}");
+        assert_eq!(work_here().since(at), each, "{there:?} counted here");
     }
 
     #[test]
