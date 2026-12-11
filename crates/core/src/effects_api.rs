@@ -199,6 +199,11 @@ impl Session {
     pub fn set_effects_enabled(&self, on: bool) {
         self.edit(|e| e.set_effects_enabled(on));
     }
+
+    /// The FX button tapped (see `Editor::tap_effects`).
+    pub fn tap_effects(&self) {
+        self.edit(|e| e.tap_effects());
+    }
 }
 
 /// The Add Effect page's list: from this far below the page's top (under its title and search

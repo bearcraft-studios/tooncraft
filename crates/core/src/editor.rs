@@ -673,9 +673,12 @@ pub struct TimelineInfo {
     /// The height its timeline was dragged to (interface units), none for its own: each clip keeps
     /// its own (see [`crate::chrome::timeline_height_dragged`]).
     pub dragged_height: Option<f32>,
-    /// Some layer of the scene has effects (the FX button shows), and whether they show.
+    /// Some layer of the scene has effects (the FX button shows), and whether the FX switch is on.
     pub has_effects: bool,
     pub effects_enabled: bool,
+    /// Whether the FX button is lit: the switch on and the tool in hand one that shows effects
+    /// (see [`Editor::effects_lit`]).
+    pub effects_lit: bool,
     pub expanded: bool,
     /// Counts the scenes opened from the scenes popover (picked or added): each opening closes the
     /// Layers and Properties panels, as it collapses the timeline.
@@ -2937,6 +2940,27 @@ impl Editor {
         if on != self.effects_enabled {
             self.effects_enabled = on;
             self.changed();
+        }
+    }
+
+    /// Whether the FX button is lit: the switch on, and the tool in hand one that shows effects
+    /// (or put down). The brushes, the eraser, the smudge, the fill, the selection, text and path
+    /// tools show the layers as they are, effects switched off while they are in hand: the button
+    /// isn't lit then, though the switch stays on.
+    pub fn effects_lit(&self) -> bool {
+        self.effects_enabled && (self.tool_resting() || self.tool_shows_effects())
+    }
+
+    /// The FX button tapped: lit, effects are hidden (the switch off); unlit under a tool that
+    /// shows the layers as they are, they show at once as when an effect is picked (the switch on
+    /// and the tool put down, see [`Editor::show_effects_for_pick`]); else the switch goes on.
+    pub fn tap_effects(&mut self) {
+        if self.effects_lit() {
+            self.set_effects_enabled(false);
+        } else if self.tool_resting() || self.tool_shows_effects() {
+            self.set_effects_enabled(true);
+        } else {
+            self.show_effects_for_pick();
         }
     }
 
@@ -5629,6 +5653,7 @@ impl Editor {
                     })
             }),
             effects_enabled: self.effects_enabled,
+            effects_lit: self.effects_lit(),
             expanded: self.timeline_expanded,
             scene_openings: self.scene_openings,
             rows,

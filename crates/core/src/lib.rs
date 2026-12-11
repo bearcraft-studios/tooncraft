@@ -3897,6 +3897,8 @@ mod drag_timing_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
+mod fx_paused_tests;
+#[cfg(test)]
 mod layers_timing_tests;
 #[cfg(test)]
 mod long_session_tests;

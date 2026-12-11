@@ -1299,17 +1299,17 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     {
         session.set_timeline_expanded(!tl.expanded);
     }
-    // FX: effects shown or not, once a layer has some
+    // FX: effects shown or not, once a layer has some (lit only while they show)
     if tl.has_effects {
         let fx = at(10, chrome::FX_WIDTH);
         let response = ui.interact(fx, ui.scope_id().with("fx"), Sense::click());
-        if tl.effects_enabled {
+        if tl.effects_lit {
             crate::ui::highlight(&p, fx);
         }
-        let colour = c(if tl.effects_enabled { theme().selected_foreground } else { theme().icon });
+        let colour = c(if tl.effects_lit { theme().selected_foreground } else { theme().icon });
         p.text(fx.center(), Align2::CENTER_CENTER, "FX", crate::ui::semibold(20.0), colour);
         if response.clicked() && !dragged {
-            session.set_effects_enabled(!tl.effects_enabled);
+            session.tap_effects();
         }
     }
 }

@@ -1246,20 +1246,20 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, height
                 vm.changed()
             }
         }
-        // FX: effects shown or not, once a layer has some
+        // FX: effects shown or not, once a layer has some (lit only while they show)
         if (tl.hasEffects && xs.size > 10) {
             At(xs[10], 0f, b, z.timelineHeader) {
                 Box(
                     Modifier.fillMaxSize().clickable {
-                        s.setEffectsEnabled(!tl.effectsEnabled)
+                        s.tapEffects()
                         vm.changed()
                     },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (tl.effectsEnabled) {
+                    if (tl.effectsLit) {
                         Box(Modifier.size(z.highlight.dp).background(rgb(t.highlight), RoundedCornerShape(z.highlightRadius.dp)))
                     }
-                    Label("FX", 20f, rgb(if (tl.effectsEnabled) t.selectedForeground else t.icon), semibold = true)
+                    Label("FX", 20f, rgb(if (tl.effectsLit) t.selectedForeground else t.icon), semibold = true)
                 }
             }
         }

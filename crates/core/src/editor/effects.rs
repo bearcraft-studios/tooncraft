@@ -1818,6 +1818,62 @@ mod tests {
         assert_eq!(shown(&mut e), [layer]);
     }
 
+    /// The FX button is lit only while effects show (a tester's scene: a blurred group seen
+    /// paused with the brush in hand, the button lit, the blur not shown). The brush, the fill and
+    /// text show the layers as they are with the switch on: the button unlit, and a tap on it
+    /// shows them at once, the tool put down, as an effect picked does; lit, a tap hides them.
+    #[test]
+    fn the_fx_button_is_lit_only_while_effects_show() {
+        use crate::editor::Tool;
+        use tooncraft_engine::layered::Layered;
+        let mut p = Project::new("t", 100, 80, 24);
+        let mut g = p.new_row_group("Flashbang");
+        g.effects.push(Effect::new(p.new_id(), effects::GAUSSIAN_BLUR));
+        let clip = &mut p.scenes[0];
+        clip.layers[0].depth = 1;
+        clip.layers[0].drawings[0].layers[0].pixels.paste(40, 30, 10, 10, &[255; 400]);
+        let layer = clip.layers[0].drawings[0].layers[0].id;
+        clip.layers.insert(0, g);
+        clip.settle_groups();
+        let group = clip.layers[0].id;
+        let mut e = Editor::new(p);
+        let shown = |e: &mut Editor| -> Vec<u64> {
+            e.render_frame().layers.iter().flat_map(Layered::leaves).map(|l| l.id).collect()
+        };
+        let lit = |e: &Editor| e.timeline().effects_lit;
+        // the transform tool shows them: lit
+        e.tap_tool(Tool::Pointer);
+        assert!(e.effects_shown() && lit(&e));
+        assert_eq!(shown(&mut e), [group]);
+        // the brush, the fill and text show the layers as they are: unlit, the switch still on
+        for tool in [Tool::Brush, Tool::Fill, Tool::Text] {
+            e.tap_tool(tool);
+            assert!(e.effects_enabled() && !e.effects_shown() && !lit(&e), "{tool:?}");
+            assert_eq!(shown(&mut e), [layer], "{tool:?}");
+        }
+        // a tap on the unlit button under the brush shows them at once: the brush put down
+        e.tap_tool(Tool::Brush);
+        e.tap_effects();
+        assert!(e.tool_resting() && e.effects_shown() && lit(&e));
+        assert_eq!(shown(&mut e), [group]);
+        // lit, a tap hides them; again, they show
+        e.tap_effects();
+        assert!(!e.effects_enabled() && !e.effects_shown() && !lit(&e));
+        e.tap_effects();
+        assert!(e.effects_enabled() && e.effects_shown() && lit(&e));
+        // the switch off under the brush: a tap shows them, the brush put down
+        e.tap_tool(Tool::Brush);
+        e.set_effects_enabled(false);
+        e.tap_effects();
+        assert!(e.effects_enabled() && e.tool_resting() && lit(&e));
+        // the transform tool with the switch off: a tap turns it on, the tool kept in hand
+        e.tap_tool(Tool::Pointer);
+        e.set_effects_enabled(false);
+        assert!(!lit(&e));
+        e.tap_effects();
+        assert!(e.effects_enabled() && !e.tool_resting() && e.tool() == Tool::Pointer && lit(&e));
+    }
+
     #[test]
     fn values_are_written_as_the_cards_show_them() {
         assert_eq!(text(20.0, Format::Px(0)), "20px");
