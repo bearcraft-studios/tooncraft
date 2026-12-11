@@ -67,8 +67,12 @@ impl VectorStroke {
         let (w, h) = (layer.width(), layer.height());
         // the shape is the stamps' cover, laid dry (a wet brush's mix has nothing to pick up there)
         let dry = BrushSettings { wetness: 0.0, ..brush.clone() };
-        let stamper = (kind != VectorKind::Line)
-            .then(|| StrokePaint::new(&Raster::new(w, h), Rgba::BLACK, 1.0, &dry, PaintMode::Paint));
+        // (a cut reaches all the layer shows past the page, as the pixel eraser does: a line may
+        // run on anywhere there)
+        let stamper = (kind != VectorKind::Line).then(|| {
+            let s = StrokePaint::new(&Raster::new(w, h), Rgba::BLACK, 1.0, &dry, PaintMode::Paint);
+            if kind == VectorKind::Erase { s.reaching_whole() } else { s }
+        });
         let colour = brush_colour(colours.0, brush, strength);
         VectorStroke {
             kind,
@@ -811,6 +815,33 @@ mod tests {
             let most = (97..=103).map(|x| pixels.pixel_at(x, -8)[3]).max().unwrap_or(0);
             assert!(most > 200, "{mode:?}: {most}");
         }
+    }
+
+    /// A tester's video: a vector line drawn on past the page wouldn't erase. The eraser cuts it
+    /// wherever it shows there (the 200 × 100 canvas: in the quarter page past its right edge, to
+    /// 250, and farther), each cut begun past the page, and clears it from the layer's picture.
+    #[test]
+    fn the_eraser_cuts_a_vector_line_wherever_it_runs_past_the_page() {
+        let mut e = editor();
+        with_mode(&mut e, BrushMode::VectorStroke);
+        e.set_brush_size_px(3.0);
+        drag(&mut e, &dense(&[(150.0, 50.0), (340.0, 50.0)]));
+        assert_eq!(art(&e).shapes.len(), 1);
+        assert_eq!(art(&e).shapes[0].subpaths.len(), 1);
+        let shown = |e: &Editor, x: i32| {
+            (48..=52).map(|y| e.current_drawing().unwrap().layers[0].pixels.pixel_at(x, y)[3]).max()
+        };
+        assert!(shown(&e, 300).is_some_and(|a| a > 200), "{:?}", shown(&e, 300));
+        e.select_drawing_layer(0);
+        e.tap_tool(Tool::Eraser);
+        e.set_brush_size_px(16.0);
+        drag(&mut e, &dense(&[(230.0, 20.0), (230.0, 80.0)]));
+        assert_eq!(art(&e).shapes.len(), 1);
+        assert_eq!(art(&e).shapes[0].subpaths.len(), 2);
+        drag(&mut e, &dense(&[(300.0, 20.0), (300.0, 80.0)]));
+        assert_eq!(art(&e).shapes[0].subpaths.len(), 3, "{:?}", art(&e).shapes[0].bounds());
+        assert!(shown(&e, 300).is_some_and(|a| a < 128), "{:?}", shown(&e, 300));
+        assert!(shown(&e, 320).is_some_and(|a| a > 200), "{:?}", shown(&e, 320));
     }
 
     #[test]

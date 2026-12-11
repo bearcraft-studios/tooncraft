@@ -7540,6 +7540,50 @@ mod tests {
         assert_eq!(named(&mut e), Some((OUTSIDE_LAYER.to_owned(), crate::chrome::OUTSIDE_NOTICE_FADE)));
     }
 
+    /// A tester's video: what was drawn past the page wouldn't erase. The eraser reaches all the
+    /// layer keeps past the page (the 200 × 100 canvas: a stroke's part to 50 past its right edge,
+    /// a picture dropped farther, anywhere within the layer's reach), from a stroke begun past the
+    /// page too, and leaves the rest; undone, it comes back. Passing over nothing out there makes
+    /// no tile.
+    #[test]
+    fn the_eraser_reaches_all_the_layer_keeps_past_the_page() {
+        let mut e = editor();
+        e.set_brush_size_px(10.0);
+        let line = |e: &mut Editor, from: Vec2, to: Vec2| {
+            let v = e.view().to_screen();
+            assert!(e.stroke_begin(v.apply(from), 1.0));
+            for i in 1..=40 {
+                e.stroke_to(v.apply(from + (to - from) * (i as f32 / 40.0)), 1.0);
+            }
+            e.stroke_end();
+        };
+        let layer = |e: &Editor| e.current_drawing().map(|d| d.layers[0].pixels.clone()).unwrap();
+        line(&mut e, Vec2::new(150.0, 50.0), Vec2::new(240.0, 50.0));
+        assert!(layer(&e).pixel_at(230, 50)[3] > 200);
+        // a picture lying past the stroke area (as a selection dropped there leaves one)
+        if let Some(d) = e.current_drawing_mut() {
+            d.layers[0].pixels.paste_any(300, 40, 20, 20, &[0, 0, 0, 255].repeat(400));
+        }
+        assert_eq!(layer(&e).pixel_at(310, 50), [0, 0, 0, 255]);
+        e.pick_tool(Tool::Eraser);
+        e.set_brush_size_px(10.0);
+        // begun past the page, down across the stroke's part there
+        line(&mut e, Vec2::new(230.0, 20.0), Vec2::new(230.0, 80.0));
+        assert!(layer(&e).pixel_at(230, 50)[3] < 8, "{:?}", layer(&e).pixel_at(230, 50));
+        assert!(layer(&e).pixel_at(170, 50)[3] > 200);
+        // down across the picture farther out
+        line(&mut e, Vec2::new(310.0, 20.0), Vec2::new(310.0, 80.0));
+        assert!(layer(&e).pixel_at(310, 50)[3] < 8, "{:?}", layer(&e).pixel_at(310, 50));
+        assert_eq!(layer(&e).pixel_at(300, 50), [0, 0, 0, 255]);
+        assert_eq!(layer(&e).pixel_at(319, 50), [0, 0, 0, 255]);
+        assert!(e.undo());
+        assert_eq!(layer(&e).pixel_at(310, 50), [0, 0, 0, 255]);
+        // over nothing, farther still: no tile made there
+        line(&mut e, Vec2::new(400.0, 0.0), Vec2::new(400.0, 100.0));
+        let column = 400 / tooncraft_engine::raster::TILE as i32;
+        assert!(layer(&e).beyond_tiles().is_none_or(|b| !b.keys().any(|&(tx, _)| tx == column)));
+    }
+
     #[test]
     fn undo_and_redo_name_the_step_they_took_back_or_took_again() {
         let mut e = editor();

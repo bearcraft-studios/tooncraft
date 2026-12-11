@@ -309,7 +309,8 @@ type Mask = Vec<Option<Box<[f32]>>>;
 type ColourTiles = Vec<Option<Box<[[f32; 3]]>>>;
 
 /// The tiles a stroke may paint: the layer's stroke area (its canvas and a quarter of it past each
-/// edge, see [`Raster::stroke_area`]), as a grid whose first tile is (`x0`, `y0`), either negative
+/// edge, see [`Raster::stroke_area`]), or for an eraser its whole reach (see
+/// [`StrokePaint::reaching_whole`]), as a grid whose first tile is (`x0`, `y0`), either negative
 /// as the area goes past the canvas's top left.
 #[derive(Clone, Copy, Debug)]
 struct Grid {
@@ -323,7 +324,10 @@ struct Grid {
 
 impl Grid {
     fn of(picture: &Raster) -> Grid {
-        let area = picture.stroke_area();
+        Grid::over(picture.stroke_area())
+    }
+
+    fn over(area: IRect) -> Grid {
         let t = TILE as i32;
         let (x0, y0) = (area.x0.div_euclid(t), area.y0.div_euclid(t));
         let (x1, y1) = ((area.x1 - 1).div_euclid(t) + 1, (area.y1 - 1).div_euclid(t) + 1);
@@ -415,7 +419,7 @@ impl StrokePaint {
         // (a dual brush paints dry: its wet mix is off while the second brush is on)
         let wet = (brush.wetness > 0.0 && !erasing && brush.dual.is_none())
             .then(|| Box::new((before.clone(), WetMix::brush(colour))));
-        StrokePaint {
+        let stroke = StrokePaint {
             before: before.clone(),
             grid,
             mask: vec![None; tiles],
@@ -442,7 +446,28 @@ impl StrokePaint {
             changed_tiles: vec![false; tiles],
             shown_tiles: Vec::new(),
             brush_id: brush.id.clone(),
+        };
+        if erasing { stroke.reaching_whole() } else { stroke }
+    }
+
+    /// The same stroke, before any stamp, laying as far as its picture may hold pixels (its reach,
+    /// see [`Raster::reach`]) and not only its stroke area: an eraser takes away all that shows past
+    /// the page, a stroke's part there and a picture dropped farther, as a vector eraser's cut does
+    /// (it lays nothing new there, so a giant one makes the picture no larger).
+    pub fn reaching_whole(mut self) -> StrokePaint {
+        let grid = Grid::over(self.before.reach());
+        let tiles = grid.len();
+        self.grid = grid;
+        self.mask = vec![None; tiles];
+        if let Some((m, _, _)) = self.second.as_mut() {
+            *m = vec![None; tiles];
         }
+        if let Some(c) = self.colours.as_mut() {
+            *c = vec![None; tiles];
+        }
+        self.changed_tiles = vec![false; tiles];
+        self.shown_tiles.clear();
+        self
     }
 
     /// The stroke with every stamp working out every pixel it reaches (see
@@ -527,13 +552,14 @@ impl StrokePaint {
     }
 
     /// The pixels the stroke may paint, in the layer's own: its canvas and a quarter of it past
-    /// each edge (see [`Raster::stroke_area`]).
+    /// each edge (see [`Raster::stroke_area`]); an eraser's, the layer's whole reach.
     pub fn area(&self) -> IRect {
         self.grid.area
     }
 
     /// Whether `dabs` hold stamps and every one lies wholly off the layer's area (its canvas and a
-    /// quarter of it past each edge, in its own pixels), so that none of them lays anything.
+    /// quarter of it past each edge, in its own pixels; an eraser's, its reach), so that none of
+    /// them lays anything.
     pub fn outside(&self, dabs: &[Dab]) -> bool {
         let bounds = self.grid.area;
         let mut any = false;
@@ -930,8 +956,9 @@ impl StrokePaint {
                 },
                 None => None,
             };
-            // a locked transparency keeps a clear tile clear
-            if self.keep_alpha && self.before.tile_at(tx, ty).is_none() {
+            // a locked transparency keeps a clear tile clear, as erasing does (no clear tile made
+            // where an eraser passes past the page)
+            if (self.keep_alpha || self.mode == PaintMode::Erase) && self.before.tile_at(tx, ty).is_none() {
                 target.set_tile_at(tx, ty, None);
                 continue;
             }
@@ -2322,6 +2349,36 @@ mod tests {
         e.apply(&mut out, r);
         assert_eq!(out.pixel_at(-50, -20), [0; 4]);
         assert_eq!(out.pixel_at(350, -20), [0; 4]);
+    }
+
+    /// An eraser reaches all its picture may hold past the page (its reach), not only a stroke's
+    /// area: a picture dropped farther (on 300 × 200, past 375) is taken away where it passes, the
+    /// rest kept; where it passes over nothing, no tile is made. A brush still lays no further
+    /// than its stroke area.
+    #[test]
+    fn an_eraser_reaches_all_a_picture_holds_past_the_page() {
+        let mut layer = Raster::new(300, 200);
+        layer.paste_any(400, 80, 40, 40, &[0, 0, 0, 255].repeat(40 * 40));
+        assert_eq!(layer.pixel_at(420, 100), [0, 0, 0, 255]);
+        let mut e = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Erase);
+        assert_eq!(e.area(), layer.reach());
+        assert!(layer.stroke_area().x1 < 400 && layer.reach().x1 > 800, "{:?}", layer.reach());
+        let down: Vec<Dab> = (0..=40).map(|i| dab(420.0, 40.0 + 3.0 * i as f32, 6.0)).collect();
+        assert!(!e.outside(&down));
+        let r = e.add_dabs(&down);
+        e.apply(&mut layer, r);
+        assert_eq!(layer.pixel_at(420, 100), [0; 4]);
+        assert_eq!(layer.pixel_at(405, 100), [0, 0, 0, 255]);
+        assert_eq!(layer.pixel_at(435, 100), [0, 0, 0, 255]);
+        // over nothing, farther out: no tile made
+        let far: Vec<Dab> = (0..=40).map(|i| dab(700.0, 3.0 * i as f32, 6.0)).collect();
+        let mut e = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Erase);
+        let r = e.add_dabs(&far);
+        e.apply(&mut layer, r);
+        let column = 700 / TILE as i32;
+        assert!(layer.beyond_tiles().is_none_or(|b| !b.keys().any(|&(tx, _)| tx == column)));
+        // a brush's area is still its stroke area
+        assert_eq!(StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint).area(), layer.stroke_area());
     }
 
     #[test]
