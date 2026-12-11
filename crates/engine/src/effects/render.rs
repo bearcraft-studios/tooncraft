@@ -825,7 +825,8 @@ fn longest_after(kind: &EffectKind, work: &Work, linear: [f32; 4]) -> usize {
 }
 
 /// As [`run_all`]; with `past`, what lands past the canvas is kept as far as the picture's reach
-/// (a layer holding pixels past the page: see [`Raster::reach`]).
+/// (a layer holding pixels past the page: see [`Raster::reach`]). What a warp, a perspective or a
+/// mesh carries past the canvas is always kept so: the layer's move may show it there.
 fn run_all_keeping(
     mut work: Work,
     effects: &[EffectKind],
@@ -834,6 +835,8 @@ fn run_all_keeping(
     (width, height): (u32, u32),
     past: bool,
 ) -> Raster {
+    let past = past
+        || effects.iter().any(|k| matches!(k, EffectKind::Warp(_) | EffectKind::Perspective(_) | EffectKind::Mesh(_)));
     let cap = cap.max(4) as usize;
     let longest = work.img.w.max(work.img.h);
     if longest > cap {

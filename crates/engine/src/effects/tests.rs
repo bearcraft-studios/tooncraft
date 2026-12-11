@@ -764,6 +764,45 @@ fn shapes_under_a_mesh_are_worked_on_at_the_quality_s_full_size() {
     }
 }
 
+/// A mesh bending a layer's picture past its own canvas-sized area keeps what lands there, as far
+/// as a picture reaches: the layer moved shows it (a layer moved 280 px down with its forearm
+/// turned up was cut flat 280 px down the canvas, along its own top edge).
+#[test]
+fn a_mesh_bending_a_picture_past_its_edges_keeps_what_lands_there() {
+    let mut layer = Raster::new(64, 64);
+    layer.paste(10, 10, 10, 10, &[255u8; 10 * 10 * 4]);
+    let rest = [Vec2::new(8.0, 8.0), Vec2::new(22.0, 8.0), Vec2::new(22.0, 22.0), Vec2::new(8.0, 22.0)];
+    let mut m = mesh::Mesh { points: rest.to_vec(), ..mesh::Mesh::default() };
+    m.triangulate();
+    let id = [1.0, 0.0, 0.0, 1.0];
+    // carried 30 px up and 50 px right: the square lands at (60, -20)-(70, -10), past the top and
+    // the right; and 30 px up alone, in part on the page
+    for (shift, inside) in [(Vec2::new(50.0, -30.0), false), (Vec2::new(0.0, -15.0), true)] {
+        let mut m = m.clone();
+        m.shown = rest.iter().map(|p| *p + shift).collect();
+        let out = apply(&layer, &[EffectKind::Mesh(m)], 256, id).unwrap();
+        let (x0, y0) = (10 + shift.x as i32, 10 + shift.y as i32);
+        let square = out.read_rect_any(crate::geom::IRect::new(x0 + 2, y0 + 2, x0 + 8, y0 + 8));
+        let solid = square.chunks(4).filter(|p| p[3] >= 250).count();
+        println!(
+            "carried by {shift:?}: {solid} of 36 pixels (nearly) solid in the square's middle, past the canvas {}",
+            out.has_beyond()
+        );
+        assert_eq!(solid, 36, "carried by {shift:?}: the square's middle");
+        assert!(out.has_beyond(), "carried by {shift:?}");
+        if inside {
+            // its part on the page as before
+            assert_eq!((alpha(&out, 14, 2), alpha(&out, 14, 10)), (255, 0));
+        }
+    }
+    // a mesh keeping to the page holds nothing past it
+    let mut inner = m.clone();
+    inner.shown = rest.iter().map(|p| *p + Vec2::new(20.0, 20.0)).collect();
+    let out = apply(&layer, &[EffectKind::Mesh(inner)], 256, id).unwrap();
+    assert!(!out.has_beyond());
+    assert_eq!(alpha(&out, 35, 35), 255);
+}
+
 /// A ball drawn partly past the page's top (its pixels kept there) casts its whole drop shadow:
 /// the band under the edge matches the same ball on a taller page, where an effect seeing only
 /// the page's part left a white gap there.
