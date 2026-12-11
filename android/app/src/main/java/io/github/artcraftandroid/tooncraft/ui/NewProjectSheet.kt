@@ -41,7 +41,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,8 +74,10 @@ private fun SheetField(
 ) {
     val k = Look.projects
     val z = Projects.sizes
-    // a tap anywhere in the outline types in the field (not only on the text there)
+    // a tap anywhere in the outline types in the field (not only on the text there); either way it
+    // opens all chosen, so what is typed replaces it
     val focus = remember { FocusRequester() }
+    val opening = rememberFieldOpening()
     Box(
         Modifier.offset(x.dp, y.dp).size(w.dp, z.fieldHeight.dp).border(1.dp, rgb(k.fieldBorder), RoundedCornerShape(z.fieldRadius.dp))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focus.requestFocus() },
@@ -85,12 +86,15 @@ private fun SheetField(
     Box(Modifier.offset((x + z.fieldTextX).dp, (y + z.valueMid - 14f).dp).size((w - 2 * z.fieldTextX).dp, 28.dp), contentAlignment = Alignment.CenterStart) {
         BasicTextField(
             value,
-            onValueChange = onChange,
+            onValueChange = { onChange(opening.change(value.text, it)) },
             singleLine = true,
             textStyle = TextStyle(color = rgb(k.value), fontSize = units(z.valueSize), fontFamily = Look.family),
             cursorBrush = SolidColor(rgb(Look.theme.accent1)),
             keyboardOptions = if (numbers) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
-            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { onFocus(it.isFocused) },
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
+                if (opening.focus(it.isFocused)) onChange(openedForTyping(value, singleLine = true))
+                onFocus(it.isFocused)
+            },
         )
     }
 }
@@ -165,10 +169,7 @@ fun ConfigSheet(
             val top = 0f
             TextAt(x0 + 1.5f, top + z.sheetTitleMid, title, z.sheetTitleSize, rgb(k.title), FontWeight.SemiBold, width = innerW)
 
-            SheetField(x0, top + z.nameTop, innerW, "Name", name, numbers = false, onFocus = { focused ->
-                // the name is chosen whole when the field gets the keyboard
-                if (focused) name = name.copy(selection = TextRange(0, name.text.length))
-            }) { name = it }
+            SheetField(x0, top + z.nameTop, innerW, "Name", name, numbers = false) { name = it }
             SheetField(x0, top + z.sizeTop, half, "Width", width, numbers = true, onFocus = { focused ->
                 if (!focused) width = TextFieldValue(numberFromText(width.text, 1u, 4096u, d.width).toString())
             }) { width = it }
@@ -178,15 +179,19 @@ fun ConfigSheet(
 
             // FPS: its label, its number (typed or dragged), the slider
             TextAt(x0 + 1f, top + z.fpsMid, "FPS", z.captionSize, rgb(k.caption))
+            val fpsOpening = rememberFieldOpening()
             Box(Modifier.offset((frame.width - z.sheetPad - 80f).dp, (top + z.fpsValueMid - 10f).dp).size(80.dp, 20.dp), contentAlignment = Alignment.CenterEnd) {
                 BasicTextField(
                     fpsText,
-                    onValueChange = { fpsText = it },
+                    onValueChange = { fpsText = fpsOpening.change(fpsText.text, it) },
                     singleLine = true,
                     textStyle = TextStyle(color = rgb(k.value), fontSize = units(z.captionSize), fontFamily = Look.family, textAlign = TextAlign.End),
                     cursorBrush = SolidColor(rgb(Look.theme.accent1)),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.onFocusChanged {
+                        // all chosen as it opens, wherever the tap lands (one left of the number
+                        // once put the caret before it)
+                        if (fpsOpening.focus(it.isFocused)) fpsText = openedForTyping(fpsText, singleLine = true)
                         if (!it.isFocused) {
                             fps = numberFromText(fpsText.text, 1u, 60u, fps)
                             fpsText = TextFieldValue(fps.toString())
