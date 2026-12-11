@@ -175,6 +175,26 @@ class TextFieldsTest {
     }
 
     @Test
+    fun aNumberFieldEndingOnTextThatIsNoNumberShowsItsLastValue() {
+        // Noise's Min typed "--" then Done: "--" stayed in the field, the value unchanged
+        val set = mutableListOf<Float>()
+        for (junk in listOf("--", "-", "", " ", "1.2.3", "abc", "NaN", "Infinity", "-Infinity")) {
+            assertEquals(junk, "20", endNumberTyping(junk, "20") { set += it })
+        }
+        assertEquals(emptyList<Float>(), set)
+        // a number is set; the field shows the value as the app holds it until it comes back changed
+        assertEquals("20", endNumberTyping(" 35,5 ", "20") { set += it })
+        assertEquals("10°", endNumberTyping("45°", "10°") { set += it })
+        assertEquals("0", endNumberTyping("-20", "0") { set += it })
+        assertEquals(listOf(35.5f, 45f, -20f), set)
+        // the text it opened with sets nothing (a tap in and out makes no edit)
+        assertEquals("20", endNumberTyping("20", "20") { set += it })
+        assertEquals(3, set.size)
+        assertEquals(null, typedNumber("--"))
+        assertEquals(12.5f, typedNumber(" 12.5° "))
+    }
+
+    @Test
     fun aFieldOfManyLinesKeepsItsCaretAndATapsCaret() {
         // a marker's comment: opened by code with the caret at the end, tapped where the tap lands
         val o = FieldOpening()

@@ -406,7 +406,7 @@ internal fun SettingRow(
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 val commit = {
-                    if (typed != k.text) typed.trim().replace(',', '.').toFloatOrNull()?.let { s.setEffectNumber(row, id, spec.control, it) }
+                    typed = endNumberTyping(typed, k.text) { s.setEffectNumber(row, id, spec.control, it) }
                     vm.changed()
                 }
                 // kept when typing ends: Done, a press outside it
@@ -429,8 +429,8 @@ internal fun SettingRow(
             k.fields.forEachIndexed { i, f ->
                 var typed by remember(f.text) { mutableStateOf(f.text) }
                 val commit = {
-                    // an angle's field shows its degree sign
-                    if (typed != f.text) typed.trim().replace(',', '.').removeSuffix("°").toFloatOrNull()?.let { s.setEffectNumber(row, id, f.control, it) }
+                    // (an angle's field shows its degree sign)
+                    typed = endNumberTyping(typed, f.text) { s.setEffectNumber(row, id, f.control, it) }
                     vm.changed()
                 }
                 Box(

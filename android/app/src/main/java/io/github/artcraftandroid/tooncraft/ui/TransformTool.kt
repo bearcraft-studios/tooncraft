@@ -337,9 +337,7 @@ fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float)
         val shown = v.texts.getOrNull(k)?.removeSuffix("°") ?: ""
         var typed by remember(shown) { mutableStateOf(shown) }
         val commit = {
-            typed.trim().removeSuffix("°").replace(',', '.').toFloatOrNull()?.let {
-                if (typed != shown) s.setTransformField(field, it)
-            }
+            typed = endNumberTyping(typed, shown) { s.setTransformField(field, it) }
             vm.changed()
         }
         // the caption from the field's left, the number right-aligned over the whole field (a long

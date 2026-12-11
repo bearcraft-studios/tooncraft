@@ -212,6 +212,26 @@ fun Modifier.endsTypingOnPressOutside(watch: TypingWatch, focusManager: FocusMan
         }
     }
 
+/**
+ * A number typed into a field, read as the fields read one: spaces round it and an angle's degree
+ * sign dropped, a comma taken for the decimal point; none for anything else ("--", "", "1.2.3") or
+ * a number that isn't finite.
+ */
+fun typedNumber(text: String): Float? =
+    text.trim().removeSuffix("°").trim().replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() }
+
+/**
+ * A number field's typing ended holding [typed] while the app holds [held] (its value as the field
+ * shows it): a number ([typedNumber]) other than what the field opened with goes to [set]. What the
+ * field shows then: [held], so text that is no number ("--") gives way to the last value, and a
+ * number taken shows as the app took it (held to its range, in its own form) once its value comes
+ * back changed.
+ */
+fun endNumberTyping(typed: String, held: String, set: (Float) -> Unit): String {
+    if (typed != held) typedNumber(typed)?.let(set)
+    return held
+}
+
 /** A [FieldOpening] that ends two frames after it began, if nothing ended it before. */
 @Composable
 fun rememberFieldOpening(): FieldOpening {
