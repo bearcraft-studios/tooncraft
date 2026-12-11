@@ -310,8 +310,17 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         panelKeys++
     }
 
+    /**
+     * The notice over the canvas (the core's, each taken once: an open area the fill tool found,
+     * the step an undo took back, a plugin's), and a count telling one from the next of the same
+     * words. Taken at every change, whatever made it, the plugins' wakes included: a notice a
+     * plugin gave from its own thread showed only if the editor happened to be drawn again after it.
+     */
+    var canvasNotice by mutableStateOf<Pair<io.github.artcraftandroid.tooncraft.core.Notice, Int>?>(null)
+
     fun changed() {
         version++
+        session.takeNotice()?.let { canvasNotice = it to ((canvasNotice?.second ?: 0) + 1) }
         // a Paste asked for the picture another app copied: read in off this thread, then pasted
         if (session.takeSystemPaste()) pasteFromClipboard()
     }

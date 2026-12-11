@@ -202,9 +202,6 @@ fun EditorScreen(vm: CanvasViewModel) {
         colourWasOpen = colourShown
     }
 
-    // a notice from the core (an open area the fill tool found, the step an undo took back),
-    // shown for a moment
-    var notice by remember { mutableStateOf<Pair<Notice, Int>?>(null) }
     // the Help card (the menu's Help), as the projects screen shows it
     var helpOpen by remember { mutableStateOf(false) }
 
@@ -227,7 +224,6 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
     DisposableEffect(s) { onDispose { s.interfaceShown(emptyList()) } }
     LaunchedEffect(version) {
-        s.takeNotice()?.let { notice = it to ((notice?.second ?: 0) + 1) }
         vm.lookForCanvasTrouble()
     }
 
@@ -566,7 +562,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         WebPanelView(vm, w, h)
         SafeModeAsk(vm, w, h)
 
-        notice?.let { (n, count) -> NoticeBox(n, count) { notice = null } }
+        // a notice from the core (taken by the view model at each change), shown for a moment
+        vm.canvasNotice?.let { (n, count) -> NoticeBox(n, count) { vm.canvasNotice = null } }
 
         // the colour picker: a popover, or (dragged off its button) floating as a panel, kept the
         // same through the change so a drag carries on
