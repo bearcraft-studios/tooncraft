@@ -137,7 +137,8 @@ impl Editor {
     /// tool's handles, Liquify isn't in use, and the crop tool isn't in hand: its presses are its
     /// rectangle's).
     pub fn long_press_allowed(&self) -> bool {
-        if self.cropping() || self.guide_pressing() || self.gradient_pressed() {
+        // (a mesh's point held, as the transform tool's handles: a slow drag of it is a drag)
+        if self.cropping() || self.guide_pressing() || self.gradient_pressed() || self.mesh_point_held() {
             return false;
         }
         match self.tool {

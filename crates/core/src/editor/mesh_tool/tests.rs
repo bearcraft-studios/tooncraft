@@ -183,6 +183,53 @@ fn a_drag_while_effects_show_keys_the_point_and_leaves_where_it_rests() {
 }
 
 #[test]
+fn a_mesh_point_dragged_slowly_by_a_finger_is_never_taken_over_by_the_pipette() {
+    use crate::touch::{Phase, PointerEvent, PointerKind, Touches};
+    let mut e = laid();
+    e.pick_mesh_mode(MeshMode::Transform);
+    let mut t = Touches::default();
+    let from = screen(&e, 160.0, 160.0);
+    let ev = |phase, at: Vec2, time| PointerEvent {
+        id: 1,
+        phase,
+        kind: PointerKind::Touch,
+        x: at.x,
+        y: at.y,
+        pressure: 1.0,
+        radius: 0.0,
+        tilt: 0.0,
+        orientation: 0.0,
+        time,
+    };
+    t.handle(&mut e, ev(Phase::Down, from, 0.0));
+    assert!(e.mesh_point_held(), "the middle point held");
+    // a slow drag: within the long press's reach for longer than it waits
+    for k in 1..=12 {
+        t.handle(&mut e, ev(Phase::Move, from + Vec2::new(0.25 * k as f32, 0.0), 0.1 * f64::from(k)));
+        assert!(!t.tick(&mut e, 0.1 * f64::from(k) + 0.05), "{k}");
+    }
+    assert_eq!(e.tool, Tool::Mesh);
+    assert!(e.pipette_loupe().is_none());
+    // then on past the press's own 10 before a drag moves the point, and up there
+    for k in 1..=4 {
+        t.handle(&mut e, ev(Phase::Move, from + Vec2::new(3.0 + 4.25 * k as f32, 0.0), 1.2 + 0.02 * f64::from(k)));
+    }
+    let to = from + Vec2::new(20.0, 0.0);
+    assert_eq!(e.tool, Tool::Mesh);
+    t.handle(&mut e, ev(Phase::Up, to, 1.3));
+    // the point went with the finger
+    let (m, keys) = mesh(&e);
+    let want = e.view().screen_to_canvas(to).expect("on the canvas");
+    assert!(m.shown(&keys, 0)[4].distance(want) < 0.01, "{:?} {want:?}", m.shown(&keys, 0)[4]);
+    // with no point held, a finger held still takes the pipette up as before
+    let away = screen(&e, 300.0, 50.0);
+    t.handle(&mut e, ev(Phase::Down, away, 2.0));
+    assert!(e.mesh_pressing() && !e.mesh_point_held());
+    assert!(t.tick(&mut e, 3.0));
+    assert_eq!(e.tool, Tool::Pipette);
+}
+
+#[test]
 fn with_effects_hidden_a_drag_moves_where_the_point_rests_and_lays_the_triangles_again() {
     let mut e = laid();
     e.pick_mesh_mode(MeshMode::Transform);

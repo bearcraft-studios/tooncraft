@@ -353,6 +353,11 @@ impl Editor {
         self.mt.press.is_some()
     }
 
+    /// Whether the tool's press holds one of the mesh's points (Transform mode).
+    pub(super) fn mesh_point_held(&self) -> bool {
+        self.mt.press.as_ref().is_some_and(|p| p.point.is_some())
+    }
+
     /// The point nearest screen point `at` within reach (where the tool shows the points).
     fn mesh_point_at(&self, host: MeshHost, at: Vec2) -> Option<usize> {
         let to = self.mesh_to_screen(host)?;
