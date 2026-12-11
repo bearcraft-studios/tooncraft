@@ -3368,6 +3368,97 @@ fn a_symbol_made_here_is_written_as_its_own_clip_and_read_back() {
     assert_eq!((u.time, u.looping, u.mode, u.own_rate), (3, false, LoopMode::Boomerang, false));
 }
 
+/// Symbol layer record `j` put in the older form, its values kept as channels, its Time the keys
+/// `time` (each a frame, a value and its curve's kind as the file numbers it).
+fn older_symbol_record(j: &mut Value, time: &[(i64, i64, i64)]) {
+    let key = |f: i64, vl: i64, tp: i64| json!({"v": 1, "f": f, "vl": vl, "e": {"tp": tp, "md": 2}});
+    j["v"] = json!(1);
+    j["op"] = json!({"v": 1, "k": [key(0, 1, 0)]});
+    j["bM"] = json!(200);
+    j["t"] = json!({"v": 1, "k": time.iter().map(|&(f, vl, tp)| key(f, vl, tp)).collect::<Vec<_>>()});
+    j["oFR"] = json!(true);
+    j["mu"] = json!(false);
+    j["lo"] = json!({"v": 1, "s": null, "e": null, "en": true, "md": 0});
+}
+
+/// A file of the older form whose symbol layer shows a clip of three poses at its own rate,
+/// looping, its Time one key. A key that holds keeps the clip on the pose picked all through the
+/// drawing (read as a plain value, the clip played on round its poses, another on every frame);
+/// a key on the drawing's first frame that doesn't hold is the plain value, the clip playing on.
+#[test]
+fn an_older_symbol_layers_one_time_key_that_holds_keeps_its_clip_on_that_frame() {
+    use crate::easing::EaseKind;
+    use crate::keyframes::KeyValue;
+    use crate::symbol::TIME;
+    let (mut p, state) = sample();
+    let mut clip = p.scenes[0].clone();
+    let layer = p.symbol_from_drawing(&mut clip, (p.width, p.height), 0, 0).unwrap();
+    clip.layers[0].drawings[0].length = 6;
+    p.scenes[0] = clip;
+    // its clip: three poses, a frame each
+    let poses = p.symbols[0].clip.id;
+    let (second, third) = (p.new_drawing(2, 1), p.new_drawing(3, 1));
+    let row = &mut p.symbol_mut(poses).unwrap().clip.layers[0];
+    row.drawings[0].length = 1;
+    row.drawings.extend([second, third]);
+    let bytes = write(&p, &state, NOW).unwrap();
+    let id = p.file.uuid(Kind::Object, layer);
+    // (a curve's kind: 0 linear, 11 holding)
+    let read_with = |time: &[(i64, i64, i64)]| {
+        let older = with_layer_records(
+            &bytes,
+            |uuid, kind, j| {
+                if uuid == id && kind == 4 {
+                    older_symbol_record(j, time);
+                }
+            },
+            Vec::new(),
+        );
+        read(&older).unwrap()
+    };
+    // the clip's frame shown on each of the drawing's six frames
+    let shown = |q: &Project| -> Vec<u32> {
+        let l = &q.scenes[0].layers[0].drawings[0].layers[0];
+        let (u, s) = (l.symbol.as_ref().unwrap(), &q.symbols[0]);
+        assert_eq!((u.own_rate, u.looping, u.mode, s.clip.length()), (true, true, LoopMode::Normal, 3));
+        (0..6).map(|k| u.frame_at(&l.keyframes, k, q.scenes[0].rate(), s.clip.rate(), s.clip.length())).collect()
+    };
+    // held on the second pose
+    let held = read_with(&[(0, 2, 11)]);
+    assert_eq!(shown(&held.project), [2; 6]);
+    let l = &held.project.scenes[0].layers[0].drawings[0].layers[0];
+    let keys = &l.keyframes.channel(TIME).unwrap().keys;
+    assert_eq!(
+        (keys.len(), keys[0].frame, &keys[0].value, keys[0].easing.kind),
+        (1, 0, &KeyValue::Int(2), EaseKind::Hold)
+    );
+    assert_eq!(l.symbol.as_ref().unwrap().time, 2);
+    // not held: the plain value, the clip playing on round its poses
+    let played = read_with(&[(0, 2, 0)]);
+    assert_eq!(shown(&played.project), [2, 3, 1, 2, 3, 1]);
+    assert!(played.project.scenes[0].layers[0].drawings[0].layers[0].keyframes.channel(TIME).is_none());
+    // one key past the drawing's first frame: on its frame until there, then playing on
+    assert_eq!(shown(&read_with(&[(2, 2, 0)]).project), [2, 2, 2, 3, 1, 2]);
+    // more keys, as before: tweened between them, then playing on
+    assert_eq!(shown(&read_with(&[(0, 1, 0), (2, 3, 0)]).project), [1, 2, 3, 1, 2, 3]);
+    // saved untouched, still held; changed, its record is written in the current form, the key
+    // that holds among its keys
+    let mut q = held.project.clone();
+    let again = read(&write(&q, &held.state, NOW).unwrap()).unwrap();
+    assert_eq!(shown(&again.project), [2; 6]);
+    q.scenes[0].layers[0].drawings[0].layers[0].symbol.as_mut().unwrap().muted = true;
+    let bytes = write(&q, &held.state, NOW).unwrap();
+    let (_, files) = unpack(&bytes);
+    let scene = q.file.uuid(Kind::Object, q.scenes[0].id);
+    let json = &records(&files[&format!("Animations/{scene}.tsanim")]).layers[&id].1;
+    assert_eq!(
+        (&json["v"], &json["t"], &json["mu"], &json["K"][0]),
+        (&json!(2), &json!(2), &json!(true), &json!(TIME))
+    );
+    assert_eq!(json["K"][1]["e"][0]["tp"], json!(11));
+    assert_eq!(shown(&read(&bytes).unwrap().project), [2; 6]);
+}
+
 /// `from` swapped for `to` (as long) throughout `bytes`.
 fn swapped(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
     let (from, to) = (from.as_bytes(), to.as_bytes());

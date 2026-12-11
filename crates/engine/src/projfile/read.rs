@@ -18,12 +18,13 @@ use crate::audio::VOLUME;
 use crate::audio::{AudioUse, Sound, SoundType};
 use crate::blending::{self, Blend};
 use crate::colour::Rgba;
+use crate::easing::{EaseKind, Easing};
 use crate::effects::{self, Effect, EffectKind};
 use crate::folders::{Folder, FolderItem};
 use crate::geom::Vec2;
 use crate::groups::Group;
 use crate::guides::Guides;
-use crate::keyframes::{Keyframes, OPACITY};
+use crate::keyframes::{Channel, Keyframes, OPACITY};
 use crate::mask::{GUIDE, Masking};
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
@@ -1845,10 +1846,13 @@ impl Reader {
         let id = self.project.new_id();
         let named = self.name(Kind::Object, id, Some(uuid));
         let (transform, mut keyframes) = placed(layer, SYMBOL_VERSION);
-        // the older form keeps its Time as a channel: one key is only the plain value
+        // the older form keeps its Time as a channel: one key on the drawing's first frame that
+        // doesn't hold is only the plain value (its clip plays on from there); any other one key
+        // stays a key (one that holds keeps its clip on that frame: a pose picked for it)
         let time = if i64_at(layer, "v").unwrap_or(SYMBOL_VERSION) < SYMBOL_VERSION {
             let t = get(layer, "t");
-            if let Some(mut c) = Keyframes::from_inline(TIME, t).filter(|_| keyframes.channel(TIME).is_none()) {
+            let keyed = Keyframes::from_inline(TIME, t).or_else(|| lone_time_key(t));
+            if let Some(mut c) = keyed.filter(|_| keyframes.channel(TIME).is_none()) {
                 c.kind = crate::keyframes::INT;
                 for k in &mut c.keys {
                     if let crate::keyframes::KeyValue::Float(v) = k.value {
@@ -2521,6 +2525,21 @@ fn placed(layer: &Value, current: i64) -> (Transform, Keyframes) {
         }
     }
     (transform, keys)
+}
+
+/// An older symbol record's Time channel `t` of one key, where that key says more than a plain
+/// value does: it holds (its clip stays on that frame all through the drawing), or it isn't on
+/// the drawing's first frame (its clip stays on that frame until then).
+fn lone_time_key(t: Option<&Value>) -> Option<Channel> {
+    let [k] = get(t?, "k")?.as_array()?.as_slice() else { return None };
+    let (frame, value) = (get(k, "f").and_then(int)?, f64_at(k, "vl")?);
+    let easing = get(k, "e").map(Easing::from_json).unwrap_or_default();
+    if frame == 0 && easing.kind != EaseKind::Hold {
+        return None;
+    }
+    let mut c = Channel::new(TIME, crate::keyframes::FLOAT);
+    c.set(frame, crate::keyframes::KeyValue::Float(value as f32), &easing);
+    Some(c)
 }
 
 /// A group's own values, as read.
