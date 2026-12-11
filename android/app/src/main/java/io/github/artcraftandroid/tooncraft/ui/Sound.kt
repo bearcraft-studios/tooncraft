@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -158,7 +157,7 @@ private fun RecordingSheet(s: Session, vm: CanvasViewModel, version: Int, w: Flo
         Box(Modifier.offset(z.stackSide.dp, nameTop.dp).size(iw.dp, z.nameHeight.dp), contentAlignment = Alignment.Center) {
             if (view.nameEditable) {
                 var text by remember(view.stage) { mutableStateOf(view.name) }
-                BasicTextField(
+                EndCaretField(
                     text,
                     { text = it; s.setRecordingName(it) },
                     singleLine = true,

@@ -639,7 +639,7 @@ private fun RowCell(
         if (live && renamingRow != null && renamingRow.first == index.toInt()) {
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             var text by remember { mutableStateOf(renamingRow.second) }
-            androidx.compose.foundation.text.BasicTextField(
+            EndCaretField(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,

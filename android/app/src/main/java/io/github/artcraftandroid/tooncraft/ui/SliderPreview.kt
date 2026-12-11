@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -108,7 +107,7 @@ fun SliderPreviewPopover(s: Session, vm: CanvasViewModel, w: Float, at: SliderPr
             } else {
                 val focus = remember { FocusRequester() }
                 var focused by remember { mutableStateOf(false) }
-                BasicTextField(
+                EndCaretField(
                     text,
                     { v ->
                         typed = v

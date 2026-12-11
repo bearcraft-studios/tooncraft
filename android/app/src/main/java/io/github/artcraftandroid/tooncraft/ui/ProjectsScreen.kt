@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -505,7 +504,7 @@ private fun SearchField(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryV
     // a folder opened or left starts with the field empty, as the library does
     var text by remember(view.title, view.inFolder) { mutableStateOf(view.search) }
     Box(Modifier.offset((x + 34f).dp, y.dp).size((w - 40f).dp, z.searchHeight.dp), contentAlignment = Alignment.CenterStart) {
-        BasicTextField(
+        EndCaretField(
             text,
             onValueChange = {
                 text = it
@@ -609,7 +608,7 @@ private fun NameLine(
             }
         }
         Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.nameHeight.dp), contentAlignment = Alignment.CenterStart) {
-            BasicTextField(
+            EndCaretField(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,

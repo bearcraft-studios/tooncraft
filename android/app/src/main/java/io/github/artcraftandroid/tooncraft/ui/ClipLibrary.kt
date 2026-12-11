@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -554,7 +553,7 @@ private fun ClipSearchField(s: Session, vm: CanvasViewModel, view: ClipLibraryVi
     }
     var text by remember { mutableStateOf(view.search) }
     Box(Modifier.offset((x + 34f).dp, y.dp).size((w - 40f).dp, z.searchHeight.dp), contentAlignment = Alignment.CenterStart) {
-        BasicTextField(
+        EndCaretField(
             text,
             onValueChange = {
                 text = it
@@ -668,7 +667,7 @@ private fun ClipName(
             }
         }
         Box(Modifier.offset(x.dp, y.dp).size(w.dp, z.nameHeight.dp), contentAlignment = Alignment.CenterStart) {
-            BasicTextField(
+            EndCaretField(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,

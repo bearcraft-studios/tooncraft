@@ -37,7 +37,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -699,7 +698,7 @@ private fun NameRow(s: Session, vm: CanvasViewModel, control: ExportControl, tex
         if (typed == null) {
             T(text, 20f, ExportLook.text)
         } else {
-            BasicTextField(
+            EndCaretField(
                 typed,
                 onValueChange = { editing = it },
                 modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
@@ -734,7 +733,7 @@ private fun FieldRow(s: Session, vm: CanvasViewModel, row: ExportItem, text: Str
             if (typed == null) {
                 T(text, 14f, ExportLook.text)
             } else {
-                BasicTextField(
+                EndCaretField(
                     typed,
                     onValueChange = { editing = it },
                     modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
@@ -772,7 +771,7 @@ private fun BoxField(s: Session, vm: CanvasViewModel, b: ExportBox, modifier: Mo
             if (typed == null) {
                 T(b.text, 14f, k.text)
             } else {
-                BasicTextField(
+                EndCaretField(
                     typed,
                     onValueChange = { editing = it },
                     modifier = Modifier.width(60.dp).focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },

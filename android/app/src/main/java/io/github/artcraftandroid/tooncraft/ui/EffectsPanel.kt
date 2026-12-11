@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -111,7 +110,7 @@ private fun EffectListRow(s: Session, vm: CanvasViewModel, row: Boolean, e: Effe
                         if (s.renameEffect(row, e.id, typed)) vm.changed()
                     }
                 }
-                BasicTextField(
+                EndCaretField(
                     typed,
                     onValueChange = { typed = it },
                     singleLine = true,
@@ -413,7 +412,7 @@ internal fun SettingRow(
                     typed.trim().replace(',', '.').toFloatOrNull()?.let { s.setEffectNumber(row, id, spec.control, it) }
                     vm.changed()
                 }
-                BasicTextField(
+                EndCaretField(
                     typed,
                     { typed = it },
                     Modifier.fillMaxWidth(),
@@ -442,7 +441,7 @@ internal fun SettingRow(
                         .border(1.dp, rgb(t.fieldBorder), RoundedCornerShape(8.dp)),
                 ) {
                     Box(Modifier.fillMaxSize().padding(start = m.fieldInset.dp), contentAlignment = Alignment.CenterStart) { Label(f.label, 14f, rgb(t.label)) }
-                    BasicTextField(
+                    EndCaretField(
                         typed,
                         { typed = it },
                         Modifier.fillMaxWidth().align(Alignment.CenterEnd).padding(end = m.fieldInset.dp),
@@ -467,7 +466,7 @@ internal fun SettingRow(
                     vm.changed()
                 }
                 Box(Modifier.offset(valueX.dp, valueY.dp).size(valueW.dp, 31.dp), contentAlignment = Alignment.CenterEnd) {
-                    BasicTextField(
+                    EndCaretField(
                         typed,
                         { typed = it },
                         Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) commit() },
@@ -526,7 +525,7 @@ fun AddEffectPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w: F
     At(left + 30f, top + 98f, 36f, 36f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.SEARCH, rgb(t.secondaryLabel), rgb(t.search)) } }
     At(left + 66f, top + 98f, w - 104f, 36f) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-            BasicTextField(
+            EndCaretField(
                 search,
                 { search = it },
                 Modifier.fillMaxWidth(),

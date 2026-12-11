@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -353,7 +352,7 @@ fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float)
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(Modifier.padding(start = m.fieldInset.dp)) { Label(caption, 14f, rgb(t.label)) }
-            BasicTextField(
+            EndCaretField(
                 typed,
                 { typed = it },
                 Modifier.align(Alignment.CenterEnd).fillMaxWidth().padding(end = m.fieldInset.dp).onFocusChanged { if (!it.isFocused && typed != shown) commit() },

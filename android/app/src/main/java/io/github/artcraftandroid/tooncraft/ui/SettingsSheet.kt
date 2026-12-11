@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -549,7 +548,7 @@ private fun FieldRow(s: Session, vm: CanvasViewModel, row: SettingsItem, kind: S
         if (typed == null) {
             S(kind.text, 14f, k.field)
         } else {
-            BasicTextField(
+            EndCaretField(
                 typed,
                 onValueChange = { editing = it },
                 modifier = Modifier.width(240.dp).focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },

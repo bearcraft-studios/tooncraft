@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -300,7 +299,7 @@ private fun LayerRow(
         if (live && renaming != null && renaming.first == i) {
             val focus = remember { FocusRequester() }
             var text by remember { mutableStateOf(renaming.second) }
-            BasicTextField(
+            EndCaretField(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,

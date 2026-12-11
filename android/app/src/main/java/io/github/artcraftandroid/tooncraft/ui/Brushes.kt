@@ -60,7 +60,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -407,7 +406,7 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
 private fun InPlaceName(value: String, size: Float, colour: Color, onChange: (String) -> Unit, onDone: () -> Unit) {
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
-    BasicTextField(
+    EndCaretField(
         value,
         onChange,
         Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
@@ -817,7 +816,7 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
                 if (name == null) {
                     T(kind.value, 15f, rgb(t.foreground))
                 } else {
-                    BasicTextField(
+                    EndCaretField(
                         name,
                         { renaming = it },
                         Modifier.width(180.dp),
@@ -995,7 +994,7 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
         Canvas(Modifier.padding(start = 0.dp).size(36.dp)) { drawIcon(Icon.SEARCH, rgb(t.secondaryLabel), BrushColours.search) }
         // the search: the pictures whose names hold what is typed
         val typed = remember(vm.version) { s.textureSearch() }
-        BasicTextField(
+        EndCaretField(
             typed,
             {
                 s.setTextureSearch(it)

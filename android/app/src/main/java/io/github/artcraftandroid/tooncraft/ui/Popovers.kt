@@ -516,7 +516,7 @@ private fun SceneRow(name: String, open: Boolean, renaming: Boolean, text: Strin
         } else {
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             LaunchedEffect(Unit) { focus.requestFocus() }
-            androidx.compose.foundation.text.BasicTextField(
+            EndCaretField(
                 text,
                 onValueChange = onText,
                 singleLine = true,
@@ -569,7 +569,7 @@ fun LoopPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float,
                     } else {
                         val focus = remember { androidx.compose.ui.focus.FocusRequester() }
                         LaunchedEffect(Unit) { focus.requestFocus() }
-                        androidx.compose.foundation.text.BasicTextField(
+                        EndCaretField(
                             text,
                             onValueChange = { typed = it },
                             singleLine = true,

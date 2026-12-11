@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -626,7 +625,7 @@ private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left
         var text by remember { mutableStateOf(view.hex) }
         var focused by remember { mutableStateOf(false) }
         Box(Modifier.offset((fx + z.width / 2f).dp, fy.dp).size((z.width / 2f - z.hexValueInset).dp, z.hexHeight.dp), contentAlignment = Alignment.CenterEnd) {
-            BasicTextField(
+            EndCaretField(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,
@@ -791,7 +790,7 @@ private fun PaletteCell(
             vm.changed()
         }
         Box(Modifier.offset(z.left.dp, (y + z.paletteTitleMid - 11f).dp).size((z.width - z.moreWidth).dp, 22.dp), contentAlignment = Alignment.CenterStart) {
-            BasicTextField(
+            EndCaretField(
                 text,
                 onValueChange = { text = it },
                 singleLine = true,

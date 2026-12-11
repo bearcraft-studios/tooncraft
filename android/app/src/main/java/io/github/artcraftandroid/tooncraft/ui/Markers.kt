@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -189,7 +188,7 @@ fun MarkerInfoPopover(s: Session, vm: CanvasViewModel, screenW: Float, ax: Float
                         val n = typed.trim().toUIntOrNull()
                         if (n != null && s.editMarker(index, if (from) MarkerEdit.From(n) else MarkerEdit.To(n))) vm.changed() else typed = value.toString()
                     }
-                    BasicTextField(
+                    EndCaretField(
                         typed,
                         onValueChange = { typed = it.filter(Char::isDigit) },
                         singleLine = true,
@@ -224,7 +223,7 @@ fun MarkerInfoPopover(s: Session, vm: CanvasViewModel, screenW: Float, ax: Float
         // the comment
         val c = l.comment
         At(left + c.x, top + c.y, c.width, c.height) {
-            BasicTextField(
+            EndCaretField(
                 comment,
                 onValueChange = { comment = it },
                 textStyle = TextStyle(color = rgb(t.foreground).copy(alpha = l.commentAlpha), fontSize = units(l.commentText), fontFamily = Look.family),
@@ -326,7 +325,7 @@ fun MarkerPickerPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w
     At(sx, top + pj.searchTop, sw, pj.searchHeight) {
         Box(Modifier.fillMaxSize().background(rgb(p.searchFill), RoundedCornerShape(pj.searchRadius.dp)), contentAlignment = Alignment.CenterStart) {
             At(pj.searchGlyphX + 8.25f - 25f, pj.searchHeight / 2f - 25f, 50f, 50f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.SEARCH, rgb(p.searchGlyph), rgb(p.searchFill)) } }
-            BasicTextField(
+            EndCaretField(
                 search,
                 onValueChange = { search = it },
                 singleLine = true,
