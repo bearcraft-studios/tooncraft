@@ -354,6 +354,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A platform that reads the session again only when woken, as the Android interface does
+    /// (on its own thread, a moment later): each notice it found then.
+    #[derive(Default)]
+    struct WokenShell {
+        session: std::sync::Mutex<std::sync::Weak<crate::Session>>,
+        notices: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl crate::plugins::PluginPlatform for WokenShell {
+        fn wake(&self) {
+            let Some(session) = self.session.lock().unwrap().upgrade() else { return };
+            let notices = Arc::clone(&self.notices);
+            std::thread::spawn(move || {
+                if let Some(n) = session.take_notice() {
+                    notices.lock().unwrap().push(n.text);
+                }
+            });
+        }
+
+        fn fetch(&self, _: crate::plugins::PluginRequest) -> crate::plugins::PluginResponse {
+            crate::plugins::PluginResponse {
+                status: 0,
+                headers: Vec::new(),
+                body: Vec::new(),
+                error: Some("no".into()),
+            }
+        }
+
+        fn pick_file(&self, _: String, _: u64, _: Vec<String>) -> bool {
+            false
+        }
+
+        fn pick_folder(&self, _: String) -> bool {
+            false
+        }
+
+        fn pick_plugin_folder(&self, _: String, _: u64) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn smart_bones_notice_at_rest_reaches_an_interface_that_reads_only_when_woken() {
+        let dir = crate::plugins::tests::store("smart-bones-notice");
+        let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        let session = crate::Session::with_canvas(64, 48, 24);
+        let shell = Arc::new(WokenShell::default());
+        *shell.session.lock().unwrap() = Arc::downgrade(&session);
+        plugins.use_platform(Arc::clone(&shell) as Arc<dyn crate::plugins::PluginPlatform>);
+        session.use_plugins(Arc::clone(&plugins));
+        assert_eq!(plugins.set_on(SMART_BONES.into(), true), None);
+        let wait = Duration::from_secs(20);
+        let started = || {
+            plugins.plugins().iter().any(|p| p.id == SMART_BONES && p.adds.iter().any(|a| a.starts_with("listens for")))
+        };
+        assert!(crate::plugins::tests::wait_for(wait, started));
+        let host = plugins.host(SMART_BONES).unwrap();
+        let mut state = host::HostState::bare(Arc::clone(&host));
+        let _ = crate::plugins::tests::rigged(&session, &mut state);
+        // the bone at rest: Add Pose says to turn it first, and the interface, woken, shows it
+        let add = reshown(&plugins, "Add Pose at +0");
+        std::thread::sleep(Duration::from_millis(300));
+        shell.notices.lock().unwrap().clear();
+        assert!(plugins.panel_touched(add, 1.0));
+        let said = || shell.notices.lock().unwrap().iter().any(|n| n.starts_with("Turn the bone away from rest"));
+        assert!(crate::plugins::tests::wait_for(wait, said), "{:?}", shell.notices.lock().unwrap());
+        // once, and no pose made
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(session.take_notice(), None);
+        assert_eq!(smart_kept(&session, "bones"), None);
+        plugins.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Layer or row `id`'s own key on `channel` at `frame` (as its keys count), if it has one there.
     fn layer_key(session: &crate::Session, id: u64, channel: &str, frame: i64) -> Option<KeyValue> {
         let st = session.shared.state.lock();
