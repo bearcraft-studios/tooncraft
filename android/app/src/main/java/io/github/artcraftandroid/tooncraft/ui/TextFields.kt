@@ -1,22 +1,33 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 
@@ -27,6 +38,45 @@ import androidx.compose.ui.text.input.VisualTransformation
  */
 fun editingStart(text: String, chooseAll: Boolean = false): TextFieldValue =
     TextFieldValue(text, if (chooseAll) TextRange(0, text.length) else TextRange(text.length))
+
+/**
+ * A slider's value that types, as every inspector slider's does: [label] (showing [text]) until a
+ * tap, then a field holding [text] all chosen with a number keyboard, in [style]; what was typed
+ * goes to [onTyped] when Done is pressed or the field loses the keyboard.
+ */
+@Composable
+fun TypedValue(text: String, style: TextStyle, onTyped: (String) -> Unit, modifier: Modifier = Modifier, label: @Composable () -> Unit) {
+    var typing by remember { mutableStateOf(false) }
+    if (!typing) {
+        Box(modifier.clickable(interactionSource = null, indication = null) { typing = true }, contentAlignment = Alignment.CenterEnd) { label() }
+        return
+    }
+    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var field by remember { mutableStateOf(editingStart(text, chooseAll = true)) }
+    var had by remember { mutableStateOf(false) }
+    Box(modifier, contentAlignment = Alignment.CenterEnd) {
+        BasicTextField(
+            value = field,
+            onValueChange = { field = it },
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
+                if (it.isFocused) {
+                    had = true
+                } else if (had) {
+                    had = false
+                    typing = false
+                    onTyped(field.text)
+                }
+            },
+            singleLine = true,
+            textStyle = style,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            cursorBrush = SolidColor(style.color),
+        )
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+}
 
 /**
  * A [BasicTextField] over a plain string whose caret starts at the end of the text (the plain

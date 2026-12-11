@@ -746,21 +746,27 @@ private fun EasingCard(s: Session, vm: CanvasViewModel, view: EasingView, left: 
     val cw = looks.cardWidth
     val switchRow = 40f
     val rows = mutableListOf<Triple<String, String, Pair<Float, (Float) -> Unit>>>()
+    // the setting each row's value types into (a tap on the value), in step with the rows
+    val typedInto = mutableListOf<EasingSetting>()
     fun percent(v: Float) = "${(v * 100f).roundToInt()}%"
     fun countAt(v: UInt, most: UInt) = (v.toFloat() - 1f) / (maxOf(most, 2u).toFloat() - 1f)
     if (view.hasIntensity) {
         rows += Triple("Intensity", percent(view.intensity), view.intensity / view.mostIntensity to { v: Float -> s.setEasingSetting(EasingSetting.INTENSITY, v * view.mostIntensity) })
+        typedInto += EasingSetting.INTENSITY
     }
     if (view.isBounce) {
         rows += Triple("Bounciness", percent(view.bounciness), view.bounciness to { v: Float -> s.setEasingSetting(EasingSetting.BOUNCINESS, v) })
         rows += Triple("First Bounce", percent(view.firstBounce), view.firstBounce to { v: Float -> s.setEasingSetting(EasingSetting.FIRST_BOUNCE, v) })
+        typedInto += listOf(EasingSetting.BOUNCINESS, EasingSetting.FIRST_BOUNCE)
     }
     if (view.isLoop) {
         val most = view.mostLooped.toFloat()
         rows += Triple("Previous Keyframes", view.looped.toString(), countAt(view.looped, view.mostLooped) to { v: Float -> s.setEasingSetting(EasingSetting.PREVIOUS_KEYFRAMES, 1f + v * (most - 1f)) })
+        typedInto += EasingSetting.PREVIOUS_KEYFRAMES
     } else {
         val most = view.mostStep.toFloat()
         rows += Triple("Step", view.step.toString(), countAt(view.step, view.mostStep) to { v: Float -> s.setEasingSetting(EasingSetting.STEP, 1f + v * (most - 1f)) })
+        typedInto += EasingSetting.STEP
     }
     val cardH = looks.cardHeight
     Box(Modifier.offset(cardLeft.dp, cardTop.dp).size(cw.dp, cardH.dp).background(rgb(t.row), RoundedCornerShape(10.dp)))
@@ -783,12 +789,18 @@ private fun EasingCard(s: Session, vm: CanvasViewModel, view: EasingView, left: 
         }
         y += switchRow
     }
-    for ((label, shown, slider) in rows) {
+    for ((i, row) in rows.withIndex()) {
+        val (label, shown, slider) = row
         val (at, onValue) = slider
+        val setting = typedInto[i]
         At(cardLeft + 12f, y, cw - 25.5f, 16f) {
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.align(Alignment.CenterStart)) { Label(label, 16f, rgb(t.foreground)) }
-                Box(Modifier.align(Alignment.CenterEnd)) { Label(shown, 16f, rgb(t.foreground)) }
+                // the value types (a tap on it): what was typed taken in its units
+                val style = androidx.compose.ui.text.TextStyle(color = rgb(t.foreground), fontSize = units(16f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                TypedValue(shown, style, { typed -> if (s.typeEasingSetting(setting, typed)) vm.changed() }, Modifier.align(Alignment.CenterEnd).size(80.dp, 16.dp)) {
+                    Label(shown, 16f, rgb(t.foreground))
+                }
             }
         }
         At(cardLeft + 14f, y + 14f, cw - 28f, 24f) {

@@ -713,7 +713,6 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
             Box(rowModifier) {
                 Box(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterStart) {
                     T(row.label, Z.labelSize, BrushColours.label)
-                    T(kind.text, Z.valueSize, BrushColours.label, align = TextAlign.End, modifier = Modifier.fillMaxWidth())
                 }
                 Canvas(
                     Modifier.fillMaxSize().pointerInput(Unit) {
@@ -756,6 +755,14 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
                     drawRoundRect(BrushColours.track, Offset(x0, y - 2 * u), Size(x1 - x0, 4 * u), CornerRadius(2 * u))
                     drawRoundRect(rgb(t.sliderFill), Offset(x0, y - 2 * u), Size(x - x0, 4 * u), CornerRadius(2 * u))
                     drawCircle(rgb(t.thumb), sliderKnobSize(dragging, since, clock) / 2f * u, Offset(x, y))
+                }
+                // the value types (a tap on it), as on every inspector slider: what was typed is
+                // taken in the units it shows in; over the track's touches, beside the label
+                Box(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterEnd) {
+                    val style = TextStyle(color = BrushColours.label, fontSize = units(Z.valueSize), fontFamily = Look.family, textAlign = TextAlign.End)
+                    TypedValue(kind.text, style, { typed -> if (s.typeEditorSlider(control, typed)) vm.changed() }, Modifier.size(132.dp, 30.dp)) {
+                        T(kind.text, Z.valueSize, BrushColours.label, align = TextAlign.End, modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
         }
