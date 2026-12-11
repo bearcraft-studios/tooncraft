@@ -1,6 +1,8 @@
 package io.github.artcraftandroid.tooncraft.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -8,21 +10,32 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -100,6 +113,105 @@ class FieldOpening {
     }
 }
 
+/**
+ * The one-line field whose typing is kept when it ends ([EndCaretField]'s onEnd) that holds the
+ * keyboard, and where it is in the window: a press anywhere else ends its typing
+ * ([endsTypingOnPressOutside]), as the system's fields end on a tap outside them.
+ */
+class TypingWatch {
+    private var holder: Any? = null
+    private var area: Rect? = null
+
+    /** Where the presses watched are laid out (the editor), to put them in the window. */
+    var watched: LayoutCoordinates? = null
+
+    /** Field [key] holds the keyboard, laid out over [area] (window pixels). */
+    fun holds(key: Any, area: Rect) {
+        holder = key
+        this.area = area
+    }
+
+    /** Field [key] let the keyboard go (a field that took it since keeps it). */
+    fun letGo(key: Any) {
+        if (holder !== key) return
+        holder = null
+        area = null
+    }
+
+    /** Whether a press at [at] (window pixels) ends the typing: it lands outside the field holding the keyboard. */
+    fun pressEnds(at: Offset): Boolean = area?.contains(at) == false
+}
+
+/** The editor's [TypingWatch] (none: presses end no typing). */
+val LocalTypingWatch = staticCompositionLocalOf<TypingWatch?> { null }
+
+/**
+ * A one-line field whose typing is kept when it ends, however it ends: the keyboard's Done, a press
+ * outside it, the panel holding it closing. It tells [watch] where it is while it has the keyboard;
+ * what was typed is kept once each time it had it (Done and the focus it then loses are one end).
+ */
+class KeptTyping(private val watch: TypingWatch?) {
+    private var had = false
+
+    /** Where the field is in the window (it moves as its panel scrolls). */
+    var area: Rect? = null
+        set(v) {
+            field = v
+            if (had && v != null) watch?.holds(this, v)
+        }
+
+    /** The field's focus is now [isFocused]: whether its typing has just ended (keep what was typed). */
+    fun focus(isFocused: Boolean): Boolean {
+        if (isFocused) {
+            had = true
+            area?.let { watch?.holds(this, it) }
+            return false
+        }
+        if (!had) return false
+        had = false
+        watch?.letGo(this)
+        return true
+    }
+
+    /** The field is gone: presses no longer end its typing (the focus it loses as it goes still ends it). */
+    fun gone() {
+        watch?.letGo(this)
+    }
+}
+
+/**
+ * The keyboard's actions for a field whose typing ends on Done ([endsOnDone]): Done runs the
+ * caller's own Done, if it gives one, then lets the keyboard go ([letGo]; left to itself the field
+ * only hid the keyboard and kept the focus, so typing went on into it); else [given] as it is.
+ */
+fun doneEnds(given: KeyboardActions, endsOnDone: Boolean, letGo: () -> Unit): KeyboardActions {
+    if (!endsOnDone) return given
+    return KeyboardActions(
+        onDone = {
+            given.onDone?.invoke(this)
+            letGo()
+        },
+        onGo = given.onGo,
+        onNext = given.onNext,
+        onPrevious = given.onPrevious,
+        onSearch = given.onSearch,
+        onSend = given.onSend,
+    )
+}
+
+/**
+ * A press anywhere in this (the editor) outside the field holding the keyboard ends its typing, as
+ * [watch] tells; the press goes on to what is under it.
+ */
+fun Modifier.endsTypingOnPressOutside(watch: TypingWatch, focusManager: FocusManager): Modifier =
+    onGloballyPositioned { watch.watched = it }.pointerInput(watch, focusManager) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val here = watch.watched?.takeIf { it.isAttached } ?: return@awaitEachGesture
+            if (watch.pressEnds(here.localToWindow(down.position))) focusManager.clearFocus()
+        }
+    }
+
 /** A [FieldOpening] that ends two frames after it began, if nothing ended it before. */
 @Composable
 fun rememberFieldOpening(): FieldOpening {
@@ -159,6 +271,9 @@ fun TypedValue(text: String, style: TextStyle, onTyped: (String) -> Unit, modifi
  * caret before the first character or where the tap landed, so a name was typed in front of or
  * into); many lines with the caret at the end. Once open, a tap puts the caret where it lands;
  * text the caller changes keeps the caret where it was, within the new text.
+ *
+ * With [onEnd], a one-line field's typing is kept there when it ends ([KeptTyping]): it ends on
+ * the keyboard's Done and on a press outside the field, as the system's fields do.
  */
 @Composable
 fun EndCaretField(
@@ -177,6 +292,7 @@ fun EndCaretField(
     onTextLayout: (TextLayoutResult) -> Unit = {},
     interactionSource: MutableInteractionSource? = null,
     cursorBrush: Brush = SolidColor(Color.Black),
+    onEnd: (() -> Unit)? = null,
     decorationBox: @Composable (innerTextField: @Composable () -> Unit) -> Unit = { it() },
 ) {
     var held by remember { mutableStateOf(editingStart(value)) }
@@ -187,6 +303,14 @@ fun EndCaretField(
     }
     var lastText by remember(value) { mutableStateOf(value) }
     val opening = rememberFieldOpening()
+    // a typing kept when it ends: ended by Done and by a press outside the field
+    val keeps = onEnd != null && singleLine
+    val watch = LocalTypingWatch.current
+    val kept = remember(watch) { KeptTyping(watch) }
+    DisposableEffect(kept) { onDispose { kept.gone() } }
+    val latestEnd by rememberUpdatedState(onEnd)
+    val focusManager = LocalFocusManager.current
+    val placed = if (keeps) Modifier.onGloballyPositioned { kept.area = it.boundsInWindow() } else Modifier
     BasicTextField(
         value = shown,
         onValueChange = { next ->
@@ -196,14 +320,15 @@ fun EndCaretField(
             lastText = taken.text
             if (changed) onValueChange(taken.text)
         },
-        modifier = modifier.onFocusChanged {
+        modifier = modifier.then(placed).onFocusChanged {
             if (opening.focus(it.isFocused, chooses = singleLine)) held = openedForTyping(held.copy(text = value), singleLine)
+            if (keeps && kept.focus(it.isFocused)) latestEnd?.invoke()
         },
         enabled = enabled,
         readOnly = readOnly,
         textStyle = textStyle,
         keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
+        keyboardActions = doneEnds(keyboardActions, keeps) { focusManager.clearFocus() },
         singleLine = singleLine,
         maxLines = maxLines,
         minLines = minLines,

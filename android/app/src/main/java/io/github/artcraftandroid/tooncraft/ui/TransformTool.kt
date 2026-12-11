@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -355,12 +353,13 @@ fun TransformCard(s: Session, vm: CanvasViewModel, x: Float, y: Float, w: Float)
             EndCaretField(
                 typed,
                 { typed = it },
-                Modifier.align(Alignment.CenterEnd).fillMaxWidth().padding(end = m.fieldInset.dp).onFocusChanged { if (!it.isFocused && typed != shown) commit() },
+                Modifier.align(Alignment.CenterEnd).fillMaxWidth().padding(end = m.fieldInset.dp),
                 singleLine = true,
                 textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = TextAlign.End),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { commit() }),
                 cursorBrush = SolidColor(rgb(t.foreground)),
+                // kept when typing ends: Done, a press outside it
+                onEnd = { commit() },
             )
         }
     }

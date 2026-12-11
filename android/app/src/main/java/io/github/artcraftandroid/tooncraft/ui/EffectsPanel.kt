@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -100,9 +98,8 @@ private fun EffectListRow(s: Session, vm: CanvasViewModel, row: Boolean, e: Effe
     At(cardMetrics.effectNameX, 0f, w - 104f, ROW) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
             if (vm.renamingEffect == (row to e.id)) {
-                // Rename: typed in place, kept when typing ends
+                // Rename: typed in place, kept when typing ends (Done, a press outside it)
                 var typed by remember(e.id) { mutableStateOf(e.name) }
-                var wasFocused by remember(e.id) { mutableStateOf(false) }
                 val focus = remember { androidx.compose.ui.focus.FocusRequester() }
                 fun keep() {
                     if (vm.renamingEffect == (row to e.id)) {
@@ -117,8 +114,8 @@ private fun EffectListRow(s: Session, vm: CanvasViewModel, row: Boolean, e: Effe
                     textStyle = TextStyle(color = ink, fontSize = units(15f), fontFamily = Look.family),
                     cursorBrush = SolidColor(ink),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { keep() }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) wasFocused = true else if (wasFocused) keep() },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    onEnd = { keep() },
                 )
                 androidx.compose.runtime.LaunchedEffect(e.id) { focus.requestFocus() }
             } else {
@@ -409,9 +406,10 @@ internal fun SettingRow(
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 val commit = {
-                    typed.trim().replace(',', '.').toFloatOrNull()?.let { s.setEffectNumber(row, id, spec.control, it) }
+                    if (typed != k.text) typed.trim().replace(',', '.').toFloatOrNull()?.let { s.setEffectNumber(row, id, spec.control, it) }
                     vm.changed()
                 }
+                // kept when typing ends: Done, a press outside it
                 EndCaretField(
                     typed,
                     { typed = it },
@@ -419,8 +417,8 @@ internal fun SettingRow(
                     singleLine = true,
                     textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.End),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { commit() }),
                     cursorBrush = SolidColor(rgb(t.foreground)),
+                    onEnd = { commit() },
                 )
             }
         }
@@ -432,7 +430,7 @@ internal fun SettingRow(
                 var typed by remember(f.text) { mutableStateOf(f.text) }
                 val commit = {
                     // an angle's field shows its degree sign
-                    typed.trim().replace(',', '.').removeSuffix("°").toFloatOrNull()?.let { s.setEffectNumber(row, id, f.control, it) }
+                    if (typed != f.text) typed.trim().replace(',', '.').removeSuffix("°").toFloatOrNull()?.let { s.setEffectNumber(row, id, f.control, it) }
                     vm.changed()
                 }
                 Box(
@@ -448,8 +446,8 @@ internal fun SettingRow(
                         singleLine = true,
                         textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.End),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { commit() }),
                         cursorBrush = SolidColor(rgb(t.foreground)),
+                        onEnd = { commit() },
                     )
                 }
             }
@@ -469,12 +467,12 @@ internal fun SettingRow(
                     EndCaretField(
                         typed,
                         { typed = it },
-                        Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) commit() },
+                        Modifier.fillMaxWidth(),
                         singleLine = true,
                         textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = androidx.compose.ui.text.style.TextAlign.End),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { commit() }),
                         cursorBrush = SolidColor(rgb(t.foreground)),
+                        onEnd = { commit() },
                     )
                 }
             } else {

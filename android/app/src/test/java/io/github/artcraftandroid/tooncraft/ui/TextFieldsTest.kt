@@ -1,9 +1,15 @@
 package io.github.artcraftandroid.tooncraft.ui
 
+import androidx.compose.foundation.text.KeyboardActionScope
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -76,6 +82,96 @@ class TextFieldsTest {
         val label = openedForTyping(editingStart("51px"), singleLine = true)
         assertEquals("51px", label.text)
         assertEquals(TextRange(0, 4), label.selection)
+    }
+
+    /** A keyboard action run as the field runs it. */
+    private fun KeyboardActions.press(done: Boolean = true) {
+        val scope = object : KeyboardActionScope {
+            override fun defaultKeyboardAction(imeAction: ImeAction) {}
+        }
+        (if (done) onDone else onSearch)?.invoke(scope)
+    }
+
+    @Test
+    fun aKeptTypingEndsOnDoneTheKeyboardLetGo() {
+        // the bone card's name (and an effect's number or fields, the Transform card's): Done only
+        // kept what was typed and the field kept the focus, so typing went on into it ("Forez")
+        var letGo = 0
+        doneEnds(KeyboardActions.Default, endsOnDone = true) { letGo++ }.press()
+        assertEquals(1, letGo)
+        // a caller's own Done runs first, then the keyboard is let go; its other actions are kept
+        val order = mutableListOf<String>()
+        val own = KeyboardActions(onDone = { order += "own" }, onSearch = { order += "search" })
+        val ends = doneEnds(own, endsOnDone = true) { order += "let go" }
+        ends.press()
+        assertEquals(listOf("own", "let go"), order)
+        ends.press(done = false)
+        assertEquals(listOf("own", "let go", "search"), order)
+        // a field that doesn't keep its typing keeps the caller's actions as they are
+        assertSame(own, doneEnds(own, endsOnDone = false) { letGo++ })
+    }
+
+    @Test
+    fun aPressOutsideTheFieldHoldingTheKeyboardEndsItsTyping() {
+        val watch = TypingWatch()
+        // no field holds the keyboard: a press ends nothing
+        assertFalse(watch.pressEnds(Offset(10f, 10f)))
+        val name = Any()
+        watch.holds(name, Rect(100f, 40f, 300f, 71f))
+        // in the field: the caret moves, the typing goes on
+        assertFalse(watch.pressEnds(Offset(150f, 50f)))
+        assertFalse(watch.pressEnds(Offset(100f, 40f)))
+        // on the panel round it (it once kept the keyboard and took what was typed next: "Forezq")
+        assertTrue(watch.pressEnds(Offset(150f, 200f)))
+        assertTrue(watch.pressEnds(Offset(99f, 50f)))
+        assertTrue(watch.pressEnds(Offset(300f, 50f)))
+        // scrolled with its panel: where it is now
+        watch.holds(name, Rect(100f, 140f, 300f, 171f))
+        assertTrue(watch.pressEnds(Offset(150f, 50f)))
+        assertFalse(watch.pressEnds(Offset(150f, 150f)))
+        // another field took the keyboard: the first one letting go after doesn't free it
+        val number = Any()
+        watch.holds(number, Rect(400f, 300f, 510f, 332f))
+        watch.letGo(name)
+        assertTrue(watch.pressEnds(Offset(150f, 150f)))
+        assertFalse(watch.pressEnds(Offset(450f, 310f)))
+        watch.letGo(number)
+        assertFalse(watch.pressEnds(Offset(150f, 150f)))
+    }
+
+    @Test
+    fun aKeptTypingIsKeptOnceEachTimeItEndsHoweverItEnds() {
+        val watch = TypingWatch()
+        val field = KeptTyping(watch)
+        field.area = Rect(0f, 0f, 100f, 30f)
+        // laid out, not typed into: presses end nothing, a focus never had ends nothing
+        assertFalse(watch.pressEnds(Offset(50f, 100f)))
+        assertFalse(field.focus(false))
+        // the keyboard comes: a press below it would end the typing
+        assertFalse(field.focus(true))
+        assertTrue(watch.pressEnds(Offset(50f, 100f)))
+        // moved while typing (the panel scrolled): the watch follows it
+        field.area = Rect(0f, 100f, 100f, 130f)
+        assertFalse(watch.pressEnds(Offset(50f, 110f)))
+        // Done (or that press) lets the focus go: kept once; the focus lost again keeps nothing more
+        // (Done kept it and the focus lost kept it again: two edits for one)
+        assertTrue(field.focus(false))
+        assertFalse(field.focus(false))
+        assertFalse(watch.pressEnds(Offset(50f, 300f)))
+        // typed into again and ended again: kept again
+        assertFalse(field.focus(true))
+        assertTrue(field.focus(false))
+        // gone with the keyboard (its panel closed): presses end nothing, and the focus it loses
+        // as it goes still keeps the typing
+        assertFalse(field.focus(true))
+        field.gone()
+        assertFalse(watch.pressEnds(Offset(50f, 300f)))
+        assertTrue(field.focus(false))
+        // without a watch (outside the editor) the typing is still kept once
+        val alone = KeptTyping(null)
+        assertFalse(alone.focus(true))
+        assertTrue(alone.focus(false))
+        assertFalse(alone.focus(false))
     }
 
     @Test

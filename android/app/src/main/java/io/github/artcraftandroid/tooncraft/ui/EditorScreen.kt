@@ -270,9 +270,13 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
     }
 
+    // a press outside a field whose typing is kept (an effect's or the Transform card's) ends it
+    val typing = LocalTypingWatch.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     BoxWithConstraints(
         Modifier.fillMaxSize().background(rgb(t.background0))
             .dragAndDropTarget(shouldStartDragAndDrop = { true }, target = drops)
+            .then(if (typing != null) Modifier.endsTypingOnPressOutside(typing, focusManager) else Modifier)
     ) {
         val w = maxWidth.value
         val h = maxHeight.value

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -195,8 +194,9 @@ fun MarkerInfoPopover(s: Session, vm: CanvasViewModel, screenW: Float, ax: Float
                         textStyle = TextStyle(color = rgb(looks.value), fontSize = units(l.fieldValue), fontFamily = Look.family, textAlign = TextAlign.End),
                         cursorBrush = SolidColor(rgb(t.accent1)),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { keep() }),
-                        modifier = Modifier.fillMaxSize().padding(start = 40.dp).wrapContentHeightCenter().onFocusChanged { if (!it.isFocused) keep() },
+                        modifier = Modifier.fillMaxSize().padding(start = 40.dp).wrapContentHeightCenter(),
+                        // kept when typing ends: Done, a press outside it
+                        onEnd = { keep() },
                     )
                 }
             }

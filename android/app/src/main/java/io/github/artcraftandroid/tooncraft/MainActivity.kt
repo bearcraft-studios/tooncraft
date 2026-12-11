@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.view.WindowCompat
@@ -29,8 +30,10 @@ import io.github.artcraftandroid.tooncraft.core.logLine
 import io.github.artcraftandroid.tooncraft.core.setLogFolder
 import io.github.artcraftandroid.tooncraft.ui.EditorScreen
 import io.github.artcraftandroid.tooncraft.ui.InterfaceSized
+import io.github.artcraftandroid.tooncraft.ui.LocalTypingWatch
 import io.github.artcraftandroid.tooncraft.ui.Look
 import io.github.artcraftandroid.tooncraft.ui.ProjectsScreen
+import io.github.artcraftandroid.tooncraft.ui.TypingWatch
 
 /**
  * The app's two screens, the projects and the editor: a thin Compose shell over the core's library
@@ -193,7 +196,9 @@ class MainActivity : ComponentActivity() {
         DeviceWatch.start(this)
         model.openPluginFolderPicker = pluginFolderOpener
         setContent {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            // the one-line field holding the keyboard, its typing ended by a press outside it
+            val typing = remember { TypingWatch() }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, LocalTypingWatch provides typing) {
                 InterfaceSized(model) {
                     if (model.showingProjects) ProjectsScreen(model) else EditorScreen(model)
                 }
