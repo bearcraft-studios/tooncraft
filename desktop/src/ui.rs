@@ -413,17 +413,45 @@ pub enum Typed {
     Escaped,
 }
 
-/// A one-line field typed into in place (`edit`, its response this frame): it takes the keyboard
-/// as it opens (once the press that opened it is let go, so its let-go doesn't count as a click
-/// elsewhere) and not again once it has had it, so Enter, a press elsewhere or Escape end it.
-pub fn typing(ui: &Ui, edit: &egui::Response) -> Typed {
+/// A one-line field typed into in place (`edit`, its response this frame, holding `text`): it takes
+/// the keyboard as it opens (once the press that opened it is let go, so its let-go doesn't count
+/// as a click elsewhere) and not again once it has had it, so Enter, a press elsewhere or Escape
+/// end it. It opens all chosen ([`open_all_chosen`]).
+pub fn typing(ui: &Ui, edit: &egui::Response, text: &str) -> Typed {
     if edit.lost_focus() {
         return if ui.input(|i| i.key_pressed(egui::Key::Escape)) { Typed::Escaped } else { Typed::Kept };
     }
     if !ui.ctx().memory(|m| m.has_focus(edit.id)) && !ui.input(|i| i.pointer.any_down()) {
         edit.request_focus();
     }
+    open_all_chosen(ui, edit, text);
     Typed::Going
+}
+
+/// A one-line field (`edit`, its response this frame, holding `text`) opens with all of it chosen,
+/// tapped or opened by code, wherever the tap landed, so what is typed replaces it: chosen the
+/// first frame it has the keyboard and no button is held (until the press that opened it is let
+/// go, egui moves the caret with it, and a field without the keyboard keeps only its caret). Once
+/// open, a press puts the caret where it lands. (A search field keeps the caret it is given.)
+pub fn open_all_chosen(ui: &Ui, edit: &egui::Response, text: &str) {
+    let key = edit.id.with("open all chosen");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let focused = edit.has_focus();
+    // (the pass it was last seen in, whether it had the keyboard then, and whether its choosing
+    // waits for a press to be let go; a field not seen the pass before comes anew)
+    let (seen, had, waited) = ui.ctx().memory_mut(|m| m.data.get_temp::<(u64, bool, bool)>(key)).unwrap_or_default();
+    let fresh = seen.saturating_add(1) < pass;
+    let mut waiting = focused && (fresh || !had || waited);
+    if waiting && !ui.input(|i| i.pointer.any_down()) {
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), edit.id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text_selection::CCursorRange::select_all_str(text)));
+        state.store(ui.ctx(), edit.id);
+        waiting = false;
+        ui.ctx().request_repaint();
+    } else if waiting {
+        ui.ctx().request_repaint();
+    }
+    ui.ctx().memory_mut(|m| m.data.insert_temp(key, (pass, focused, waiting)));
 }
 
 /// A button's highlight: the chosen tool or open panel.

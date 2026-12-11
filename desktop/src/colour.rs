@@ -676,7 +676,7 @@ fn values(
                     .text_color(c(theme().text)),
             );
             // kept only by Enter (left any other way, the colour stays)
-            let typed = crate::ui::typing(ui, &edit);
+            let typed = crate::ui::typing(ui, &edit, text);
             if typed != crate::ui::Typed::Going {
                 if typed == crate::ui::Typed::Kept && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     session.set_colour_hex(text.clone());
@@ -778,7 +778,7 @@ fn palette_cell(
         Some((r, text)) if *r == i => {
             let field = Rect::from_min_size(title_at - vec2(0.0, 11.0), vec2(300.0, 22.0));
             let edit = ui.put(field, egui::TextEdit::singleline(text).font(font));
-            let typed = crate::ui::typing(ui, &edit);
+            let typed = crate::ui::typing(ui, &edit, text);
             if typed != crate::ui::Typed::Going
                 && let Some((r, name)) = st.renaming.take()
                 && typed == crate::ui::Typed::Kept

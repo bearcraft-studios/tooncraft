@@ -231,7 +231,7 @@ pub fn info(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2) -
                             .align(egui::Align2::RIGHT_CENTER)
                             .frame(egui::Frame::NONE),
                     );
-                    done = crate::ui::typing(ui, &edit);
+                    done = crate::ui::typing(ui, &edit, typed);
                 }
                 if done != crate::ui::Typed::Going
                     && let Some((k, typed)) = mu.field.take()

@@ -4156,3 +4156,49 @@ fn a_field_with_the_keyboard_keeps_space_as_typing() {
     assert!(!session.is_playing() && !state.space.held(), "not a shortcut");
     assert_eq!(session.view_map(), before);
 }
+
+/// A one-line field opens with all of it chosen, tapped or opened by code, wherever the tap lands,
+/// so what is typed replaces it (a tap left of a right-aligned name put the caret in front of it:
+/// "ArmB1"; a field opened by code had its caret after the text: "100%30"); once open, a tap puts
+/// the caret where it lands.
+#[test]
+fn a_one_line_field_opens_all_chosen_tapped_or_opened_by_code() {
+    let ctx = context();
+    let screen = (400.0, 200.0);
+    let field = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(240.0, 24.0));
+    let text = |t: &str| vec![egui::Event::Text(t.into())];
+    // tapped: a field always there, as the New Project sheet's, its text at its right
+    let tapped = |ui: &mut egui::Ui, name: &mut String| {
+        let edit = ui.put(
+            field,
+            egui::TextEdit::singleline(&mut *name).id(egui::Id::unique("tapped")).align(egui::Align2::RIGHT_CENTER),
+        );
+        ui::open_all_chosen(ui, &edit, name);
+    };
+    let mut name = String::from("B1");
+    frames(&ctx, screen, 2, |ui| tapped(ui, &mut name));
+    feed_at(&ctx, screen, click_at(egui::pos2(60.0, 52.0)), |ui| tapped(ui, &mut name));
+    frames(&ctx, screen, 2, |ui| tapped(ui, &mut name));
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::unique("tapped"))), "the field took the keyboard");
+    feed_at(&ctx, screen, text("Arm"), |ui| tapped(ui, &mut name));
+    assert_eq!(name, "Arm");
+    // once open, a tap puts the caret where it lands (here after the text)
+    feed_at(&ctx, screen, click_at(egui::pos2(278.0, 52.0)), |ui| tapped(ui, &mut name));
+    frames(&ctx, screen, 2, |ui| tapped(ui, &mut name));
+    feed_at(&ctx, screen, text("s"), |ui| tapped(ui, &mut name));
+    assert_eq!(name, "Arms");
+    // opened by code, as a typed value or a rename is (typing takes the keyboard), every time
+    for (was, typed) in [("100%", "30"), ("30%", "45")] {
+        let mut value = was.to_string();
+        let mut done = ui::Typed::Going;
+        let mut by_code = |ui: &mut egui::Ui| {
+            if done == ui::Typed::Going {
+                let edit = ui.put(field, egui::TextEdit::singleline(&mut value).id(egui::Id::unique("by code")));
+                done = ui::typing(ui, &edit, &value);
+            }
+        };
+        frames(&ctx, screen, 3, &mut by_code);
+        feed_at(&ctx, screen, [text(typed), key_tap(egui::Key::Enter, egui::Modifiers::NONE)].concat(), &mut by_code);
+        assert_eq!((value.as_str(), done), (typed, ui::Typed::Kept));
+    }
+}

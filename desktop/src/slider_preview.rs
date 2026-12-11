@@ -134,6 +134,7 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
                     }
+                    crate::ui::open_all_chosen(ui, &edit, text);
                     if edit.changed() {
                         session.type_slider_value(strength, text.clone());
                     }

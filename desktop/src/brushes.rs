@@ -274,7 +274,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                         )
                     })
                     .inner;
-                let typed = crate::ui::typing(ui, &edit);
+                let typed = crate::ui::typing(ui, &edit, name);
                 if typed != crate::ui::Typed::Going {
                     let name = std::mem::take(name);
                     st.renaming_collection = None;
@@ -371,7 +371,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                         )
                     })
                     .inner;
-                let typed = crate::ui::typing(ui, &edit);
+                let typed = crate::ui::typing(ui, &edit, name);
                 if typed != crate::ui::Typed::Going {
                     let name = std::mem::take(name);
                     st.renaming_brush = None;
@@ -977,7 +977,7 @@ fn draw_row(
                         .align(egui::Align2::RIGHT_CENTER)
                         .frame(egui::Frame::NONE),
                 );
-                let typed = crate::ui::typing(ui, &edit);
+                let typed = crate::ui::typing(ui, &edit, name);
                 if typed != crate::ui::Typed::Going {
                     let name = std::mem::take(name);
                     st.renaming = None;

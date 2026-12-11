@@ -592,7 +592,7 @@ fn draw_row(
                                     .margin(egui::Margin::ZERO)
                                     .text_color(c(theme().text)),
                             );
-                            match crate::ui::typing(ui, &edit) {
+                            match crate::ui::typing(ui, &edit, typed) {
                                 crate::ui::Typed::Going => {}
                                 crate::ui::Typed::Kept => done = Some(Some(typed.clone())),
                                 crate::ui::Typed::Escaped => done = Some(None),

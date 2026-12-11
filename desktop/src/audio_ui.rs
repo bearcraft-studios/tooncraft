@@ -161,7 +161,9 @@ fn recording_sheet(ui: &mut Ui, session: &Session, state: &mut UiState, screen: 
                 .align(egui::Align2::CENTER_CENTER)
                 .font(FontId::proportional(z.name_size))
                 .frame(egui::Frame::NONE);
-            if ui.put(name, edit).changed() {
+            let edit = ui.put(name, edit);
+            crate::ui::open_all_chosen(ui, &edit, &text);
+            if edit.changed() {
                 session.set_recording_name(text);
             }
         } else {

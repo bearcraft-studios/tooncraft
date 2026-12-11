@@ -329,7 +329,7 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
                         .align(egui::Align2::RIGHT_CENTER)
                         .frame(egui::Frame::NONE),
                 );
-                done = crate::ui::typing(ui, &edit);
+                done = crate::ui::typing(ui, &edit, typed);
             }
             if done != Typed::Going
                 && let Some((field, typed)) = state.transform_edit.take()

@@ -296,7 +296,6 @@ fn value_field(ui: &mut Ui, r: Rect, written: &Written, id: egui::Id) -> Option<
     let field = Rect::from_min_max(pos2(right - VALUE_FIELD_WIDTH, middle - 10.0), pos2(right, middle + 10.0));
     let key = id.with("typing");
     let edit_id = id.with("field");
-    let choose_key = id.with("choose all");
     let Some(mut typing) = ui.ctx().memory_mut(|m| m.data.get_temp::<String>(key)) else {
         ui.painter().text(
             pos2(right, middle),
@@ -307,10 +306,7 @@ fn value_field(ui: &mut Ui, r: Rect, written: &Written, id: egui::Id) -> Option<
         );
         // (a click only: a drag from it scrolls the cards)
         if ui.interact(field, id.with("value"), Sense::click()).clicked() {
-            ui.ctx().memory_mut(|m| {
-                m.data.insert_temp(key, written.text.to_owned());
-                m.data.insert_temp(choose_key, true);
-            });
+            ui.ctx().memory_mut(|m| m.data.insert_temp(key, written.text.to_owned()));
         }
         return None;
     };
@@ -323,17 +319,13 @@ fn value_field(ui: &mut Ui, r: Rect, written: &Written, id: egui::Id) -> Option<
             .align(egui::Align2::RIGHT_CENTER)
             .frame(egui::Frame::NONE),
     );
-    choose_all_once(ui, &edit, &typing, choose_key);
-    match crate::ui::typing(ui, &edit) {
+    match crate::ui::typing(ui, &edit, &typing) {
         crate::ui::Typed::Going => {
             ui.ctx().memory_mut(|m| m.data.insert_temp(key, typing));
             None
         }
         done => {
-            ui.ctx().memory_mut(|m| {
-                m.data.remove::<String>(key);
-                m.data.remove::<bool>(choose_key);
-            });
+            ui.ctx().memory_mut(|m| m.data.remove::<String>(key));
             let kept = done == crate::ui::Typed::Kept;
             kept.then(|| tooncraft_core::chrome::slider::slider_typed(written.unit, written.min, written.max, typing))
                 .flatten()
@@ -356,19 +348,13 @@ pub(crate) fn typed_value(
 ) -> Option<String> {
     let key = id.with("typing");
     let edit_id = id.with("field");
-    // all of it to be chosen once the field has the keyboard (a field without it keeps only its
-    // caret)
-    let choose_key = id.with("choose all");
     let builder = egui::UiBuilder::new().layer_id(p.layer_id()).max_rect(field);
     ui.scope_builder(builder, |ui| {
         ui.set_clip_rect(p.clip_rect());
         let Some(mut typing) = ui.ctx().memory_mut(|m| m.data.get_temp::<String>(key)) else {
             p.text(field.right_center(), Align2::RIGHT_CENTER, text, font.clone(), colour);
             if ui.interact(field, id.with("value"), Sense::click_and_drag()).clicked() {
-                ui.ctx().memory_mut(|m| {
-                    m.data.insert_temp(key, text.to_owned());
-                    m.data.insert_temp(choose_key, true);
-                });
+                ui.ctx().memory_mut(|m| m.data.insert_temp(key, text.to_owned()));
             }
             return None;
         };
@@ -381,34 +367,18 @@ pub(crate) fn typed_value(
                 .align(Align2::RIGHT_CENTER)
                 .frame(egui::Frame::NONE),
         );
-        choose_all_once(ui, &edit, &typing, choose_key);
-        match crate::ui::typing(ui, &edit) {
+        match crate::ui::typing(ui, &edit, &typing) {
             crate::ui::Typed::Going => {
                 ui.ctx().memory_mut(|m| m.data.insert_temp(key, typing));
                 None
             }
             done => {
-                ui.ctx().memory_mut(|m| {
-                    m.data.remove::<String>(key);
-                    m.data.remove::<bool>(choose_key);
-                });
+                ui.ctx().memory_mut(|m| m.data.remove::<String>(key));
                 (done == crate::ui::Typed::Kept).then_some(typing)
             }
         }
     })
     .inner
-}
-
-/// All of `text` chosen in the field `edit` the first frame it has the keyboard after a tap opened
-/// it (`choose_key` set then): a field without the keyboard keeps only its caret, so choosing it as
-/// it opens comes to nothing.
-fn choose_all_once(ui: &Ui, edit: &egui::Response, text: &str, choose_key: egui::Id) {
-    if edit.has_focus() && ui.ctx().memory_mut(|m| m.data.remove_temp::<bool>(choose_key)).is_some() {
-        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), edit.id).unwrap_or_default();
-        state.cursor.set_char_range(Some(egui::text_selection::CCursorRange::select_all_str(text)));
-        state.store(ui.ctx(), edit.id);
-        ui.ctx().request_repaint();
-    }
 }
 
 /// The opacity row: its label and percentage, and a slider under them. Returns a new value.

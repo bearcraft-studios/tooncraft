@@ -171,7 +171,7 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
                         .frame(egui::Frame::NONE)
                         .align(egui::Align2::LEFT_CENTER),
                 );
-                done = crate::ui::typing(ui, &edit);
+                done = crate::ui::typing(ui, &edit, typed);
             }
             if done != Typed::Going
                 && let Some((r2, id, typed)) = state.effect_rename.take()
@@ -388,7 +388,7 @@ pub(crate) fn setting_row(
                         field.shrink2(vec2(8.0, 4.0)),
                         egui::TextEdit::singleline(typed).font(FontId::proportional(15.0)).frame(egui::Frame::NONE),
                     );
-                    done = crate::ui::typing(ui, &edit);
+                    done = crate::ui::typing(ui, &edit, typed);
                 }
                 if done != Typed::Going
                     && let Some((control, typed)) = state.effect_number.take()
@@ -425,7 +425,7 @@ pub(crate) fn setting_row(
                             .align(Align2::RIGHT_CENTER)
                             .frame(egui::Frame::NONE),
                     );
-                    done = crate::ui::typing(ui, &edit);
+                    done = crate::ui::typing(ui, &edit, typed);
                 }
                 if done != Typed::Going
                     && let Some((control, typed)) = state.effect_text.take()
@@ -502,7 +502,7 @@ pub(crate) fn setting_row(
                                 .align(Align2::RIGHT_CENTER)
                                 .frame(egui::Frame::NONE),
                         );
-                        done = crate::ui::typing(ui, &edit);
+                        done = crate::ui::typing(ui, &edit, typed);
                     }
                     if done != Typed::Going
                         && let Some((control, typed)) = state.effect_number.take()

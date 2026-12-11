@@ -568,7 +568,7 @@ pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState) ->
                 let mut typed = Typed::Going;
                 if let Some((_, text)) = state.renaming_scene.as_mut() {
                     let edit = ui.put(field, egui::TextEdit::singleline(text).font(FontId::proportional(15.0)));
-                    typed = crate::ui::typing(ui, &edit);
+                    typed = crate::ui::typing(ui, &edit, text);
                 }
                 if typed != Typed::Going
                     && let Some((index, text)) = state.renaming_scene.take()
@@ -628,7 +628,7 @@ pub fn looping(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, a
                             .align(Align2::RIGHT_CENTER)
                             .frame(egui::Frame::NONE),
                     );
-                    typed = crate::ui::typing(ui, &edit);
+                    typed = crate::ui::typing(ui, &edit, text);
                 }
                 if typed != Typed::Going
                     && let Some((_, text)) = state.loop_field.take()

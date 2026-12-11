@@ -503,7 +503,7 @@ fn name_line(
                     )
                 })
                 .inner;
-            done = crate::ui::typing(ui, &edit);
+            done = crate::ui::typing(ui, &edit, name);
         }
         if done != crate::ui::Typed::Going
             && let Some((id, name)) = st.renaming.take()

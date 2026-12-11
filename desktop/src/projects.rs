@@ -541,7 +541,7 @@ fn name_line(
                     .text_color(c(looks().name))
                     .align(Align2::LEFT_CENTER),
             );
-            done = crate::ui::typing(ui, &edit);
+            done = crate::ui::typing(ui, &edit, name);
         }
         if done != crate::ui::Typed::Going
             && let Some((id, name)) = st.renaming.take()
@@ -1419,20 +1419,23 @@ fn field(
         vec2(rect.width() - 2.0 * pj::FIELD_TEXT_X, 28.0),
     );
     let area = egui::Area::new(ui.scope_id().with(("sheet field", id))).constrain(false).order(over).fixed_pos(at.min);
-    area.show(ui.ctx(), |ui| {
-        // (scrolled under the buttons or past the sheet's top: hidden, and not reached)
-        ui.set_clip_rect(clip);
-        ui.put(
-            Rect::from_min_size(at.min, at.size()),
-            egui::TextEdit::singleline(value)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::ZERO)
-                .font(regular(pj::VALUE_SIZE))
-                .text_color(c(looks().value))
-                .align(Align2::LEFT_CENTER),
-        )
-    })
-    .inner
+    let edit = area
+        .show(ui.ctx(), |ui| {
+            // (scrolled under the buttons or past the sheet's top: hidden, and not reached)
+            ui.set_clip_rect(clip);
+            ui.put(
+                Rect::from_min_size(at.min, at.size()),
+                egui::TextEdit::singleline(&mut *value)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .font(regular(pj::VALUE_SIZE))
+                    .text_color(c(looks().value))
+                    .align(Align2::LEFT_CENTER),
+            )
+        })
+        .inner;
+    crate::ui::open_all_chosen(ui, &edit, value);
+    edit
 }
 
 /// The New Project sheet's form over `screen`, titled `title`.
@@ -1540,6 +1543,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
             )
         })
         .inner;
+    crate::ui::open_all_chosen(ui, &fps_edit, &sheet.fps_text);
     if fps_edit.lost_focus() {
         sheet.fps = library::number_from_text(sheet.fps_text.clone(), 1, 60, sheet.fps);
         sheet.fps_text = sheet.fps.to_string();

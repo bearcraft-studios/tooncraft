@@ -572,7 +572,7 @@ fn row_cell(
         let mut typed = Typed::Going;
         if let Some((_, text)) = state.renaming_row.as_mut() {
             let edit = ui.put(field, egui::TextEdit::singleline(text).font(egui::FontId::proportional(15.0)));
-            typed = crate::ui::typing(ui, &edit);
+            typed = crate::ui::typing(ui, &edit, text);
         }
         if typed != Typed::Going
             && let Some((index, text)) = state.renaming_row.take()
