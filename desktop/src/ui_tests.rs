@@ -3494,6 +3494,56 @@ fn a_brush_editor_sliders_value_types_all_chosen_and_enter_keeps_it_in_its_units
 }
 
 #[test]
+fn an_inspector_sliders_value_types_all_chosen_and_enter_keeps_it_in_its_units() {
+    use tooncraft_core::chrome::cards::{SLIDER_TRACK_MIDDLE, SLIDER_VALUE_MIDDLE};
+    let ctx = context();
+    let session = Session::new();
+    for kind in [100, 101, 128] {
+        session.add_effect(false, kind);
+    }
+    session.select_effect(None);
+    let mut state = UiState::default();
+    state.properties_open = true;
+    let screen = (1440.0, 600.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    for _ in 0..8 {
+        if session.quick_guide(screen.0, screen.1).is_none() {
+            break;
+        }
+        session.quick_guide_skip();
+    }
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+    let track = rects_in(&shapes, ui::c(ui::theme().card_track))
+        .into_iter()
+        .map(|(_, r)| r)
+        .find(|r| r.left() > 1000.0 && r.top() > 60.0)
+        .expect("the opacity slider");
+    let opacity = |s: &Session| s.drawing_layer_opacity().unwrap_or(-1.0);
+    assert_eq!(opacity(&session), 1.0);
+    let typing = |ctx: &egui::Context| ctx.memory(|m| m.focused().is_some());
+    let enter = || key_tap(egui::Key::Enter, egui::Modifiers::NONE);
+    let text = |t: &str| vec![egui::Event::Text(t.into())];
+    // its value ("100%") written at the track's right end, above it
+    let at = egui::pos2(track.right() - 15.0, track.center().y - (SLIDER_TRACK_MIDDLE - SLIDER_VALUE_MIDDLE));
+    feed_60(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(typing(&ctx), "the value took the keyboard");
+    assert_eq!(opacity(&session), 1.0, "the press left the slider alone");
+    // all of it chosen: what is typed replaces it (it once went on after it: "100%30")
+    feed(&ctx, [text("30"), enter()].concat(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!((opacity(&session) - 0.3).abs() < 1e-3, "{}", opacity(&session));
+    assert!(!typing(&ctx));
+    // and again, the second time it opens
+    feed_60(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, [text("55"), enter()].concat(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!((opacity(&session) - 0.55).abs() < 1e-3, "{}", opacity(&session));
+}
+
+#[test]
 fn an_easing_cards_value_types_all_chosen_and_enter_keeps_it_in_its_units() {
     use tooncraft_core::chrome;
     let ctx = context();
