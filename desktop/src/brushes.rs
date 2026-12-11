@@ -197,6 +197,9 @@ fn regular(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
+/// A slider row's value field: it reaches this far in from the card's inset (as the inspector's).
+const VALUE_FIELD: f32 = 132.0;
+
 // ---- the library popover ----
 
 /// Where the library goes on a screen `width` wide (see [`tooncraft_core::chrome::tool_popover_place`]).
@@ -824,11 +827,17 @@ fn draw_row(
                 regular(s.label_size),
                 theme().editor_label,
             );
-            text(p, pos2(x1, r.top() + 22.0), Align2::RIGHT_CENTER, value, regular(s.value_size), theme().editor_label);
             use tooncraft_core::chrome::slider::{slider_follow_along, slider_grip, slider_knob_size, slider_lift};
             let ty = r.top() + 43.5;
             let track = Rect::from_min_max(pos2(x0, ty - 2.0), pos2(x1, ty + 2.0));
             let response = ui.interact(r, id, Sense::click_and_drag());
+            // the value types (a tap on it), as on every inspector slider: what was typed is read
+            // in the units it shows; its presses are its own, over the row's
+            let field = Rect::from_min_max(pos2(x1 - VALUE_FIELD, r.top() + 10.0), pos2(x1, r.top() + 34.0));
+            let look = (regular(s.value_size), c(theme().editor_label));
+            if let Some(typed) = crate::properties::typed_value(ui, p, field, value, look, id.with("typed")) {
+                session.type_editor_slider(row.control, typed);
+            }
             let mut pos = position.clamp(0.0, 1.0);
             let now = ui.input(|i| i.time);
             let at = ui.input(|i| i.pointer.interact_pos()).or(response.interact_pointer_pos());

@@ -231,13 +231,14 @@ fn card(ui: &mut Ui, session: &Session, p: &egui::Painter, r: Rect, view: &Easin
             FontId::proportional(16.0),
             c(theme().foreground),
         );
-        p.text(
-            pos2(r.right() - 13.5, y + 8.0),
-            Align2::RIGHT_CENTER,
-            shown,
-            FontId::proportional(16.0),
-            c(theme().foreground),
-        );
+        // the value types (a tap on it), as on every inspector slider: what was typed is read in
+        // its units
+        let field = Rect::from_min_max(pos2(r.right() - 13.5 - 80.0, y), pos2(r.right() - 13.5, y + 16.0));
+        let look = (FontId::proportional(16.0), c(theme().foreground));
+        let id = ui.scope_id().with(("easing value", label.to_owned()));
+        if let Some(typed) = crate::properties::typed_value(ui, p, field, &shown, look, id) {
+            session.type_easing_setting(setting, typed);
+        }
         let track = Rect::from_min_max(pos2(r.left() + 20.0, y + 24.0), pos2(r.right() - 20.0, y + 28.0));
         let response = ui.interact(
             track.expand2(vec2(8.0, 12.0)),

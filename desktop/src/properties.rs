@@ -329,6 +329,69 @@ fn value_field(ui: &mut Ui, r: Rect, written: &Written, id: egui::Id) -> Option<
     }
 }
 
+/// A slider's value `text` written at the right of `field` with `p` (in its layer and clip), that a
+/// tap types into in place, as [`value_field`]'s, opening with all of it chosen so what is typed
+/// replaces it: Enter or a press elsewhere keeps what was typed (returned, for the core to read in
+/// the units it shows), Escape leaves it. A press on the value is its own, never the slider's under
+/// it.
+pub(crate) fn typed_value(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    field: Rect,
+    text: &str,
+    (font, colour): (FontId, Color32),
+    id: egui::Id,
+) -> Option<String> {
+    let key = id.with("typing");
+    let edit_id = id.with("field");
+    // all of it to be chosen once the field has the keyboard (a field without it keeps only its
+    // caret)
+    let choose_key = id.with("choose all");
+    let builder = egui::UiBuilder::new().layer_id(p.layer_id()).max_rect(field);
+    ui.scope_builder(builder, |ui| {
+        ui.set_clip_rect(p.clip_rect());
+        let Some(mut typing) = ui.ctx().memory_mut(|m| m.data.get_temp::<String>(key)) else {
+            p.text(field.right_center(), Align2::RIGHT_CENTER, text, font.clone(), colour);
+            if ui.interact(field, id.with("value"), Sense::click_and_drag()).clicked() {
+                ui.ctx().memory_mut(|m| {
+                    m.data.insert_temp(key, text.to_owned());
+                    m.data.insert_temp(choose_key, true);
+                });
+            }
+            return None;
+        };
+        let edit = ui.put(
+            field,
+            egui::TextEdit::singleline(&mut typing)
+                .id(edit_id)
+                .font(font.clone())
+                .text_color(colour)
+                .align(Align2::RIGHT_CENTER)
+                .frame(egui::Frame::NONE),
+        );
+        if edit.has_focus() && ui.ctx().memory_mut(|m| m.data.remove_temp::<bool>(choose_key)).is_some() {
+            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), edit_id).unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text_selection::CCursorRange::select_all_str(&typing)));
+            state.store(ui.ctx(), edit_id);
+            ui.ctx().request_repaint();
+        }
+        match crate::ui::typing(ui, &edit) {
+            crate::ui::Typed::Going => {
+                ui.ctx().memory_mut(|m| m.data.insert_temp(key, typing));
+                None
+            }
+            done => {
+                ui.ctx().memory_mut(|m| {
+                    m.data.remove::<String>(key);
+                    m.data.remove::<bool>(choose_key);
+                });
+                (done == crate::ui::Typed::Kept).then_some(typing)
+            }
+        }
+    })
+    .inner
+}
+
 /// The opacity row: its label and percentage, and a slider under them. Returns a new value.
 fn opacity_row(ui: &mut Ui, r: Rect, value: f32, id: &str) -> Option<f32> {
     let text = format!("{}%", (value * 100.0).round());

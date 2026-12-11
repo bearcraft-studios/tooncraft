@@ -3434,6 +3434,116 @@ fn a_press_on_the_easing_popovers_graph_or_card_over_the_timelines_rows_never_se
     assert_eq!(session.timeline(), tl);
 }
 
+/// The text of the brush editor's row `control`, and a point on its value (written at the row's
+/// right, over its slider's touches).
+fn editor_slider(session: &Session, width: f32, control: tooncraft_core::Control) -> Option<(String, egui::Pos2)> {
+    let s = tooncraft_core::brush_sizes();
+    let left = s.card_x + tooncraft_core::brush_editor_layout(width).shift;
+    let mut y = s.editor_header + s.content_top;
+    for card in session.brush_editor_cards() {
+        let mut ry = y + s.card_pad + if card.title.is_some() { s.card_title } else { 0.0 };
+        for row in &card.rows {
+            if row.control == control
+                && let tooncraft_core::RowKind::Slider { text, .. } = &row.kind
+            {
+                return Some((text.clone(), egui::pos2(left + s.card_width - s.card_inset - 20.0, ry + 22.0)));
+            }
+            ry += row.height;
+        }
+        y += card.height + s.card_gap;
+    }
+    None
+}
+
+#[test]
+fn a_brush_editor_sliders_value_types_all_chosen_and_enter_keeps_it_in_its_units() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    assert!(session.open_brush_editor());
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let spacing = tooncraft_core::Control::Number { index: 0 };
+    let (before, at) = editor_slider(&session, screen.0, spacing).expect("the spacing row");
+    let typing = |ctx: &egui::Context| ctx.memory(|m| m.focused().is_some());
+    let enter = || key_tap(egui::Key::Enter, egui::Modifiers::NONE);
+    let text = |t: &str| vec![egui::Event::Text(t.into())];
+    // a tap on the value opens it for typing and leaves the slider where it was
+    feed_60(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(typing(&ctx), "the value took the keyboard");
+    assert_eq!(editor_slider(&session, screen.0, spacing).map(|v| v.0), Some(before.clone()));
+    // all of it chosen: what is typed replaces it, read in its units (a percentage)
+    feed(&ctx, [text("30"), enter()].concat(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(editor_slider(&session, screen.0, spacing).map(|v| v.0).as_deref(), Some("30%"), "was {before}");
+    assert!(!typing(&ctx));
+    // Escape leaves it
+    feed_60(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, [text("80"), key_tap(egui::Key::Escape, egui::Modifiers::NONE)].concat(), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(editor_slider(&session, screen.0, spacing).map(|v| v.0).as_deref(), Some("30%"));
+    // a press on the track still sets the slider
+    feed_60(&ctx, screen, click_at(at + egui::vec2(-200.0, 21.5)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_ne!(editor_slider(&session, screen.0, spacing).map(|v| v.0).as_deref(), Some("30%"));
+    session.close_brush_editor(false);
+}
+
+#[test]
+fn an_easing_cards_value_types_all_chosen_and_enter_keeps_it_in_its_units() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let screen = (1440.0, 900.0);
+    let mut state = UiState::default();
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    feed_60(&ctx, screen, drag_events(egui::pos2(500.0, 200.0), egui::pos2(800.0, 260.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    for _ in 0..30 {
+        session.extend_drawing();
+    }
+    session.set_keyframe_mode(true);
+    session.pick_key_row(Some(3));
+    session.go_to_frame(2);
+    session.add_keyframe();
+    session.go_to_frame(5);
+    session.add_keyframe();
+    assert!(session.pick_key(3, 5), "the key picked");
+    let bounce = tooncraft_core::easing_kinds().iter().position(|k| k == "Bounce").expect("Bounce") as u32;
+    session.set_easing_kind(bounce);
+    state.popover = Some(Popover::Easing);
+    state.popover_anchor = egui::pos2(chrome::CURVES_X + 22.0, screen.1 - chrome::TIMELINE_BOTTOM);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // the card (as the popover lays it out) and its Bounciness row's value
+    let view = session.easing().expect("a key's curve");
+    let looks = tooncraft_core::easing_looks(&view);
+    let width = 148.0 + if view.has_graph { 335.0 } else { 0.0 } + 235.0;
+    let left = (state.popover_anchor.x - width / 2.0).clamp(10.0, (screen.0 - 10.0 - width).max(10.0));
+    let top = state.popover_anchor.y - 321.0 - 14.0;
+    let card_left = left + width - 235.0 + looks.card_x;
+    let row = top + looks.card_top + 14.0 + if view.has_intensity { 56.0 } else { 0.0 };
+    let at = egui::pos2(card_left + looks.card_width - 13.5 - 20.0, row + 8.0);
+    let before = view.bounciness;
+    let typing = |ctx: &egui::Context| ctx.memory(|m| m.focused().is_some());
+    feed_60(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(typing(&ctx), "the value took the keyboard");
+    assert_eq!(session.easing().map(|v| v.bounciness), Some(before), "the press left the slider alone");
+    let typed = [vec![egui::Event::Text("40".into())], key_tap(egui::Key::Enter, egui::Modifiers::NONE)].concat();
+    feed(&ctx, typed, |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let v = session.easing().expect("a key's curve");
+    assert!((v.bounciness - 0.4).abs() < 1e-6, "{} (was {before})", v.bounciness);
+    assert_eq!(state.popover, Some(Popover::Easing));
+    assert!(!typing(&ctx));
+}
+
 #[test]
 fn a_press_on_a_card_over_a_docked_list_reaches_none_of_its_rows_however_much_of_it_the_card_covers() {
     use tooncraft_core::LayerList;
