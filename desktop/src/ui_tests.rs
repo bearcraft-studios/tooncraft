@@ -1358,10 +1358,16 @@ fn the_panel_keys_escape_and_delete_act_and_recorded_keys_another_shortcut_has_a
     feed(&ctx, key_tap(egui::Key::T, alt), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(session.timeline().expanded, !open);
     // the delete key does what the trash does: the drawing's only layer, empty, leaves nothing to
-    // take, and the drawing stays
-    assert!(session.trash_shown(None));
+    // take (the trash hidden), and the drawing stays
+    let cells = |s: &Session| -> Vec<Vec<u64>> {
+        s.timeline().rows.iter().map(|r| r.cells.iter().map(|c| c.id).collect()).collect()
+    };
+    let before = cells(&session);
+    assert!(before.iter().any(|r| !r.is_empty()), "a drawing on the timeline");
+    assert!(!session.trash_shown(None));
     feed(&ctx, key_tap(egui::Key::Backspace, none), |ui| ui::editor(ui, &session, &mut state));
-    assert!(session.trash_shown(None));
+    assert!(!session.trash_shown(None));
+    assert_eq!(cells(&session), before, "the drawing kept");
     // over Settings, keys another shortcut has are refused with an alert
     state.settings.open(tooncraft_core::SettingsTab::Keyboard, false);
     state.popover = Some(Popover::Settings);

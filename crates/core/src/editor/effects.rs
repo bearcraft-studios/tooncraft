@@ -1194,13 +1194,15 @@ impl Editor {
         self.effect_list(row)?.iter().any(|e| e.id == id).then_some((row, id))
     }
 
-    /// Whether the trash shows: an effect to delete, or a drawing (with Settings' Quick Layer Delete
-    /// Button on Delete Animation Layer, a row to delete).
+    /// Whether the trash shows: an effect to delete, or a drawing with something in it (with
+    /// Settings' Quick Layer Delete Button on Delete Animation Layer, a row to delete). A drawing
+    /// holding only one empty layer is a drawing with nothing in it: its last layer trashed, the
+    /// trash hides.
     pub fn trash_shown(&self, properties: Option<bool>) -> bool {
         if self.quick_delete_rows {
             return self.clip().is_some_and(|c| self.layer < c.layers.len() && c.layers.len() > 1);
         }
-        self.trash_effect(properties).is_some() || self.current_drawing().is_some()
+        self.trash_effect(properties).is_some() || self.current_drawing().is_some_and(|d| !bare_drawing(d))
     }
 
     /// The trash tapped, as Settings' Quick Layer Delete Button says. Delete Animation Layer: the
@@ -1258,19 +1260,9 @@ impl Editor {
     /// when it holds only such a layer already). One undo step.
     fn empty_current_drawing(&mut self) -> bool {
         self.step(Step::DrawingCleared, |e| {
-            let bare = |l: &tooncraft_engine::project::DrawingLayer| {
-                l.pixels.is_clear()
-                    && l.vector.is_none()
-                    && l.path.is_none()
-                    && l.text.is_none()
-                    && l.symbol.is_none()
-                    && l.audio.is_none()
-                    && l.group.is_none()
-                    && l.effects.is_empty()
-            };
             match e.current_drawing() {
                 None => return false,
-                Some(d) if d.layers.len() == 1 && d.layers.iter().all(bare) => return false,
+                Some(d) if bare_drawing(d) => return false,
                 Some(_) => {}
             }
             let layer = e.project.new_drawing_layer("Layer 1");
@@ -1281,6 +1273,20 @@ impl Editor {
             true
         })
     }
+}
+
+/// Whether drawing `d` has nothing in it: one layer, empty (no pixels, vector, path, text, symbol,
+/// sound, group or effects). Ours keeps such a layer where a drawing's last layer was deleted.
+fn bare_drawing(d: &tooncraft_engine::project::Drawing) -> bool {
+    let [l] = d.layers.as_slice() else { return false };
+    l.pixels.is_clear()
+        && l.vector.is_none()
+        && l.path.is_none()
+        && l.text.is_none()
+        && l.symbol.is_none()
+        && l.audio.is_none()
+        && l.group.is_none()
+        && l.effects.is_empty()
 }
 
 /// The colour an effect's well shows (a shadow's opacity as its alpha), if it has one.
@@ -1718,6 +1724,55 @@ mod tests {
         assert!(e.add_layer());
         assert!(crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
         assert_eq!(rows(&e), 1);
+    }
+
+    /// A drawing whose last layer was trashed stays on its frames with nothing in it, and the trash
+    /// hides (it showed there and did nothing): ours keeps one empty layer in such a drawing.
+    #[test]
+    fn the_trash_hides_on_a_drawing_holding_only_an_empty_layer() {
+        let mut e = editor();
+        let drawing = e.current_drawing().map(|d| (d.id, d.layers.len(), d.layers[0].pixels.is_clear()));
+        assert_eq!(drawing.map(|d| (d.1, d.2)), Some((1, true)), "the fixture: one empty layer");
+        for properties in [None, Some(false), Some(true)] {
+            assert!(!e.trash_shown(properties), "{properties:?}: nothing to take");
+        }
+        assert!(!e.trash(None));
+        // a dot drawn: shown; trashed: the drawing stays, hidden; undo: shown again
+        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
+            l.pixels.paste(1, 1, 1, 1, &[0, 0, 0, 255]);
+        }
+        assert!(e.trash_shown(None) && e.trash_shown(Some(false)));
+        assert!(e.trash(None));
+        assert_eq!(e.current_drawing().map(|d| d.id), drawing.map(|d| d.0), "the drawing kept");
+        assert!(!e.trash_shown(None) && !e.trash_shown(Some(false)));
+        assert!(e.undo());
+        assert!(e.trash_shown(None));
+        assert!(e.trash(None));
+        // two empty layers: shown; one trashed: hidden
+        assert!(e.add_drawing_layer());
+        assert_eq!(e.current_drawing().map(|d| d.layers.len()), Some(2));
+        assert!(e.trash_shown(None));
+        assert!(e.trash(None));
+        assert_eq!(e.current_drawing().map(|d| d.layers.len()), Some(1));
+        assert!(!e.trash_shown(None));
+        // an effect on the drawing layer: shown, by the panel or not; the effect trashed: hidden
+        assert!(e.add_effect(false, effects::GAUSSIAN_BLUR));
+        assert!(e.trash_shown(None) && e.trash_shown(Some(false)));
+        assert!(e.trash(Some(false)));
+        assert!(e.effects(false).is_empty());
+        assert!(!e.trash_shown(None) && !e.trash_shown(Some(false)));
+        // a row's effect: shown where the panel shows the row's, not otherwise
+        assert!(e.add_effect(true, effects::GAUSSIAN_BLUR));
+        assert!(e.trash_shown(Some(true)));
+        assert!(!e.trash_shown(None) && !e.trash_shown(Some(false)));
+        assert!(e.trash(Some(true)));
+        assert!(!e.trash_shown(Some(true)));
+        assert_eq!(e.current_drawing().map(|d| d.id), drawing.map(|d| d.0), "the drawing still there");
+        // Delete Animation Layer: a row to take, the drawing's layers aside
+        e.set_quick_delete_rows(true);
+        assert!(!e.trash_shown(None));
+        assert!(e.add_layer());
+        assert!(e.trash_shown(None));
     }
 
     #[test]
