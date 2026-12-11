@@ -2218,6 +2218,39 @@ mod tests {
         assert_eq!(beside(&e), none());
     }
 
+    /// A group of rows among the selected rows: Extend does nothing, on the drawing rows selected
+    /// with it neither, as with a sound row (it extended the drawing row and left the group).
+    #[test]
+    fn extend_does_nothing_with_a_group_of_rows_among_the_selected_rows() {
+        let mut e = editor();
+        let group = e.project.new_row_group("G");
+        let gid = group.id;
+        e.clip_mut().unwrap().layers.insert(0, group);
+        // (the frame first: moving to a frame lets the rows selected beside go)
+        e.go_to_frame(2);
+        let before = spans(&e);
+        let steps = e.history.len();
+        let r1 = e.clip().unwrap().layers[1].id;
+        // the group selected, R1 beside it
+        e.select_layer(0);
+        e.swipe_entry(LayerList::Rows, r1);
+        assert!(e.is_secondary(LayerList::Rows, r1));
+        assert!(!e.extend_drawing());
+        assert_eq!(spans(&e), before);
+        // R1 selected, the group beside it
+        e.select_layer(1);
+        e.swipe_entry(LayerList::Rows, gid);
+        assert!(e.is_secondary(LayerList::Rows, gid));
+        assert!(!e.extend_drawing());
+        assert_eq!(spans(&e), before);
+        assert_eq!(e.history.len(), steps, "no step taken");
+        // the group swiped off again: R1 extends
+        e.swipe_entry(LayerList::Rows, gid);
+        assert!(!e.is_secondary(LayerList::Rows, gid));
+        assert!(e.extend_drawing());
+        assert_eq!(spans(&e)[1], [(1, 1), (2, 3), (5, 1)]);
+    }
+
     #[test]
     fn extend_on_a_drawing_moves_every_later_drawing_along_a_frame_with_the_gaps_kept() {
         let mut e = editor();
