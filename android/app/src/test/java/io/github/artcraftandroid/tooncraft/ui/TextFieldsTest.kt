@@ -224,6 +224,36 @@ class TextFieldsTest {
         assertEquals("rename fields whose typing isn't kept when it ends", emptyList<String>(), notKept)
     }
 
+    /**
+     * A slider's typed value (the brush editor's, the easing card's) ends on a press outside it, as
+     * the renames and the effect fields do: on the device a press on the editor beside it left the
+     * keyboard up and the value untaken ("12" stayed typed in Fall-Off). Read from the source: it
+     * keeps its typing through [KeptTyping] on the editor's [TypingWatch], telling it where it is
+     * and letting it go when it goes.
+     */
+    @Test
+    fun aSlidersTypedValueEndsOnAPressOutsideIt() {
+        val src = java.io.File("src/main/java/io/github/artcraftandroid/tooncraft/ui/TextFields.kt").readText()
+        val start = src.indexOf("fun TypedValue(")
+        assertTrue(start >= 0)
+        val body = src.substring(start, src.indexOf("\n}\n", start))
+        for (part in listOf("LocalTypingWatch.current", "KeptTyping(watch)", "kept.area = it.boundsInWindow()", "kept.focus(it.isFocused)", "kept.gone()")) {
+            assertTrue("TypedValue lacks $part", part in body)
+        }
+        // the typed value ends once: Done (which lets the focus go) and the press outside are one end
+        val watch = TypingWatch()
+        val value = KeptTyping(watch)
+        value.area = Rect(400f, 300f, 532f, 330f)
+        assertFalse(value.focus(true))
+        assertTrue(watch.pressEnds(Offset(200f, 320f)))
+        assertTrue(value.focus(false))
+        assertFalse(value.focus(false))
+        // both sliders' values type through it
+        val ui = java.io.File("src/main/java/io/github/artcraftandroid/tooncraft/ui")
+        val callers = ui.listFiles().orEmpty().filter { it.name.endsWith(".kt") && "TypedValue(" in it.readText() && it.name != "TextFields.kt" }.map { it.name }.sorted()
+        assertEquals(listOf("Brushes.kt", "Popovers.kt"), callers)
+    }
+
     /** The arguments of the call whose opening parenthesis is at [open] in [src], with their parentheses. */
     private fun callArguments(src: String, open: Int): String {
         var depth = 0

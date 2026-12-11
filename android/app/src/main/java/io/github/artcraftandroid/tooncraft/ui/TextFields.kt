@@ -249,7 +249,8 @@ fun rememberFieldOpening(): FieldOpening {
 /**
  * A slider's value that types, as every inspector slider's does: [label] (showing [text]) until a
  * tap, then a field holding [text] all chosen with a number keyboard, in [style]; what was typed
- * goes to [onTyped] when Done is pressed or the field loses the keyboard.
+ * goes to [onTyped] when typing ends ([KeptTyping]): Done, a press outside the field, the field
+ * losing the keyboard.
  */
 @Composable
 fun TypedValue(text: String, style: TextStyle, onTyped: (String) -> Unit, modifier: Modifier = Modifier, label: @Composable () -> Unit) {
@@ -261,16 +262,16 @@ fun TypedValue(text: String, style: TextStyle, onTyped: (String) -> Unit, modifi
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     var field by remember { mutableStateOf(editingStart(text, chooseAll = true)) }
-    var had by remember { mutableStateOf(false) }
+    // a press outside ends it, as it ends the rename fields (it kept the keyboard and what was typed)
+    val watch = LocalTypingWatch.current
+    val kept = remember(watch) { KeptTyping(watch) }
+    DisposableEffect(kept) { onDispose { kept.gone() } }
     Box(modifier, contentAlignment = Alignment.CenterEnd) {
         BasicTextField(
             value = field,
             onValueChange = { field = it },
-            modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
-                if (it.isFocused) {
-                    had = true
-                } else if (had) {
-                    had = false
+            modifier = Modifier.fillMaxWidth().onGloballyPositioned { kept.area = it.boundsInWindow() }.focusRequester(focus).onFocusChanged {
+                if (kept.focus(it.isFocused)) {
                     typing = false
                     onTyped(field.text)
                 }
