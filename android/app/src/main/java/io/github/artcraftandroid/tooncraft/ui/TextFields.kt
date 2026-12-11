@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +39,80 @@ import androidx.compose.ui.text.input.VisualTransformation
  */
 fun editingStart(text: String, chooseAll: Boolean = false): TextFieldValue =
     TextFieldValue(text, if (chooseAll) TextRange(0, text.length) else TextRange(text.length))
+
+/**
+ * What a field holding [v] holds once it gets the keyboard, by a tap or by code: a one-line field
+ * ([singleLine]) all of it chosen, so what is typed replaces it, wherever the tap landed; a field
+ * of many lines as it was (its caret at the end when opened by code, where a tap puts it).
+ */
+fun openedForTyping(v: TextFieldValue, singleLine: Boolean): TextFieldValue =
+    if (singleLine) v.copy(selection = TextRange(0, v.text.length)) else v
+
+/**
+ * The change [next] to a field holding [text] while it is [opening] (it has just got the keyboard
+ * and chosen all of its text): the caret the opening tap puts where it lands, the text unchanged,
+ * is dropped, so the text stays all chosen; anything typed is taken.
+ */
+fun changeWhileOpening(text: String, next: TextFieldValue, opening: Boolean): TextFieldValue =
+    if (opening && next.text == text) next.copy(selection = TextRange(0, text.length)) else next
+
+/**
+ * A field's getting the keyboard, so a one-line field opens all chosen ([openedForTyping]) and the
+ * tap that opened it, which puts its caret in the same moment, leaves the choice
+ * ([changeWhileOpening]). The opening lasts until the next change, the keyboard leaving, or two
+ * frames ([rememberFieldOpening]).
+ */
+class FieldOpening {
+    /** Changes now are the opening tap's. */
+    var opening = false
+        private set
+
+    /** How many times it has opened choosing all (the frames' wait starts again on each). */
+    var opened = 0
+        private set
+    private var focused = false
+
+    /**
+     * The field's focus is now [isFocused]: whether the keyboard has just come to it (it should
+     * hold [openedForTyping] then). [chooses]: it opens all chosen (one line).
+     */
+    fun focus(isFocused: Boolean, chooses: Boolean = true): Boolean {
+        val came = isFocused && !focused
+        focused = isFocused
+        if (came && chooses) {
+            opening = true
+            opened++
+        }
+        if (!isFocused) opening = false
+        return came
+    }
+
+    /** The change [next] to a field holding [text], as [changeWhileOpening]; it ends the opening. */
+    fun change(text: String, next: TextFieldValue): TextFieldValue {
+        val taken = changeWhileOpening(text, next, opening)
+        opening = false
+        return taken
+    }
+
+    /** The opening is over (its frames have passed). */
+    fun over() {
+        opening = false
+    }
+}
+
+/** A [FieldOpening] that ends two frames after it began, if nothing ended it before. */
+@Composable
+fun rememberFieldOpening(): FieldOpening {
+    val o = remember { FieldOpening() }
+    LaunchedEffect(o.opened) {
+        if (o.opening) {
+            withFrameNanos {}
+            withFrameNanos {}
+            o.over()
+        }
+    }
+    return o
+}
 
 /**
  * A slider's value that types, as every inspector slider's does: [label] (showing [text]) until a
@@ -79,10 +154,11 @@ fun TypedValue(text: String, style: TextStyle, onTyped: (String) -> Unit, modifi
 }
 
 /**
- * A [BasicTextField] over a plain string whose caret starts at the end of the text (the plain
- * string form starts it before the first character, so a name opened for renaming was typed in
- * front of). A tap in the field still puts the caret where it lands; text the caller changes keeps
- * the caret where it was, within the new text.
+ * A [BasicTextField] over a plain string that opens for typing as [openedForTyping] says: one line
+ * all chosen whenever it gets the keyboard, a tap's caret dropped (the plain string form put the
+ * caret before the first character or where the tap landed, so a name was typed in front of or
+ * into); many lines with the caret at the end. Once open, a tap puts the caret where it lands;
+ * text the caller changes keeps the caret where it was, within the new text.
  */
 @Composable
 fun EndCaretField(
@@ -110,15 +186,19 @@ fun EndCaretField(
         if (shown.selection != held.selection || shown.composition != held.composition) held = shown
     }
     var lastText by remember(value) { mutableStateOf(value) }
+    val opening = rememberFieldOpening()
     BasicTextField(
         value = shown,
         onValueChange = { next ->
-            held = next
-            val changed = lastText != next.text
-            lastText = next.text
-            if (changed) onValueChange(next.text)
+            val taken = opening.change(value, next)
+            held = taken
+            val changed = lastText != taken.text
+            lastText = taken.text
+            if (changed) onValueChange(taken.text)
         },
-        modifier = modifier,
+        modifier = modifier.onFocusChanged {
+            if (opening.focus(it.isFocused, chooses = singleLine)) held = openedForTyping(held.copy(text = value), singleLine)
+        },
         enabled = enabled,
         readOnly = readOnly,
         textStyle = textStyle,
