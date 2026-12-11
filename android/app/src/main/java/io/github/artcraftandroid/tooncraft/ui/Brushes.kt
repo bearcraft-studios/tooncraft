@@ -817,10 +817,14 @@ private fun EditorRowView(s: Session, vm: CanvasViewModel, row: EditorRow) {
                 if (name == null) {
                     T(kind.value, 15f, rgb(t.foreground))
                 } else {
+                    // the tap that opens it brings the keyboard (it opened without, so what was
+                    // typed went to the editor's key shortcuts and a press outside ended nothing)
+                    val focus = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { focus.requestFocus() }
                     EndCaretField(
                         name,
                         { renaming = it },
-                        Modifier.width(180.dp),
+                        Modifier.width(180.dp).focusRequester(focus),
                         singleLine = true,
                         textStyle = TextStyle(color = rgb(t.foreground), fontSize = units(15f), fontFamily = Look.family, textAlign = TextAlign.End),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),

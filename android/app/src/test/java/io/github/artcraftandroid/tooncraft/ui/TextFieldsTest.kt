@@ -203,25 +203,26 @@ class TextFieldsTest {
      */
     @Test
     fun everyRenameFieldKeepsItsTypingHoweverItEnds() {
-        val ui = java.io.File("src/main/java/io/github/artcraftandroid/tooncraft/ui")
-        val renames = mutableListOf<String>()
-        val notKept = mutableListOf<String>()
-        for (file in ui.listFiles().orEmpty().filter { it.name.endsWith(".kt") && it.name != "TextFields.kt" }.sortedBy { it.name }) {
-            val src = file.readText()
-            var at = src.indexOf("EndCaretField(")
-            while (at >= 0) {
-                val args = callArguments(src, at + "EndCaretField".length)
-                val near = src.substring(maxOf(0, at - 700), at) + args
-                if ("singleLine = true" in args && Regex("renam", RegexOption.IGNORE_CASE).containsMatchIn(near)) {
-                    val where = "${file.name}:${src.substring(0, at).count { it == '\n' } + 1}"
-                    renames += where
-                    if ("onEnd" !in args) notKept += where
-                }
-                at = src.indexOf("EndCaretField(", at + 1)
-            }
-        }
-        assertTrue("the renames found: $renames", renames.size >= 9)
+        val renames = renameFields()
+        val notKept = renames.filter { "onEnd" !in it.args }.map { it.where }
+        assertTrue("the renames found: ${renames.map { it.where }}", renames.size >= 9)
         assertEquals("rename fields whose typing isn't kept when it ends", emptyList<String>(), notKept)
+    }
+
+    /**
+     * Every rename field takes the keyboard as it opens: the brush editor's Name row opened a field
+     * without it (a second tap brought it), so what was typed went to the editor's key shortcuts ("m"
+     * picked the selection tool) and a press outside ended nothing. Read from the sources: a focus
+     * requester on the field, asked for just before or after it.
+     */
+    @Test
+    fun everyRenameFieldTakesTheKeyboardAsItOpens() {
+        val renames = renameFields()
+        val noKeyboard = renames.filter { f ->
+            "focusRequester(" !in f.args || "requestFocus()" !in f.before.takeLast(400) + f.after.take(400)
+        }.map { it.where }
+        assertTrue("the renames found: ${renames.map { it.where }}", renames.size >= 9)
+        assertEquals("rename fields that open without the keyboard", emptyList<String>(), noKeyboard)
     }
 
     /**
@@ -252,6 +253,29 @@ class TextFieldsTest {
         val ui = java.io.File("src/main/java/io/github/artcraftandroid/tooncraft/ui")
         val callers = ui.listFiles().orEmpty().filter { it.name.endsWith(".kt") && "TypedValue(" in it.readText() && it.name != "TextFields.kt" }.map { it.name }.sorted()
         assertEquals(listOf("Brushes.kt", "Popovers.kt"), callers)
+    }
+
+    private class Field(val where: String, val args: String, val before: String, val after: String)
+
+    /** Each one-line field typed into near a rename in the ui sources. */
+    private fun renameFields(): List<Field> {
+        val ui = java.io.File("src/main/java/io/github/artcraftandroid/tooncraft/ui")
+        val renames = mutableListOf<Field>()
+        for (file in ui.listFiles().orEmpty().filter { it.name.endsWith(".kt") && it.name != "TextFields.kt" }.sortedBy { it.name }) {
+            val src = file.readText()
+            var at = src.indexOf("EndCaretField(")
+            while (at >= 0) {
+                val args = callArguments(src, at + "EndCaretField".length)
+                val before = src.substring(maxOf(0, at - 700), at)
+                if ("singleLine = true" in args && Regex("renam", RegexOption.IGNORE_CASE).containsMatchIn(before + args)) {
+                    val where = "${file.name}:${src.substring(0, at).count { it == '\n' } + 1}"
+                    val end = at + "EndCaretField".length + args.length
+                    renames += Field(where, args, before, src.substring(end, minOf(src.length, end + 700)))
+                }
+                at = src.indexOf("EndCaretField(", at + 1)
+            }
+        }
+        return renames
     }
 
     /** The arguments of the call whose opening parenthesis is at [open] in [src], with their parentheses. */
