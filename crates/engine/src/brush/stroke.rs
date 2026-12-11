@@ -16,7 +16,7 @@
 //! smoothed by its own smoothing.
 
 use super::BrushSettings;
-use super::smoothing::{GapFiller, Smoother};
+use super::smoothing::{GapFiller, SAMPLE_RATE, Smoother};
 use crate::colour::Rgba;
 use crate::geom::Vec2;
 
@@ -528,6 +528,9 @@ impl StrokeBuilder {
 
     /// The stroke ends: the smoothed pen catches up with the last sample along a curve, if the
     /// brush does (the second brush's along its own), and a stamp Pixel Perfect held back is laid.
+    /// An outside engine is handed the catch-up going on after the lift at the pen's rate (a
+    /// [`SAMPLE_RATE`] step of time each), so an engine that times the stroke's end tapers it
+    /// along the catch-up instead of laying all of it at the end's thickness.
     pub fn finish(&mut self) -> Vec<Dab> {
         if let Some(outside) = self.outside.clone() {
             let mut caught = Vec::new();
@@ -536,6 +539,11 @@ impl StrokeBuilder {
                 && from.at().distance(pen.at()) > 1e-3
             {
                 caught = self.smoother.catch_up(pen);
+                if let Some(lift) = pen.time {
+                    for (i, s) in caught.iter_mut().enumerate() {
+                        s.time = Some(lift + (i + 1) as f64 / SAMPLE_RATE);
+                    }
+                }
                 if let Some(last) = caught.last() {
                     self.smoothed = Some(*last);
                 }
@@ -1768,6 +1776,48 @@ mod tests {
         assert_eq!(dabs.len(), handed.len() + 2);
         assert!(dabs.iter().take(handed.len()).all(|d| d.tip == 2 && !d.second));
         assert_eq!(s.path().len(), handed.len());
+    }
+
+    #[test]
+    fn an_outside_engine_is_handed_the_catch_up_at_the_pens_rate_so_a_timed_end_tapers_along_it() {
+        let handed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let outside = Outside(std::sync::Arc::new(std::sync::Mutex::new(Echo(std::sync::Arc::clone(&handed)))));
+        let mut s = StrokeBuilder::new(&brush(|b| b.smoothing = 0.3), 20.0, INK, 1).with_engine(outside);
+        // a straight line at 1200 px a second, a sample every 240th of one, lifted still moving
+        let n = 120;
+        for i in 0..n {
+            let t = i as f64 / 240.0;
+            s.add(Sample { time: Some(t), ..Sample::new(t as f32 * 1200.0, 0.0, 1.0) });
+        }
+        let settled = handed.lock().unwrap().len();
+        s.finish();
+        let handed = handed.lock().unwrap().clone();
+        let lift = (n - 1) as f64 / 240.0;
+        let caught = &handed[settled..];
+        assert!(caught.len() > 3, "{}", caught.len());
+        // each a sample's time after the one before it, from the lift on
+        for (i, c) in caught.iter().enumerate() {
+            let want = lift + (i + 1) as f64 / SAMPLE_RATE;
+            assert!(c.time.is_some_and(|t| (t - want).abs() < 1e-9), "{i}: {:?} (want {want})", c.time);
+        }
+        // an engine thinning a stroke's last 50 ms by time (as imported brushes' ends do): the
+        // path laid at the end's full thinness (from a sample timed as the last one) and the path
+        // its taper spans
+        let length = |from: usize, keep: &dyn Fn(&Sample) -> bool| -> f32 {
+            handed[from..].windows(2).filter(|w| keep(&w[0])).map(|w| w[0].at().distance(w[1].at())).sum()
+        };
+        let end = handed.last().and_then(|q| q.time).unwrap_or(0.0);
+        let thinnest = length(settled.saturating_sub(1), &|q: &Sample| q.time.is_some_and(|t| end - t < 1e-9));
+        let tapered = length(0, &|q: &Sample| q.time.is_some_and(|t| end - t < 0.050));
+        let reach = length(settled.saturating_sub(1), &|_: &Sample| true);
+        println!(
+            "catch-up {reach:.1} px in {} steps: at the end's thinness {thinnest:.1} px, tapered over {tapered:.1} px",
+            caught.len()
+        );
+        assert!(reach > 50.0, "{reach}");
+        // was the whole catch-up at the end's thinness (a thin line from where the line had got to)
+        assert!(thinnest < 1e-3, "{thinnest}");
+        assert!(tapered > 0.2 * reach, "{tapered} of {reach}");
     }
 
     /// A circle of radius 200 drawn once round in `secs` with samples `hz` times a second, the
