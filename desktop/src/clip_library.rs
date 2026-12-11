@@ -267,6 +267,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(field.min);
+    crate::ui::keep_over(ui.ctx(), layer, area.layer());
     let edit = area
         .show(ui.ctx(), |ui| {
             ui.put(
@@ -489,6 +490,7 @@ fn name_line(
             .constrain(false)
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min);
+        crate::ui::keep_over(ui.ctx(), p.layer_id(), area.layer());
         if let Some((_, name)) = st.renaming.as_mut() {
             let edit = area
                 .show(ui.ctx(), |ui| {

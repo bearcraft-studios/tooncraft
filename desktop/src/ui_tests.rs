@@ -2385,6 +2385,158 @@ fn settings_backup_now_tells_how_it_went_on_its_card_over_the_sheet() {
     assert!(!sheet.is_empty() && sheet.iter().all(|(i, _)| *i < at), "the card over the sheet");
 }
 
+/// The filled rectangles of `shapes` painted after shape `at` that cover `rect` (hide it).
+fn covered_after(shapes: &[egui::epaint::ClippedShape], at: usize, rect: egui::Rect) -> Vec<egui::Rect> {
+    fn walk(s: &egui::Shape, rect: egui::Rect, out: &mut Vec<egui::Rect>) {
+        match s {
+            egui::Shape::Rect(r) if r.fill.a() > 0 && r.rect.contains_rect(rect) => out.push(r.rect),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, rect, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for s in shapes.iter().skip(at + 1) {
+        walk(&s.shape, rect, &mut out);
+    }
+    out
+}
+
+#[test]
+fn what_is_typed_on_a_sheet_shows_over_it() {
+    // fields drawn in areas of their own over sheets painted without one: the recording's name,
+    // the library's search and the textures sheet's search
+    let ctx = context();
+    let screen = (1440.0, 900.0);
+    let words = "Field words";
+    let seen = |ctx: &egui::Context, session: &std::sync::Arc<Session>, state: &mut UiState, what: &str| {
+        frames(ctx, screen, 3, |ui| ui::editor(ui, session, state));
+        let shapes = painted(ctx, screen, |ui| ui::editor(ui, session, state));
+        let (at, _, rect) = texts_in(&shapes)
+            .into_iter()
+            .find(|(_, t, _)| t.as_str() == words)
+            .unwrap_or_else(|| panic!("{what}: {words} not drawn"));
+        let over = covered_after(&shapes, at, rect);
+        assert!(over.is_empty(), "{what}: {words} at {rect:?} under {over:?}");
+    };
+    let session = Session::new();
+    session.recording_open();
+    session.recording_permission(true);
+    session.set_recording_name(words.to_owned());
+    seen(&ctx, &session, &mut UiState::default(), "the recording's name");
+    let session = Session::new();
+    let mut state = UiState::default();
+    state.clip_library.open(&session);
+    state.popover = Some(Popover::Library);
+    session.set_library_search(words.to_owned());
+    seen(&ctx, &session, &mut state, "the library's search");
+    let session = Session::new();
+    assert!(session.open_brush_editor());
+    session.open_textures(Some(tooncraft_core::TextureKind::Shape));
+    session.set_texture_search(words.to_owned());
+    seen(&ctx, &session, &mut UiState::default(), "the textures' search");
+}
+
+/// The middle of the editor menu's row `label`, the menu open from `state`'s anchor on `screen`.
+fn editor_menu_row(state: &UiState, screen: (f32, f32), label: &str) -> egui::Pos2 {
+    use tooncraft_core::chrome;
+    let wide = screen.0 > chrome::WIDE_SCREEN;
+    let rows = chrome::editor_menu(wide);
+    let b = chrome::editor_menu_card(state.menu_anchor.x, state.menu_anchor.y, screen.0, wide);
+    let mut y = b.y + chrome::MENU_PAD;
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 && rows.get(i - 1).is_some_and(|r| r.group != row.group) {
+            y += 2.0 * chrome::MENU_GAP + 1.0;
+        }
+        if row.label == label {
+            return egui::pos2(b.x + b.width / 2.0, y + chrome::MENU_ROW / 2.0);
+        }
+        y += chrome::MENU_ROW;
+    }
+    panic!("no {label} row in the editor menu");
+}
+
+#[test]
+fn the_plugins_page_shows_over_the_settings_sheet_once_its_tab_is_clicked() {
+    use tooncraft_core::SettingsTab;
+    // the plugins as the app has them (the testers' Settings → Plugins was blank: the page's
+    // cards drawn under the sheet)
+    let dir = std::env::temp_dir().join(format!("tooncraft-plugins-page-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = context();
+    let session = Session::new();
+    session.use_plugins(tooncraft_core::plugins::Plugins::new(dir.join("plugins").to_string_lossy().into_owned()));
+    let screen = (1917.0, 1197.0);
+    let mut state = UiState::default();
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // the page's words on the screen: drawn after the sheet (over it), inside it and its clip
+    let check = |ctx: &egui::Context, state: &mut UiState, when: &str| {
+        let shapes = painted(ctx, screen, |ui| ui::editor(ui, &session, state));
+        let place = tooncraft_core::settings_sheet_place(screen.0, screen.1);
+        let frame = egui::Rect::from_min_size(egui::pos2(place.x, place.y), egui::vec2(place.width, place.height));
+        let sheet = rects_in(&shapes, ui::c(ui::theme().background3));
+        let (sheet_at, _) =
+            sheet.into_iter().find(|(_, r)| r.contains_rect(frame.shrink(1.0))).expect("the sheet's own fill");
+        let texts = texts_in(&shapes);
+        let mut first = egui::Rect::NOTHING;
+        for words in ["Restricted Mode", "Import Plugin\u{2026}"] {
+            let (at, _, rect) = texts
+                .iter()
+                .find(|(_, t, _)| t.as_str() == words)
+                .unwrap_or_else(|| panic!("{when}: {words} not drawn"));
+            assert!(*at > sheet_at, "{when}: {words} drawn under the sheet ({at} before {sheet_at})");
+            assert!(frame.contains_rect(*rect), "{when}: {words} at {rect:?} outside the sheet {frame:?}");
+            let clip = shapes.get(*at).map(|s| s.clip_rect).unwrap_or(egui::Rect::NOTHING);
+            assert!(clip.contains_rect(*rect), "{when}: {words} at {rect:?} clipped by {clip:?}");
+            let over = covered_after(&shapes, *at, *rect);
+            assert!(over.is_empty(), "{when}: {words} at {rect:?} under {over:?}");
+            if first == egui::Rect::NOTHING {
+                first = *rect;
+            }
+        }
+        first
+    };
+    // Settings from the editor's menu, then its Plugins tab, both by a click
+    state.popover = Some(Popover::Menu);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    feed_at(&ctx, screen, click_at(editor_menu_row(&state, screen, "Settings")), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    assert_eq!(state.popover, Some(Popover::Settings));
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let place = tooncraft_core::settings_sheet_place(screen.0, screen.1);
+    let tabs = tooncraft_core::settings_tabs();
+    let i = tabs.iter().position(|t| t.tab == SettingsTab::Plugins).expect("the Plugins tab") as f32;
+    let tab = egui::pos2(place.x + 100.0, place.y + 65.0 + i * 50.0 + 25.0);
+    feed_at(&ctx, screen, click_at(tab), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.settings_tab(), SettingsTab::Plugins);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let restricted = check(&ctx, &mut state, "the tab clicked");
+    // a click on the sheet's title, then one on the page's own words: still over the sheet
+    feed_at(&ctx, screen, click_at(egui::pos2(place.x + 60.0, place.y + 32.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    check(&ctx, &mut state, "the title clicked");
+    // (the words under Restricted Mode's switch: nothing they open)
+    feed_at(&ctx, screen, click_at(restricted.center() + egui::vec2(0.0, 30.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    check(&ctx, &mut state, "the page clicked");
+    // closed and opened again on the same tab (by code, as the app keeps the last tab)
+    state.popover = None;
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    state.settings.open(SettingsTab::Plugins, false);
+    state.popover = Some(Popover::Settings);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    check(&ctx, &mut state, "opened again");
+    if let Some(plugins) = session.plugins() {
+        plugins.stop_all();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_properties_cards_scroll_when_dragged_up_or_down_and_their_controls_keep_their_values() {
     let ctx = context();

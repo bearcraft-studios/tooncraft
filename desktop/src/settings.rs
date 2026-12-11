@@ -370,7 +370,7 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     }
     if tab == SettingsTab::Plugins {
         // the plugins' own cards
-        crate::plugins_ui::page(ui, session, &mut st.plugins, content, screen);
+        crate::plugins_ui::page(ui, session, &mut st.plugins, layer, content, screen);
         return true;
     }
     let pc = p.with_clip_rect(content);

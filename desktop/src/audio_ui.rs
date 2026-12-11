@@ -151,6 +151,7 @@ fn recording_sheet(ui: &mut Ui, session: &Session, state: &mut UiState, screen: 
         .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(sheet.min);
+    crate::ui::keep_over(ui.ctx(), layer, area.layer());
     area.show(ui.ctx(), |ui| {
         // the sheet is this area's: a press on it keeps the area over the sink (else the sink
         // comes to the top and takes the red button's next tap)

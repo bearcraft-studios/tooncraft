@@ -1267,7 +1267,9 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
     let edit = egui::Area::new(ui.scope_id().with("sheet search"))
         .constrain(false)
         .order(egui::Order::Foreground)
-        .fixed_pos(field.min)
+        .fixed_pos(field.min);
+    crate::ui::keep_over(ui.ctx(), layer, edit.layer());
+    let edit = edit
         .show(ui.ctx(), |ui| {
             ui.put(
                 field,

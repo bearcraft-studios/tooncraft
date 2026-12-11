@@ -395,6 +395,15 @@ pub fn sink(ui: &Ui, id: egui::Id, rect: Rect) {
     });
 }
 
+/// Keeps `area` (an [`egui::Area`]'s layer) drawn just over `sheet`, a layer painted through
+/// `layer_painter` with no area of its own. egui draws such a layer after every area of its order,
+/// so an area's cards or text field on the sheet would sit under it, out of sight. Called each
+/// frame the area shows; the sheet stays over the areas under it.
+pub fn keep_over(ctx: &egui::Context, sheet: egui::LayerId, area: egui::LayerId) {
+    ctx.move_to_top(sheet);
+    ctx.set_sublayer(sheet, area);
+}
+
 /// `v` kept between `lo` and `hi`, `lo` winning when the room is too small for both (as a card
 /// kept on a screen shorter than it): unlike `f32::clamp`, never a panic.
 pub fn within(v: f32, lo: f32, hi: f32) -> f32 {

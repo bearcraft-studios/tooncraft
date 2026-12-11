@@ -262,8 +262,9 @@ fn pick_folder_for(plugins: &Plugins, key: &str) {
     plugins.folder_picked(key.to_owned(), Some(path.to_string_lossy().into_owned()), label);
 }
 
-/// The Plugins tab's cards in `content` (the sheet's right side), alerts over `screen`.
-pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, content: Rect, screen: Rect) {
+/// The Plugins tab's cards in `content` (the right side of the sheet painted on `sheet`), alerts
+/// over `screen`.
+pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, sheet: egui::LayerId, content: Rect, screen: Rect) {
     let Some(plugins) = session.plugins() else { return };
     let list = plugins.plugins();
     let restricted = plugins.restricted();
@@ -271,6 +272,8 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, content: Rect,
         .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(content.min);
+    // drawn over the sheet (else under it, out of sight)
+    crate::ui::keep_over(ui.ctx(), sheet, area.layer());
     let free = st.offer.is_none() && st.told.is_none() && st.removing.is_none() && !st.asking_off;
     area.show(ui.ctx(), |ui| {
         ui.set_clip_rect(content);
