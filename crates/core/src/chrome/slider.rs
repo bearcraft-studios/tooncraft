@@ -247,14 +247,21 @@ pub enum ValueUnit {
     Decibels,
 }
 
+/// The number typed into a value field: spaces round it and the unit written after it left out,
+/// a comma read as the decimal point. None when the text holds no finite number.
+pub(crate) fn typed_number(text: &str) -> Option<f32> {
+    let number = text.trim().trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace() || c == '%' || c == '°');
+    let v: f32 = number.trim_end().replace(',', ".").parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
 /// Where a number typed into a card slider's value field puts the slider (0 … 1 along it, from
 /// `min` to `max`): the number in `text` (spaces round it and the unit written after it left out,
 /// a comma read as the decimal point) counted in `unit`, held within the slider's range. None when
 /// the text holds no finite number: the value then stays as it was.
 #[uniffi::export]
 pub fn slider_typed(unit: ValueUnit, min: f32, max: f32, text: String) -> Option<f32> {
-    let number = text.trim().trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace() || c == '%' || c == '°');
-    let v: f32 = number.trim_end().replace(',', ".").parse().ok()?;
+    let v = typed_number(&text)?;
     let v = match unit {
         ValueUnit::Percent => v / 100.0,
         ValueUnit::Degrees => v.to_radians(),

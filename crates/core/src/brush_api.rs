@@ -1229,6 +1229,16 @@ impl Session {
         self.edit(|e| e.edit_brush(|b| b.set_slider(control, position)));
     }
 
+    /// A number typed into a slider's value on the editor's cards (in the units it shows): true
+    /// when the text held one.
+    pub fn type_editor_slider(&self, control: Control, text: String) -> bool {
+        self.edit(|e| {
+            let mut taken = false;
+            e.edit_brush(|b| taken = b.type_slider(control, &text));
+            taken
+        })
+    }
+
     pub fn set_editor_toggle(&self, control: Control, on: bool) {
         self.edit(|e| e.edit_brush(|b| b.set_toggle(control, on)));
     }

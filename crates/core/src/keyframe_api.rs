@@ -446,6 +446,23 @@ impl Session {
         });
     }
 
+    /// Text typed into a setting's value on the card (a tap on the value types into it, as on
+    /// every inspector slider): a percentage for the intensity and the bounces (its sign
+    /// optional), a count for the step and the previous keyframes, held within the setting's
+    /// range. False, and nothing changed, when it holds no number or no key's curve is picked.
+    pub fn type_easing_setting(&self, setting: EasingSetting, text: String) -> bool {
+        let Some(v) = crate::chrome::slider::typed_number(&text) else { return false };
+        let value = match setting {
+            EasingSetting::Intensity | EasingSetting::Bounciness | EasingSetting::FirstBounce => v / 100.0,
+            EasingSetting::PreviousKeyframes | EasingSetting::Step => v,
+        };
+        if self.edit(|e| e.picked_easing()).is_none() {
+            return false;
+        }
+        self.set_easing_setting(setting, value);
+        true
+    }
+
     /// The custom curve's control points (x kept within 0..1; y within 0..1 unless `overshoot`,
     /// then [`OVERSHOOT_REACH`] past them).
     pub fn set_easing_controls(&self, x1: f32, y1: f32, x2: f32, y2: f32, overshoot: bool) {
@@ -531,6 +548,42 @@ mod tests {
 
     fn kind_index(k: EaseKind) -> u32 {
         EaseKind::ALL.iter().position(|x| *x == k).unwrap_or(0) as u32
+    }
+
+    #[test]
+    fn a_value_typed_on_the_card_sets_its_setting_in_its_units_within_its_range() {
+        let s = Session::new();
+        // no key's curve picked: nothing to type into
+        assert!(!s.type_easing_setting(EasingSetting::Bounciness, "40%".into()));
+        s.with(|st| {
+            let e = &mut st.editor;
+            assert!(e.add_drawing());
+            for _ in 0..5 {
+                e.extend_drawing();
+            }
+            e.pick_key_row(Some(3));
+            e.go_to_frame(5);
+            assert!(e.add_keyframe());
+        });
+        s.set_easing_kind(kind_index(EaseKind::Bounce));
+        // percentages with or without their sign, counts as they are
+        assert!(s.type_easing_setting(EasingSetting::Bounciness, "40%".into()));
+        assert!(s.type_easing_setting(EasingSetting::FirstBounce, " 35 ".into()));
+        assert!(s.type_easing_setting(EasingSetting::Step, "3".into()));
+        let v = s.easing().expect("a key's curve");
+        assert!((v.bounciness - 0.4).abs() < 1e-6 && (v.first_bounce - 0.35).abs() < 1e-6, "{v:?}");
+        assert_eq!(v.step, 3);
+        // held within the range; no number changes nothing
+        assert!(s.type_easing_setting(EasingSetting::Bounciness, "250".into()));
+        assert_eq!(s.easing().map(|v| v.bounciness), Some(1.0));
+        assert!(!s.type_easing_setting(EasingSetting::Bounciness, "abc".into()));
+        assert!(!s.type_easing_setting(EasingSetting::Step, "".into()));
+        assert_eq!(s.easing().map(|v| (v.bounciness, v.step)), Some((1.0, 3)));
+        // Back's intensity reaches past 100 %
+        s.set_easing_kind(kind_index(EaseKind::Back));
+        assert!(s.type_easing_setting(EasingSetting::Intensity, "150,5 %".into()));
+        let want = 1.505f32.min(MOST_BACK_INTENSITY);
+        assert!(s.easing().is_some_and(|v| (v.intensity - want).abs() < 1e-5));
     }
 
     #[test]

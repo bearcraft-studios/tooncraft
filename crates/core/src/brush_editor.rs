@@ -204,6 +204,20 @@ fn value_text(s: Setting, v: f32) -> String {
     }
 }
 
+/// The value of a number typed into setting `s`'s slider, in the units its value shows in
+/// ([`value_text`]: pixels for the sizes, degrees for the angles, a count for the stamps, else
+/// percent), held within its range; none when the text holds no number.
+pub fn typed_value(s: Setting, text: &str) -> Option<f32> {
+    let v = crate::chrome::slider::typed_number(text)?;
+    let v = match s {
+        Setting::MinSize | Setting::MaxSize | Setting::StampCount => v,
+        Setting::BaseRotation | Setting::TiltThreshold => v.to_radians(),
+        _ => v / 100.0,
+    };
+    let (lo, hi) = s.range();
+    Some(v.clamp(lo.min(hi), lo.max(hi)))
+}
+
 /// The slider's place for a value.
 fn position_of(s: Setting, v: f32) -> f32 {
     let (lo, hi) = s.range();
@@ -694,7 +708,22 @@ impl BrushEdit {
     pub fn set_slider(&mut self, control: Control, position: f32) {
         let Control::Number { index } = control else { return };
         let Some(s) = Setting::ALL.get(index as usize).copied() else { return };
-        let v = value_at(s, position);
+        self.set_value(s, value_at(s, position));
+    }
+
+    /// A number typed into a slider's value (a tap on the value types into it, all of it chosen,
+    /// as on every inspector slider; see [`typed_value`]): true when the text held one.
+    pub fn type_slider(&mut self, control: Control, text: &str) -> bool {
+        let Control::Number { index } = control else { return false };
+        let Some(s) = Setting::ALL.get(index as usize).copied() else { return false };
+        let Some(v) = typed_value(s, text) else { return false };
+        self.set_value(s, v);
+        true
+    }
+
+    /// Setting `s` set to `v` (the relative dual size on the first brush, the rest on the brush
+    /// edited; the least and greatest sizes kept in order).
+    fn set_value(&mut self, s: Setting, v: f32) {
         if s == Setting::RelativeDualSize {
             s.set(&mut self.working, v);
         } else {
@@ -948,6 +977,37 @@ mod tests {
         assert_eq!((e.working.min_size, e.working.max_size), (5000.0, 5000.0));
         e.set_slider(number(Setting::MaxSize), 0.0);
         assert_eq!((e.working.min_size, e.working.max_size), (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_value_typed_into_a_slider_is_read_in_the_units_it_shows_held_in_range() {
+        let mut e = edit();
+        e.select_tab(EditorTab::Size);
+        // pixels for the sizes, with or without their unit; the least size keeps below the greatest
+        assert!(e.type_slider(number(Setting::MaxSize), "300px"));
+        assert!(e.type_slider(number(Setting::MinSize), " 40 "));
+        assert_eq!((e.working.min_size, e.working.max_size), (40.0, 300.0));
+        let cards = e.cards();
+        assert_eq!(row(&cards, "Max Size").kind, RowKind::Slider { position: 299.0 / 4999.0, text: "300px".into() });
+        assert!(e.type_slider(number(Setting::MinSize), "450"));
+        assert_eq!((e.working.min_size, e.working.max_size), (450.0, 450.0));
+        // percent for shares, typed exactly (no pull onto 0 or 100 % as a drag has), held in range
+        assert!(e.type_slider(number(Setting::SizePressure), "2%"));
+        assert!((e.working.size_pressure - 0.02).abs() < 1e-6, "{}", e.working.size_pressure);
+        assert!(e.type_slider(number(Setting::SizePressure), "-300"));
+        assert_eq!(e.working.size_pressure, Setting::SizePressure.range().0);
+        // degrees for the angles
+        e.select_tab(EditorTab::General);
+        assert!(e.type_slider(number(Setting::TiltThreshold), "45°"));
+        let RowKind::Slider { position, text } = row(&e.cards(), "Tilt Control Threshold").kind.clone() else {
+            panic!("a slider")
+        };
+        assert!((position - 0.5).abs() < 1e-5 && text == "45°", "{position} {text}");
+        // no number (or not a slider) changes nothing
+        let before = e.working.clone();
+        assert!(!e.type_slider(number(Setting::MaxSize), "big"));
+        assert!(!e.type_slider(Control::Reset, "3"));
+        assert_eq!(e.working, before);
     }
 
     #[test]
