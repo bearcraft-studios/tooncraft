@@ -32,6 +32,15 @@ impl State {
     }
 }
 
+/// The reminder's card goes and its count starts again, and the next save writes the project's
+/// file whatever else changed: a count kept alone saves nothing, so its 0 would wait for another
+/// change, and the project opened again before one (Projects and back, the app started again)
+/// read the old count and showed the card straight away.
+fn counted_again(st: &mut State) {
+    st.backup.reset();
+    st.saved = None;
+}
+
 #[uniffi::export]
 impl Session {
     /// Seconds until the backup reminder wants [`Session::backup_tick`] (none while no project is
@@ -66,15 +75,16 @@ impl Session {
         })
     }
 
-    /// The card's Later: it goes, and the count starts again.
+    /// The card's Later: it goes, and the count starts again (in the project's file too, at the
+    /// next save).
     pub fn backup_later(&self) {
-        self.with(|st| st.backup.reset());
+        self.with(counted_again);
     }
 
     /// The card's Backup now, and Settings' Backup Now: the project is saved and a copy put with
     /// its backups; the count starts again (before and after).
     pub fn backup_project(&self) -> BackupNotice {
-        self.with(|st| st.backup.reset());
+        self.with(counted_again);
         let result = self.write_backup();
         self.with(|st| st.backup.reset());
         match result {

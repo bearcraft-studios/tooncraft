@@ -243,3 +243,43 @@ fn the_session_keeps_the_count_in_the_file_and_backup_now_starts_it_again() {
     again.close_project().unwrap();
     assert_eq!(again.backup_due(), None);
 }
+
+/// Later puts the count back to 0 in the project's file too, at the next save, though nothing
+/// else changed: opened again (Projects and back, the app started again), the project read the
+/// count from before Later and showed the card straight away.
+#[test]
+fn later_keeps_its_zero_in_the_file_so_the_card_stays_away_after_a_reopen() {
+    let dir = Scratch::new("later");
+    let settings = dir.0.join("settings");
+    let path = dir.0.join("Walk.tsproj");
+    let at = path.to_string_lossy().into_owned();
+    let s = crate::Session::with_canvas(32, 32, 12);
+    s.set_settings_folder(settings.to_string_lossy().into_owned());
+    s.save_project(at.clone()).unwrap();
+    s.open_project(at.clone()).unwrap();
+    // 25 minutes counted and saved with a change; opened again: the card
+    s.with(|st| st.backup.minutes = 25);
+    s.edit(|e| e.set_magnetic(false));
+    assert!(s.save().unwrap());
+    s.open_project(at.clone()).unwrap();
+    assert!(s.backup_card(0.0).is_some());
+    // Later, then the next save (nothing else changed) writes the 0
+    s.backup_later();
+    assert!(s.backup_card(0.0).is_none());
+    assert!(s.save().unwrap());
+    let read = tooncraft_engine::projfile::read(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(read.state.minutes_open, 0);
+    // opened again: no card, the count 0
+    s.open_project(at.clone()).unwrap();
+    assert_eq!((s.minutes_since_backup(), s.backup_card(0.0)), (0, None));
+    // the count alone still saves nothing
+    s.with(|st| st.backup.minutes = 3);
+    assert!(!s.save().unwrap());
+    // Backup now from a count saved with a change: the project's file holds 0 after it too
+    s.with(|st| st.backup.minutes = 40);
+    s.edit(|e| e.set_magnetic(true));
+    assert!(s.save().unwrap());
+    let _ = s.backup_project();
+    let read = tooncraft_engine::projfile::read(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(read.state.minutes_open, 0);
+}
