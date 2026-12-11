@@ -269,6 +269,53 @@ fn bones_carry_the_meshs_points_on_the_canvas_and_in_the_gizmo() {
     assert_eq!(shown.pixel(120, 150)[3], 0);
 }
 
+/// A bone turned 1.2 radians bending the mesh: a point dragged shows under the finger at every
+/// move, keyed where the bend takes it there (keyed at the finger's place itself, a 110 px drag
+/// up moved it about 18 px on a tablet, and an up-right drag sent it right and down).
+#[test]
+fn a_point_bent_by_a_turned_bone_follows_the_finger() {
+    use tooncraft_engine::easing::Easing;
+    use tooncraft_engine::keyframes::{FLOAT, KeyValue};
+    let mut e = laid();
+    let mesh_id = mesh_id(&e);
+    assert!(e.add_effect(false, effects::BONES));
+    let v = e.view().to_screen();
+    let at = |x: f32, y: f32| v.apply(Vec2::new(x, y));
+    assert!(e.stroke_begin(at(100.0, 150.0), 1.0));
+    e.stroke_to(at(150.0, 150.0), 1.0);
+    e.stroke_to(at(200.0, 150.0), 1.0);
+    e.stroke_end();
+    {
+        let fx = &mut e.project.scenes[0].layers[0].drawings[0].layers[0].effects[1];
+        let ch = fx.keyframes.channel_mut("brot,0", FLOAT).unwrap();
+        ch.set(0, KeyValue::Float(1.2), &Easing::default());
+    }
+    e.select_effect(Some(mesh_id));
+    e.pick_mesh_mode(MeshMode::Transform);
+    let shown = |e: &Editor, i: usize| {
+        let p = e.mesh_gizmo().unwrap().points[i];
+        Vec2::new(p.x, p.y)
+    };
+    // the middle point dragged 110 px up the screen, a corner up and right
+    for (i, by) in [(4usize, Vec2::new(0.0, -110.0)), (1, Vec2::new(60.0, -60.0))] {
+        let from = shown(&e, i);
+        let to = from + by;
+        assert!(e.stroke_begin(from, 1.0));
+        let mut worst = 0.0f32;
+        for k in 1..=4 {
+            let finger = from.lerp(to, k as f32 / 4.0);
+            e.stroke_to(finger, 1.0);
+            worst = worst.max(shown(&e, i).distance(finger));
+        }
+        e.stroke_end();
+        let off = shown(&e, i).distance(to);
+        println!(
+            "point {i} dragged by {by:?}: {off:.4} px from the finger at the end, {worst:.4} px at worst on the way"
+        );
+        assert!(off < 0.05 && worst < 0.05, "point {i}: {off} px off at the end, {worst} at worst");
+    }
+}
+
 /// The canvas of [`checked`], whole.
 const PAGE: tooncraft_engine::geom::IRect = tooncraft_engine::geom::IRect { x0: 0, y0: 0, x1: 400, y1: 300 };
 

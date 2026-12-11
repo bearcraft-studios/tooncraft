@@ -118,6 +118,36 @@ pub(crate) struct MeshToolState {
     press: Option<MeshPress>,
 }
 
+/// The place bend `bend` takes to `p` (both the layer's space), found by Newton's steps from
+/// `from` (where the point is keyed now: the finger starts on it): the bend is smooth, and near
+/// a bone's turn and move, so a few steps land within a thousandth of a pixel. `p` itself if the
+/// bend can't be followed back.
+fn unbent(bend: &tooncraft_engine::bones::bind::Bend, p: Vec2, from: Vec2) -> Vec2 {
+    let at = |q: Vec2| bend.point(q).unwrap_or(q);
+    let mut q = from;
+    for _ in 0..16 {
+        let off = at(q) - p;
+        if off.length() < 1e-3 {
+            return q;
+        }
+        // the bend's slope round `q`, across and down
+        let h = 0.5;
+        let dx = (at(q + Vec2::new(h, 0.0)) - at(q - Vec2::new(h, 0.0))) * (0.5 / h);
+        let dy = (at(q + Vec2::new(0.0, h)) - at(q - Vec2::new(0.0, h))) * (0.5 / h);
+        let det = dx.x * dy.y - dy.x * dx.y;
+        let step = if det.abs() > 1e-6 {
+            Vec2::new((dy.y * off.x - dy.x * off.y) / det, (dx.x * off.y - dx.y * off.x) / det)
+        } else {
+            off
+        };
+        q = q - step;
+        if !q.is_finite() {
+            return p;
+        }
+    }
+    if (at(q) - p).length() < 0.5 { q } else { p }
+}
+
 impl Editor {
     // ---- the mesh ----
 
@@ -387,12 +417,20 @@ impl Editor {
     }
 
     /// Point `i` taken to `p` (the layer's space): keyed at the frame while effects show (a first
-    /// key on the first frame holding where it rests, as Settings says), else where it rests.
+    /// key on the first frame holding where it rests, as Settings says), else where it rests. While
+    /// bones bend the mesh it is keyed where their bend takes it to `p`, so it shows under the finger.
     fn move_mesh_point(&mut self, host: MeshHost, i: usize, p: Vec2) -> bool {
         let local = self.effect_frame(host.row);
         let shown = self.effects_shown();
         let first = self.first_frame_key;
         let easing = self.default_easing.clone();
+        let p = match (shown, self.mesh_bent_by_bones(host)) {
+            (true, Some(bend)) => {
+                let keyed = self.mesh_of(host).and_then(|(m, keys, _)| m.shown(keys, local).get(i).copied());
+                unbent(&bend, p, keyed.unwrap_or(p))
+            }
+            _ => p,
+        };
         self.edit_mesh(host, |m, keys| {
             let Some(rest) = m.points.get(i).copied() else { return false };
             if !shown {
