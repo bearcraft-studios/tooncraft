@@ -573,6 +573,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         state.animation_tracks_open = false;
         state.timeline_hidden_tracks.clear();
         state.animation_tracks_scroll = 0.0;
+        state.animation_tracks_dragging = false;
     }
     let key_rows = if tl.keyframe_mode { session.key_lines() } else { 0 };
     let timeline_h = if state.fullscreen {
@@ -1931,13 +1932,13 @@ pub(crate) fn interface_shortcut(session: &Session, state: &mut UiState, shortcu
             state.clip_library.open(session);
             state.popover = Some(Popover::Library);
         }
-        tooncraft_core::Shortcut::EditDrawingGuides => state.properties_open = true,
+        tooncraft_core::Shortcut::EditDrawingGuides => { state.animation_tracks_open = false; state.properties_open = true; },
         tooncraft_core::Shortcut::ColourPicker => {
             state.popover = Some(Popover::Colour);
             state.popover_anchor = state.colour_anchor;
         }
-        tooncraft_core::Shortcut::DrawingLayerList => state.layers_open = !state.layers_open,
-        tooncraft_core::Shortcut::Properties => state.properties_open = !state.properties_open,
+        tooncraft_core::Shortcut::DrawingLayerList => { state.animation_tracks_open = false; state.layers_open = !state.layers_open; },
+        tooncraft_core::Shortcut::Properties => { state.animation_tracks_open = false; state.properties_open = !state.properties_open; },
         tooncraft_core::Shortcut::CloseMenu => close_top_menu(state),
         _ => {}
     }
