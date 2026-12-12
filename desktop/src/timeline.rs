@@ -150,7 +150,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     };
     let map_source_y = |y: f32| {
         let source_index = source_tops.iter().rposition(|top| y >= *top).unwrap_or(0).min(source_tl.rows.len());
-        let source_top = source_tops[source_index];
+        let source_top = source_tops.get(source_index).copied().unwrap_or(0.0);
         let display_index = if let Some(row) = source_tl.rows.get(source_index) {
             tl.rows.iter().position(|shown| shown.id == row.id).unwrap_or(tl.rows.len())
         } else {
