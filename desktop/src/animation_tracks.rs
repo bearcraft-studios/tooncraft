@@ -59,9 +59,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         let top = area.top(view.as_ref(), i, i as f32 * chrome::PANEL_ROW);
         Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW))
     };
-    let visible_rows: Vec<Option<Rect>> = rows.iter().enumerate().map(|(i, row)| {
+    let visible_rows: Vec<Option<Rect>> = rows.iter().enumerate().map(|(i, _)| {
         let r = row_at(i).intersect(list);
-        (r.height() > 0.0 && !row.camera && !row.transform_layer && !row.video && !row.sound).then_some(r)
+        (r.height() > 0.0).then_some(r)
     }).collect();
 
     let mut blocked = Vec::new();
