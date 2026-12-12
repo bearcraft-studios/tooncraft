@@ -71,7 +71,8 @@ pub fn web_card(ui: &mut Ui, plugins: &Plugins, at: Pos2) -> bool {
     let width = 320.0;
     let area = egui::Area::new(ui.scope_id().with("plugin web card"))
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(at.x - width, at.y));
+        .default_pos(pos2(at.x - width, at.y))
+        .movable(true);
     let mut done = false;
     area.show(ui.ctx(), |ui| {
         frame().show(ui, |ui| {
