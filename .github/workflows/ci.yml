@@ -54,6 +54,23 @@ jobs:
         if: steps.fmt.outcome == 'failure'
         run: exit 1
 
+  windows:
+    name: Windows x64 (Clippy)
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-windows-x64
+      - name: Clippy for Windows x64
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
   # The code only a Mac builds (its fonts, help pages and log folder), checked on a Mac with Apple's
   # compiler: the plugins' compiler builds a small C part of its own for every Unix target, which a
   # Linux runner can't make for the Mac. Never in a private copy, where a Mac's minutes cost ten
