@@ -74,7 +74,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     }
     let pointer_in_list = ui.input(|input| input.pointer.interact_pos()).is_some_and(|at| list.contains(at));
     let owned_press = state.animation_tracks_dragging;
-    if pointer_in_list || owned_press {
+    if owned_press || (pointer_in_list && state.list_press.is_none()) {
         let had_press = state.list_press.is_some();
         let picked = area.input(ui, session, state, &visible_rows, &blocked);
         if !had_press && state.list_press.is_some() { state.animation_tracks_dragging = true; }
