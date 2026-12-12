@@ -264,6 +264,33 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         } else {
             session.select_layer(row.index);
         }
+    } else if !state.animation_tracks_dragging && !state.timeline_hidden_tracks.is_empty() {
+        // With display-only hidden rows, the companion panel owns reordering. Keep ordinary
+        // timeline row selection and menus working here without sending compressed indices to
+        // the core's full Rows list.
+        for (i, header) in headers.iter().enumerate() {
+            let Some(header) = header else { continue };
+            let Some(row) = tl.rows.get(i) else { continue };
+            let hit = header.intersect(rows);
+            if hit.height() <= 0.0 || out.contains(&i)
+                || state.renaming_row.as_ref().is_some_and(|(index, _)| *index == row.index as usize)
+            { continue; }
+            let response = ui.interact(hit, ui.scope_id().with(("filtered timeline row", row.id)), Sense::click());
+            if response.clicked()
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let eye = eye_rect(*header);
+                let disclosure = row.group.then(|| crate::layers::disclosure_rect(*header, indent(i)));
+                if eye.contains(pointer) || disclosure.is_some_and(|r| r.contains(pointer)) { continue; }
+                if row.selected {
+                    state.popover = Some(Popover::RowMenu);
+                    state.menu_row = row.index as usize;
+                    state.popover_anchor = pos2(header.left() + 110.0, header.top());
+                } else {
+                    session.select_layer(row.index);
+                }
+            }
+        }
     }
     // the paper's header: a tap selects the paper's row, a second opens its menu (it can't be
     // lifted; its eye is a button of its own; a name being typed takes its own presses)
@@ -813,7 +840,7 @@ fn key_rows(
 ) {
     let fw = tl.frame_width;
     for (k, row) in keys.iter().enumerate() {
-        if !tl.rows.iter().any(|shown| shown.index == row.block) { continue; }
+        if row.block != tl.paper_index && !tl.rows.iter().any(|shown| shown.index == row.block) { continue; }
         let y = block_top(row.block) + row.line as f32 * chrome::KEY_ROW;
         let band = |top: f32| {
             Rect::from_min_size(
