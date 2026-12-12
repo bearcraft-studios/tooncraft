@@ -1,3 +1,4 @@
+# GitHub Actions workflow registration refresh.
 # Releases and test builds of every platform.
 #
 # A release: push a version tag (`git tag v<version> <commit> && git push origin v<version>`), or
