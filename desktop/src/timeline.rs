@@ -82,7 +82,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let scroll_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
     let d = ui.input(|i| i.smooth_scroll_delta);
     // (or a finger's press on the layer column moved up or down before the hold lifts its row)
-    state.timeline_vscroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
+    if !state.animation_tracks_dragging {
+        state.timeline_vscroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
+    }
     // every scroll of the frames stops at the content's end: the scene's frames (or those in view)
     // and room for 40 more (the core's reach)
     let kept = |v: f32| chrome::timeline_scroll_kept(v, tl.frame_width, tl.length, cells.width());
@@ -105,7 +107,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         state.timeline_followed = Some(tl.frame);
     }
     // (a row's drag held near the rows' top or bottom scrolls them: they follow)
-    if let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::Rows) {
+    if !state.animation_tracks_dragging
+        && let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::Rows)
+    {
         state.timeline_vscroll = s;
     }
     state.timeline_vscroll = chrome::rows_scroll(state.timeline_vscroll, row_count, lines, rows.height());
@@ -217,7 +221,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         visible: rows.height(),
         scrolled: vs,
     };
-    let view = area.view(ui, session);
+    let view = if state.animation_tracks_dragging { None } else { area.view(ui, session) };
     let header_at = |i: usize| {
         let top = area.top(view.as_ref(), i, y_of(i) - top0);
         Rect::from_min_size(pos2(rect.left(), top), vec2(chrome::LAYER_COLUMN, chrome::TIMELINE_ROW))
@@ -246,7 +250,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     }
     // (only what shows of a row takes a press)
     let pressable: Vec<Option<Rect>> = headers.iter().map(|h| h.map(|r| r.intersect(rows))).collect();
-    if state.timeline_hidden_tracks.is_empty()
+    if !state.animation_tracks_dragging
+        && state.timeline_hidden_tracks.is_empty()
         && let Some(i) = area.input(ui, session, state, &pressable, &blocked)
         && let Some(row) = tl.rows.get(i)
     {
