@@ -1,0 +1,140 @@
+//! Companion panel for animation tracks. Its eye is deliberately display-only: it hides a
+//! track's row and keyframe lanes in the main timeline without changing stage visibility or data.
+
+use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
+use tooncraft_core::{LayerList, Session, TimelineInfo, chrome};
+
+use crate::icons::Icon;
+use crate::reorder::ListArea;
+use crate::ui::{Popover, UiState, c, icon_button, label, theme};
+
+pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl: &TimelineInfo) {
+    let p = ui.painter().clone();
+    p.rect_filled(panel, 0, c(theme().background1));
+    p.text(
+        pos2(panel.left() + 15.5, panel.top() + chrome::PANEL_HEADER / 2.0),
+        Align2::LEFT_CENTER,
+        "Animation Layers",
+        crate::ui::semibold(20.5),
+        c(theme().panel_title),
+    );
+
+    let add = Rect::from_min_size(
+        pos2(panel.left() + chrome::PANEL_ADD_X, panel.top()),
+        vec2(chrome::BUTTON, chrome::BUTTON),
+    );
+    if icon_button(ui, add, Icon::Add, false, true, "add animation track").clicked() {
+        state.popover = Some(Popover::AddRowMenu);
+        state.popover_anchor = pos2(add.center().x, add.top());
+    }
+
+    let list_top = panel.top() + chrome::PANEL_HEADER;
+    let list = Rect::from_min_max(pos2(panel.left(), list_top), panel.max);
+    let rows = &tl.rows;
+    let content = rows.len() as f32 * chrome::PANEL_ROW;
+    let mut scroll = state.animation_tracks_scroll
+        - crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
+    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
+        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    if let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::Rows) {
+        scroll = s;
+    }
+    let scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
+    state.animation_tracks_scroll = scroll;
+
+    let area = ListArea {
+        list: LayerList::Rows,
+        origin: pos2(panel.left(), list_top - scroll),
+        width: chrome::PANEL_WIDTH,
+        visible: list.height().max(0.0),
+        scrolled: scroll,
+    };
+    let view = area.view(ui, session);
+    let row_at = |i: usize| {
+        let top = area.top(view.as_ref(), i, i as f32 * chrome::PANEL_ROW);
+        Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW))
+    };
+    let visible_rows: Vec<Option<Rect>> = rows.iter().enumerate().map(|(i, row)| {
+        let r = row_at(i).intersect(list);
+        (r.height() > 0.0 && !row.camera && !row.transform_layer && !row.video && !row.sound).then_some(r)
+    }).collect();
+
+    let mut blocked = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if visible_rows[i].is_none() { continue; }
+        blocked.push(track_eye_rect(row_at(i)));
+        if row.group {
+            blocked.push(crate::layers::disclosure_rect(row_at(i), chrome::list_indent(row.depth, rows.iter().map(|r| r.depth).max().unwrap_or(0), chrome::PANEL_WIDTH)));
+        }
+    }
+    if let Some(i) = area.input(ui, session, state, &visible_rows, &blocked)
+        && let Some(row) = rows.get(i)
+    {
+        if row.selected {
+            state.menu_row = row.index as usize;
+            state.popover = Some(Popover::RowMenu);
+            state.popover_anchor = pos2(row_at(i).left() + 110.0, row_at(i).top());
+        } else {
+            session.select_layer(row.index);
+        }
+    }
+
+    let deepest = rows.iter().map(|r| r.depth).max().unwrap_or(0);
+    let p = p.with_clip_rect(list.intersect(p.clip_rect()));
+    let out = crate::reorder::rows_out(ui, session, LayerList::Rows);
+    let swipe = crate::reorder::swipe_views(ui, session);
+    for (i, row) in rows.iter().enumerate() {
+        let Some(_) = visible_rows[i] else { continue };
+        if out.contains(&i) { continue; }
+        let rect = row_at(i);
+        let indent = chrome::list_indent(row.depth, deepest, chrome::PANEL_WIDTH);
+        let under = if row.selected { theme().row_selected } else if row.secondary { theme().row_secondary } else { theme().row };
+        let boxed = rect.with_min_x(rect.left() + indent);
+        p.rect_filled(boxed, 0, c(theme().background3));
+        p.rect_filled(boxed, chrome::ROW_RADIUS, c(under));
+
+        let mut shift = 0.0;
+        if row.clipped {
+            crate::layers::clip_arrow(&p, rect.translate(vec2(indent, 0.0)));
+            shift += chrome::CLIP_SHIFT;
+        }
+        if row.group {
+            let disclosure = crate::layers::disclosure_rect(rect.translate(vec2(indent + shift, 0.0)), 0.0);
+            crate::layers::disclosure(&p, disclosure, row.collapsed, under);
+            if ui.interact(disclosure, ui.scope_id().with(("animation track group", row.id)), Sense::click()).clicked() {
+                session.set_group_collapsed(LayerList::Rows, row.index, !row.collapsed);
+            }
+            shift += chrome::GROUP_SHIFT;
+        }
+        label(&p, pos2(rect.left() + indent + 14.0 + shift, rect.center().y), Align2::LEFT_CENTER, &row.name, 15.0, c(crate::ui::ink_on(under)));
+
+        let eye = track_eye_rect(rect);
+        let hidden = state.timeline_hidden_tracks.contains(&row.id);
+        let icon = if hidden { Icon::EyeClosed } else { Icon::Eye };
+        if crate::ui::row_icon_button(ui, &p, eye, (icon, crate::ui::ink_on(under), under), &format!("timeline-only eye {}", row.id)).clicked() {
+            if hidden {
+                state.timeline_hidden_tracks.remove(&row.id);
+            } else {
+                state.timeline_hidden_tracks.insert(row.id);
+            }
+        }
+        let (offset, actions) = crate::reorder::shift_of(view.as_ref(), &swipe, LayerList::Rows, i);
+        if offset < 0.0 {
+            crate::reorder::action_strip(&p, rect, offset, &actions);
+        }
+    }
+    if let Some(v) = &view
+        && let Some((rect, painter)) = area.preview(ui, v)
+        && let Some(row) = rows.get(v.index as usize)
+    {
+        let under = if row.selected { theme().row_selected } else { theme().row };
+        painter.rect_filled(rect, chrome::ROW_RADIUS, c(under));
+        label(&painter, pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, &row.name, 15.0, c(crate::ui::ink_on(under)));
+        crate::reorder::count_badge(&painter, rect, v.count);
+    }
+}
+
+fn track_eye_rect(row: Rect) -> Rect {
+    Rect::from_center_size(pos2(row.right() - 23.0, row.center().y), vec2(38.0, 38.0))
+}
