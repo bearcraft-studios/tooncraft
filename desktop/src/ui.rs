@@ -112,6 +112,8 @@ pub struct UiState {
     pub timeline_hidden_tracks: std::collections::HashSet<u64>,
     /// Scroll position of the Animation Layers companion panel.
     pub animation_tracks_scroll: f32,
+    /// A row drag currently owned by the companion panel rather than the main timeline.
+    pub animation_tracks_dragging: bool,
     /// The scenes opened from the scenes popover so far (each one closes the panels).
     pub scene_openings: u64,
     /// The Properties panel shows the drawing layer (0) or its animation layer (1).
