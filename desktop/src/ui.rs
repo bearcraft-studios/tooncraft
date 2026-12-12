@@ -519,6 +519,22 @@ pub fn icon_button_lit(
     response
 }
 
+/// A dedicated launcher for the Animation Layers companion panel: three tracks with key markers.
+pub fn animation_tracks_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let p = ui.painter();
+    if on { highlight_in(p, rect, theme().highlight); }
+    let colour = c(if on { theme().selected_foreground } else { theme().icon });
+    let x0 = rect.center().x - 11.0;
+    let x1 = rect.center().x + 11.0;
+    for (row, marker) in [5.0_f32, 15.0, 9.0].into_iter().enumerate() {
+        let y = rect.center().y + (row as f32 - 1.0) * 7.0;
+        p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.7, colour));
+        p.circle_filled(pos2(x0 + marker, y), 2.5, colour);
+    }
+    response
+}
+
 const TOOL_ICONS: [(Tool, Icon); 9] = [
     (Tool::Pointer, Icon::Pointer),
     (Tool::Selection, Icon::Selection),
@@ -1272,7 +1288,7 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
         state.properties_open = !state.properties_open;
         state.animation_tracks_open = false;
     }
-    if icon_button(ui, button(3.0), Icon::Keyframe, state.animation_tracks_open, true, "animation tracks").clicked() {
+    if animation_tracks_button(ui, button(3.0), state.animation_tracks_open, "animation tracks").clicked() {
         state.animation_tracks_open = !state.animation_tracks_open;
         if state.animation_tracks_open { state.layers_open = false; state.properties_open = false; }
     }
