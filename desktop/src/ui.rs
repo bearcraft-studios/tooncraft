@@ -106,6 +106,12 @@ pub struct UiState {
     pub labels: bool,
     pub fullscreen: bool,
     pub layers_open: bool,
+    /// The companion animation-track panel (its eye hides timeline rows only).
+    pub animation_tracks_open: bool,
+    /// Animation tracks hidden from the main timeline only; never stage visibility or project data.
+    pub timeline_hidden_tracks: std::collections::HashSet<u64>,
+    /// Scroll position of the Animation Layers companion panel.
+    pub animation_tracks_scroll: f32,
     /// The scenes opened from the scenes popover so far (each one closes the panels).
     pub scene_openings: u64,
     /// The Properties panel shows the drawing layer (0) or its animation layer (1).
@@ -562,6 +568,9 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         state.scene_openings = tl.scene_openings;
         state.layers_open = false;
         state.properties_open = false;
+        state.animation_tracks_open = false;
+        state.timeline_hidden_tracks.clear();
+        state.animation_tracks_scroll = 0.0;
     }
     let key_rows = if tl.keyframe_mode { session.key_lines() } else { 0 };
     let timeline_h = if state.fullscreen {
@@ -612,7 +621,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         );
         Rect::from_min_size(pos2(screen.left() + sides.panel_x, r.top()), r.size())
     };
-    let docked = (state.layers_open || state.properties_open) && !state.fullscreen;
+    let docked = (state.layers_open || state.properties_open || state.animation_tracks_open) && !state.fullscreen;
     if docked {
         covered.push(panel);
     }
@@ -700,6 +709,9 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         right_bar(ui, session, state, right, &tools);
         if state.layers_open {
             crate::layers::show(ui, session, state, layers_part);
+        }
+        if state.animation_tracks_open {
+            crate::animation_tracks::show(ui, session, state, panel, &tl);
         }
         if state.properties_open {
             crate::properties::show(ui, session, state, properties_part);
@@ -1251,18 +1263,24 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
     }
     if icon_button(ui, button(1.0), Icon::Layers, state.layers_open, true, "layers").clicked() {
         state.layers_open = !state.layers_open;
+        state.animation_tracks_open = false;
     }
     if icon_button(ui, button(2.0), Icon::Properties, state.properties_open, true, "properties").clicked() {
         state.properties_open = !state.properties_open;
+        state.animation_tracks_open = false;
+    }
+    if icon_button(ui, button(3.0), Icon::Keyframe, state.animation_tracks_open, true, "animation tracks").clicked() {
+        state.animation_tracks_open = !state.animation_tracks_open;
+        if state.animation_tracks_open { state.layers_open = false; state.properties_open = false; }
     }
     // the trash: the effect selected in the open Properties panel, else the drawing
     let shown = state.properties_open.then_some(state.properties_tab == 1);
     let trash = session.trash_shown(shown);
-    if trash && icon_button(ui, button(3.0), Icon::Trash, false, true, "delete").clicked() {
+    if trash && icon_button(ui, button(4.0), Icon::Trash, false, true, "delete").clicked() {
         session.trash(shown);
     }
     // with a selection, the button letting it go, below the trash
-    let slot = if trash { 4.0 } else { 3.0 };
+    let slot = if trash { 5.0 } else { 4.0 };
     if session.has_selection()
         && icon_button(ui, button(slot), Icon::ClearSelection, false, true, "clear selection").clicked()
     {
