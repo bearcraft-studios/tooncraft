@@ -114,7 +114,7 @@ pub struct UiState {
     pub animation_tracks_scroll: f32,
     /// A row drag currently owned by the companion panel rather than the main timeline.
     pub animation_tracks_dragging: bool,
-    /// User-arranged order of the three panel launcher icons (Layers, Properties, Animation).
+    /// User-arranged order of the two right-bar panel launcher icons (Layers, Animation).
     pub panel_launcher_order: Vec<u8>,
     /// The panel launcher currently being dragged, by its stable kind id.
     pub panel_launcher_drag: Option<u8>,
@@ -534,19 +534,49 @@ fn panel_launcher_icon_button(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, id:
     response
 }
 
-/// A dedicated launcher for the Animation Layers companion panel: three tracks with key markers.
+/// Draws three offset layer sheets. The strongest sheet is at the bottom for Animation
+/// Layers (vertical stack), and at the right for Drawing Layers (horizontal stack).
+fn draw_panel_layers_icon(p: &egui::Painter, rect: Rect, on: bool, vertical: bool) {
+    let base = c(if on { theme().selected_foreground } else { theme().icon });
+    let centre = rect.center();
+    for index in 0..3 {
+        let strength = match index { 0 => 0.30, 1 => 0.62, _ => 1.0 };
+        let offset = (index as f32 - 1.0) * 7.0;
+        let shift = if vertical { vec2(0.0, offset) } else { vec2(offset, 0.0) };
+        let sheet = centre + shift;
+        let colour = base.gamma_multiply(strength);
+        let top = sheet.y - 4.5;
+        let bottom = sheet.y + 4.5;
+        let left = sheet.x - 10.0;
+        let right = sheet.x + 10.0;
+        let points = [
+            pos2(left, sheet.y),
+            pos2(sheet.x, top),
+            pos2(right, sheet.y),
+            pos2(sheet.x, bottom),
+            pos2(left, sheet.y),
+        ];
+        for edge in points.windows(2) {
+            p.line_segment([edge[0], edge[1]], Stroke::new(1.8, colour));
+        }
+    }
+}
+
+/// Launcher for the Animation Layers panel: sheets stacked top-to-bottom, strongest at the bottom.
 pub fn animation_tracks_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
     let p = ui.painter();
     if on { highlight_in(p, rect, theme().highlight); }
-    let colour = c(if on { theme().selected_foreground } else { theme().icon });
-    let x0 = rect.center().x - 11.0;
-    let x1 = rect.center().x + 11.0;
-    for (row, marker) in [5.0_f32, 15.0, 9.0].into_iter().enumerate() {
-        let y = rect.center().y + (row as f32 - 1.0) * 7.0;
-        p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.7, colour));
-        p.circle_filled(pos2(x0 + marker, y), 2.5, colour);
-    }
+    draw_panel_layers_icon(p, rect, on, true);
+    response
+}
+
+/// Launcher for Drawing Layers: sheets sliding left-to-right, strongest at the right.
+fn drawing_layers_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    let p = ui.painter();
+    if on { highlight_in(p, rect, theme().highlight); }
+    draw_panel_layers_icon(p, rect, on, false);
     response
 }
 
@@ -1242,9 +1272,15 @@ fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> BarSlide {
 }
 
 fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, current: Option<Tool>) {
+    // Properties lives on the tool side, directly above the first (Transform/Pointer) tool.
+    let properties = Rect::from_min_size(bar.min, vec2(chrome::BUTTON, chrome::BUTTON));
+    if icon_button(ui, properties, Icon::Properties, state.properties_open, true, "properties launcher").clicked() {
+        state.properties_open = !state.properties_open;
+        state.animation_tracks_open = false;
+    }
     for (i, (tool, icon)) in TOOL_ICONS.iter().enumerate() {
         let r = Rect::from_min_size(
-            pos2(bar.left(), bar.top() + i as f32 * chrome::BUTTON),
+            pos2(bar.left(), bar.top() + (i as f32 + 1.0) * chrome::BUTTON),
             vec2(chrome::BUTTON, chrome::BUTTON),
         );
         if icon_button(ui, r, *icon, current == Some(*tool), true, &format!("tool {i}")).clicked() {
@@ -1297,26 +1333,25 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
         state.popover_anchor = colour.center();
     }
     let mut order = state.panel_launcher_order.clone();
-    if order.len() != 3 || (0..3).any(|kind| !order.contains(&kind)) {
-        order = vec![0, 1, 2];
+    if order.len() != 2 || !order.contains(&0) || !order.contains(&2) {
+        order = vec![0, 2];
         state.panel_launcher_order = order.clone();
     }
-    for slot in 0..3 {
+    for slot in 0..2 {
         let kind = order[slot];
         let rect = button(slot as f32 + 1.0);
-        let response = match kind {
-            0 => panel_launcher_icon_button(ui, rect, Icon::Layers, state.layers_open, "layers launcher"),
-            1 => panel_launcher_icon_button(ui, rect, Icon::Properties, state.properties_open, "properties launcher"),
-            _ => animation_tracks_button(ui, rect, state.animation_tracks_open, "animation tracks launcher"),
+        let response = if kind == 0 {
+            drawing_layers_button(ui, rect, state.layers_open, "layers launcher")
+        } else {
+            animation_tracks_button(ui, rect, state.animation_tracks_open, "animation tracks launcher")
         };
         if response.clicked() && !response.dragged() {
-            match kind {
-                0 => { state.layers_open = !state.layers_open; state.animation_tracks_open = false; }
-                1 => { state.properties_open = !state.properties_open; state.animation_tracks_open = false; }
-                _ => {
-                    state.animation_tracks_open = !state.animation_tracks_open;
-                    if state.animation_tracks_open { state.layers_open = false; state.properties_open = false; }
-                }
+            if kind == 0 {
+                state.layers_open = !state.layers_open;
+                state.animation_tracks_open = false;
+            } else {
+                state.animation_tracks_open = !state.animation_tracks_open;
+                if state.animation_tracks_open { state.layers_open = false; }
             }
         }
         if response.drag_started() { state.panel_launcher_drag = Some(kind); }
@@ -1324,9 +1359,9 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
             if response.dragged()
                 && let Some(pointer) = response.interact_pointer_pos()
                 && pointer.y >= bar.top() + chrome::BUTTON
-                && pointer.y < bar.top() + 4.0 * chrome::BUTTON
+                && pointer.y < bar.top() + 3.0 * chrome::BUTTON
             {
-                let target = (((pointer.y - bar.top()) / chrome::BUTTON).floor() as isize - 1).clamp(0, 2) as usize;
+                let target = (((pointer.y - bar.top()) / chrome::BUTTON).floor() as isize - 1).clamp(0, 1) as usize;
                 if let Some(from) = order.iter().position(|&item| item == kind)
                     && from != target
                 {
@@ -1343,11 +1378,11 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
     // the trash: the effect selected in the open Properties panel, else the drawing
     let shown = state.properties_open.then_some(state.properties_tab == 1);
     let trash = session.trash_shown(shown);
-    if trash && icon_button(ui, button(4.0), Icon::Trash, false, true, "delete").clicked() {
+    if trash && icon_button(ui, button(3.0), Icon::Trash, false, true, "delete").clicked() {
         session.trash(shown);
     }
     // with a selection, the button letting it go, below the trash
-    let slot = if trash { 5.0 } else { 4.0 };
+    let slot = if trash { 4.0 } else { 3.0 };
     if session.has_selection()
         && icon_button(ui, button(slot), Icon::ClearSelection, false, true, "clear selection").clicked()
     {
