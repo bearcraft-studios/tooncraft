@@ -222,8 +222,7 @@ impl Editor {
             && self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| !l.effects.is_empty())
     }
 
-    /// Rasterize only the selected effect. Earlier effects on the same layer are baked as
-    /// prerequisites so the visible result is unchanged; later effects remain live and editable.
+    /// Rasterize only the selected effect; every other effect remains live and editable.
     pub fn rasterize_selected_effect(&mut self) -> bool {
         let Some(selected) = self.effect_pick else { return false };
         if !self.can_rasterize_effects() || self.refuse_row_edit() {
@@ -253,9 +252,11 @@ impl Editor {
             let end = if d.layers[index].is_group() { block_end(&d.layers, index) } else { index + 1 };
             let Some(mut run) = d.layers.get(index..end).map(<[_]>::to_vec) else { return false };
             let Some(like) = run.first().cloned() else { return false };
-            let remaining = like.effects.get(effect_index + 1..).unwrap_or_default().to_vec();
+            let Some(selected_effect) = like.effects.get(effect_index).cloned() else { return false };
+            let remaining: Vec<_> = like.effects.iter().filter(|fx| fx.id != selected).cloned().collect();
             if let Some(root) = run.first_mut() {
-                root.effects.truncate(effect_index + 1);
+                root.effects.clear();
+                root.effects.push(selected_effect);
             }
             for child in run.iter_mut().skip(1) {
                 child.effects.clear();

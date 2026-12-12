@@ -85,7 +85,14 @@ pub fn row_icon_button(
     id: &str,
 ) -> egui::Response {
     let response = ui.interact(rect.intersect(p.clip_rect()), ui.scope_id().with(id), Sense::click());
-    icons::draw_on(p, rect, icon, c(colour), c(under));
+    let hover = ui.ctx().animate_bool(response.id.with("hover transition"), response.hovered());
+    let pressed = response.is_pointer_button_down_on();
+    let strength = hover.max(if pressed { 0.7 } else { 0.0 });
+    if strength > 0.0 {
+        p.rect_filled(rect, 8, c(theme().highlight).gamma_multiply(strength * 0.22));
+    }
+    let glyph = if pressed { rect.shrink(1.0) } else { rect.expand(hover * 1.5) };
+    icons::draw_on(p, glyph.intersect(p.clip_rect()), icon, c(colour), c(under));
     response
 }
 
@@ -514,8 +521,10 @@ pub fn icon_button_lit(
     let response = ui.interact(rect, ui.scope_id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     let hover = ui.ctx().animate_bool(response.id.with("hover transition"), response.hovered() && enabled);
-    if hover > 0.0 {
-        p.rect_filled(rect, CornerRadius::same(8), c(lit).gamma_multiply(hover * 0.10));
+    let pressed = response.is_pointer_button_down_on();
+    if hover > 0.0 || pressed {
+        let strength = hover.max(if pressed { 0.75 } else { 0.0 });
+        p.rect_filled(rect.expand(hover * 1.5), CornerRadius::same(8), c(lit).gamma_multiply(strength * 0.24));
     }
     if on {
         highlight_in(p, rect, lit);
@@ -528,7 +537,8 @@ pub fn icon_button_lit(
         c(theme().icon)
     };
     let under = c(if on { lit } else { theme().background2 });
-    icons::draw_on(p, rect, icon, colour, under);
+    let glyph = if pressed { rect.shrink(1.0) } else { rect.expand(hover * 1.8) };
+    icons::draw_on(p, glyph, icon, colour, under);
     response
 }
 
@@ -552,8 +562,13 @@ fn draw_panel_layers_icon(p: &egui::Painter, rect: Rect, on: bool, vertical: boo
 pub fn animation_tracks_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
     let p = ui.painter();
+    let hover = ui.ctx().animate_bool(response.id.with("hover transition"), response.hovered());
     if on { highlight_in(p, rect, theme().highlight); }
-    draw_panel_layers_icon(p, rect, on, true);
+    if hover > 0.0 || response.is_pointer_button_down_on() {
+        let strength = hover.max(if response.is_pointer_button_down_on() { 0.7 } else { 0.0 });
+        p.rect_filled(rect.expand(hover), 8, c(theme().highlight).gamma_multiply(strength * 0.22));
+    }
+    draw_panel_layers_icon(p, rect.expand(hover * 1.5), on, true);
     response
 }
 
@@ -561,8 +576,13 @@ pub fn animation_tracks_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> e
 fn drawing_layers_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
     let p = ui.painter();
+    let hover = ui.ctx().animate_bool(response.id.with("hover transition"), response.hovered());
     if on { highlight_in(p, rect, theme().highlight); }
-    draw_panel_layers_icon(p, rect, on, false);
+    if hover > 0.0 || response.is_pointer_button_down_on() {
+        let strength = hover.max(if response.is_pointer_button_down_on() { 0.7 } else { 0.0 });
+        p.rect_filled(rect.expand(hover), 8, c(theme().highlight).gamma_multiply(strength * 0.22));
+    }
+    draw_panel_layers_icon(p, rect.expand(hover * 1.5), on, false);
     response
 }
 
@@ -705,14 +725,24 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     let alert_up = session.scaling_prompt().is_some() || state.backup_notice.is_some();
     let backup = crate::backup::tick(ui, session, alert_up, 0.0).filter(|_| !state.fullscreen);
     covered.extend(backup.as_ref().map(|b| crate::backup::card_rect(screen.min, b)));
-    let (layers_part, animation_tracks_part) = if state.layers_open && state.animation_tracks_open {
-        let split = panel.top() + panel.height() * 0.5;
+    // Animate the split from the panel edge so Animation Layers never paints outside its
+    // allocated region during the first frames (or while closing).
+    let animation_progress = ui.ctx().animate_bool(
+        ui.scope_id().with("animation layers panel reveal"),
+        state.animation_tracks_open,
+    );
+    let empty = Rect::from_min_max(panel.min, panel.min);
+    let (layers_part, animation_tracks_part) = if state.layers_open {
+        let split = panel.bottom() - panel.height() * 0.5 * animation_progress;
         (
             Rect::from_min_max(panel.min, pos2(panel.right(), split)),
             Rect::from_min_max(pos2(panel.left(), split), panel.max),
         )
+    } else if animation_progress > 0.0 {
+        let top = panel.bottom() - panel.height() * animation_progress;
+        (empty, Rect::from_min_max(pos2(panel.left(), top), panel.max))
     } else {
-        (panel, panel)
+        (empty, empty)
     };
     let properties_part = properties_panel;
     // the crop tool taken up (Settings › Info's Crop): its cards in the Properties panel
@@ -769,11 +799,17 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
             tool_bar(ui, session, state, left, (!tools.resting).then_some(tools.tool));
         }
         right_bar(ui, session, state, right, &tools);
-        if state.layers_open {
-            crate::layers::show(ui, session, state, layers_part);
+        if state.layers_open && layers_part.is_positive() {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(layers_part), |child| {
+                child.set_clip_rect(layers_part.intersect(child.clip_rect()));
+                crate::layers::show(child, session, state, layers_part);
+            });
         }
-        if state.animation_tracks_open {
-            crate::animation_tracks::show(ui, session, state, animation_tracks_part, &tl);
+        if (state.animation_tracks_open || animation_progress > 0.001) && animation_tracks_part.is_positive() {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(animation_tracks_part), |child| {
+                child.set_clip_rect(animation_tracks_part.intersect(child.clip_rect()));
+                crate::animation_tracks::show(child, session, state, animation_tracks_part, &tl);
+            });
         }
         if state.properties_open {
             crate::properties::show(ui, session, state, properties_part);

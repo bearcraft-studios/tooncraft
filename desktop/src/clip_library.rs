@@ -39,6 +39,9 @@ pub struct ClipLibraryUi {
     scroll: f32,
     /// A press closed a popover: until it is let go, it reaches nothing under it.
     swallow: bool,
+    /// The Library was drawn on this pass, and whether the current outside press began beside it.
+    drawn_pass: Option<u64>,
+    pressed_beside: bool,
     /// The clips' pictures as the core made them (away from this thread): each one's version and
     /// size, and the picture (none: nothing shows).
     thumbs: HashMap<u64, (u64, [u32; 2], Option<egui::TextureHandle>)>,
@@ -120,23 +123,50 @@ fn system_picker(photos: bool) -> Vec<ImportPath> {
 pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rect) -> bool {
     let z = tooncraft_core::library_sizes();
     let view = session.clip_library();
+    // Match the Settings card's dimensions, scaled so the Library occupies about 1.5 times
+    // its area. On smaller windows, keep the largest centred card that leaves a clear margin.
+    let viewport = screen;
+    let settings = tooncraft_core::settings_sheet_place(viewport.width(), viewport.height());
+    let base_width = if settings.card { settings.width } else { 700.0 };
+    let base_height = if settings.card { settings.height } else { 680.0 };
+    let scale = (1.5_f32).sqrt()
+        .min((viewport.width() * 0.90 / base_width).max(0.1))
+        .min((viewport.height() * 0.90 / base_height).max(0.1));
+    let screen = Rect::from_center_size(viewport.center(), vec2(base_width * scale, base_height * scale));
     // a name being typed takes Escape for itself (it ends there, the sheet stays)
     let was_renaming = st.renaming.is_some();
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("clip library"));
     let p = ui.ctx().layer_painter(layer);
-    p.rect_filled(screen, 0, crate::ui::shade(theme().dim));
+    p.rect_filled(viewport, 0, crate::ui::shade(theme().dim));
     let top = screen.top() + z.sheet_top + st.pull.max(0.0);
-    let sheet = Rect::from_min_max(pos2(screen.left(), top), pos2(screen.right(), screen.bottom().max(top)));
+    let sheet = screen;
     let r = z.sheet_radius as u8;
-    p.rect_filled(sheet, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, c(looks().background));
-    // everything under the sheet is out of reach
-    crate::ui::sink(ui, ui.scope_id().with("library sink"), screen);
+    p.rect_filled(sheet, CornerRadius::same(r), c(looks().background));
+    // everything under the centred Library card is out of reach
+    crate::ui::sink(ui, ui.scope_id().with("library sink"), viewport);
     let modal = st.sheet.is_some();
     if st.swallow && ui.input(|i| !i.pointer.any_down()) {
         st.swallow = false;
     }
     let blocked = modal || st.popover.is_some() || st.swallow;
     let mut close = false;
+    let pass = ui.ctx().cumulative_pass_nr();
+    let showing = st.drawn_pass.is_some_and(|p| p.saturating_add(1) == pass);
+    st.drawn_pass = Some(pass);
+    if !showing {
+        st.pressed_beside = false;
+    }
+    let (pressed, clicked, at) = ui.input(|i| {
+        (i.pointer.primary_pressed(), i.pointer.primary_clicked(), i.pointer.interact_pos())
+    });
+    let beside = at.is_some_and(|at| !sheet.contains(at));
+    if pressed && showing {
+        st.pressed_beside = beside;
+    }
+    if !blocked && clicked && beside && st.pressed_beside {
+        st.pressed_beside = false;
+        return false;
+    }
 
     // pulled down by the title's band far enough, it closes
     let head = Rect::from_min_size(pos2(screen.left(), top), vec2(screen.width() * 0.5, pj::HEADER));
