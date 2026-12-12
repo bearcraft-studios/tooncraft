@@ -75,7 +75,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     let mut blocked = Vec::new();
     let out = crate::reorder::rows_out(ui, session, LayerList::Rows);
     for (i, row) in rows.iter().enumerate() {
-        if visible_rows[i].is_none() { continue; }
+        if !visible_rows.get(i).is_some_and(Option::is_some) {
+            continue;
+        }
         // Keep the exposed action strip clickable. Like Drawing Layers, only block the eye and
         // disclosure controls while the row is in its normal, unswiped position.
         if !out.contains(&i) {
@@ -113,7 +115,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
     let swipe = crate::reorder::swipe_views(ui, session);
     for (i, row) in rows.iter().enumerate() {
-        let Some(_) = visible_rows[i] else { continue };
+        if !visible_rows.get(i).is_some_and(Option::is_some) {
+            continue;
+        }
         let rect = row_at(i);
         let (offset, actions) = crate::reorder::shift_of(view.as_ref(), &swipe, LayerList::Rows, i);
         if offset < 0.0 { crate::reorder::action_strip(&p, rect, offset, &actions); }
