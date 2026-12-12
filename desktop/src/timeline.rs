@@ -144,7 +144,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let source_index = if let Some(row) = tl.rows.get(display_index) {
             source_tl.rows.iter().position(|source| source.id == row.id).unwrap_or(source_tl.rows.len())
         } else { source_tl.rows.len() };
-        source_tops[source_index] + (y - tops[display_index])
+        source_tops.get(source_index).copied().unwrap_or(0.0)
+            + (y - tops.get(display_index).copied().unwrap_or(0.0))
     };
     let map_source_y = |y: f32| {
         let source_index = source_tops.iter().rposition(|top| y >= *top).unwrap_or(0).min(source_tl.rows.len());
@@ -152,7 +153,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let display_index = if let Some(row) = source_tl.rows.get(source_index) {
             tl.rows.iter().position(|shown| shown.id == row.id).unwrap_or(tl.rows.len())
         } else { tl.rows.len() };
-        tops[display_index] + (y - source_top)
+        tops.get(display_index).copied().unwrap_or(0.0) + (y - source_top)
     };
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max));
 
