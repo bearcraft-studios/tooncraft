@@ -66,7 +66,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // The companion panel's eye is a presentation filter only. Keep the source TimelineInfo
     // intact for core coordinates and operations; the display copy omits those rows and key lanes.
     let source_tl = tl;
-    let mut display_tl = source_tl.clone();
+    let mut display_tl = (*source_tl).clone();
     display_tl.rows.retain(|row| !state.timeline_hidden_tracks.contains(&row.id));
     let tl = &display_tl;
     // keyframe mode: the property rows of each row whose properties show (the selected one's, or
