@@ -61,9 +61,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     }).collect();
 
     let mut blocked = Vec::new();
+    let out = crate::reorder::rows_out(ui, session, LayerList::Rows);
     for (i, row) in rows.iter().enumerate() {
         if visible_rows[i].is_none() { continue; }
-        blocked.push(track_eye_rect(row_at(i)));
+        if out.contains(&i) { blocked.push(row_at(i)); }
+        if !row.camera && !row.transform_layer && !row.video && !row.sound {
+            blocked.push(track_eye_rect(row_at(i)));
+        }
         if row.group {
             blocked.push(crate::layers::disclosure_rect(row_at(i), chrome::list_indent(row.depth, rows.iter().map(|r| r.depth).max().unwrap_or(0), chrome::PANEL_WIDTH)));
         }
@@ -82,12 +86,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
 
     let deepest = rows.iter().map(|r| r.depth).max().unwrap_or(0);
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
-    let out = crate::reorder::rows_out(ui, session, LayerList::Rows);
     let swipe = crate::reorder::swipe_views(ui, session);
     for (i, row) in rows.iter().enumerate() {
         let Some(_) = visible_rows[i] else { continue };
-        if out.contains(&i) { continue; }
         let rect = row_at(i);
+        let (offset, actions) = crate::reorder::shift_of(view.as_ref(), &swipe, LayerList::Rows, i);
+        if offset < 0.0 { crate::reorder::action_strip(&p, rect, offset, &actions); }
+        let rect = rect.translate(vec2(offset, 0.0));
         let indent = chrome::list_indent(row.depth, deepest, chrome::PANEL_WIDTH);
         let under = if row.selected { theme().row_selected } else if row.secondary { theme().row_secondary } else { theme().row };
         let boxed = rect.with_min_x(rect.left() + indent);
@@ -109,6 +114,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         }
         label(&p, pos2(rect.left() + indent + 14.0 + shift, rect.center().y), Align2::LEFT_CENTER, &row.name, 15.0, c(crate::ui::ink_on(under)));
 
+        if !row.camera && !row.transform_layer && !row.video && !row.sound {
         let eye = track_eye_rect(rect);
         let hidden = state.timeline_hidden_tracks.contains(&row.id);
         let icon = if hidden { Icon::EyeClosed } else { Icon::Eye };
@@ -119,9 +125,6 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
                 state.timeline_hidden_tracks.insert(row.id);
             }
         }
-        let (offset, actions) = crate::reorder::shift_of(view.as_ref(), &swipe, LayerList::Rows, i);
-        if offset < 0.0 {
-            crate::reorder::action_strip(&p, rect, offset, &actions);
         }
     }
     if let Some(v) = &view
