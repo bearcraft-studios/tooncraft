@@ -31,7 +31,11 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     let list_top = panel.top() + chrome::PANEL_HEADER;
     let list = Rect::from_min_max(pos2(panel.left(), list_top), panel.max);
     let rows = &tl.rows;
-    let content = rows.len() as f32 * chrome::PANEL_ROW;
+    // Match the core Rows list geometry exactly (including keyframe-lane height) so dragging in
+    // this companion view uses the same reorder/group engine and target positions as the timeline.
+    let row_heights: Vec<f32> = rows.iter().map(|row| chrome::TIMELINE_ROW + row.key_lines as f32 * chrome::KEY_ROW).collect();
+    let row_tops: Vec<f32> = row_heights.iter().scan(0.0, |top, height| { let here = *top; *top += *height; Some(here) }).collect();
+    let content: f32 = row_heights.iter().sum();
     let mut scroll = state.animation_tracks_scroll;
     if state.animation_tracks_dragging {
         scroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
@@ -56,8 +60,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     };
     let view = state.animation_tracks_dragging.then(|| area.view(ui, session)).flatten();
     let row_at = |i: usize| {
-        let top = area.top(view.as_ref(), i, i as f32 * chrome::PANEL_ROW);
-        Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW))
+        let top = area.top(view.as_ref(), i, row_tops.get(i).copied().unwrap_or(content));
+        Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::TIMELINE_ROW))
     };
     let visible_rows: Vec<Option<Rect>> = rows.iter().enumerate().map(|(i, _)| {
         let r = row_at(i).intersect(list);
