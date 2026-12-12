@@ -534,20 +534,8 @@ fn draw_panel_layers_icon(p: &egui::Painter, rect: Rect, on: bool, vertical: boo
         let shift = if vertical { vec2(0.0, offset) } else { vec2(offset, 0.0) };
         let sheet = centre + shift;
         let colour = base.gamma_multiply(strength);
-        let top = sheet.y - 4.5;
-        let bottom = sheet.y + 4.5;
-        let left = sheet.x - 10.0;
-        let right = sheet.x + 10.0;
-        let points = [
-            pos2(left, sheet.y),
-            pos2(sheet.x, top),
-            pos2(right, sheet.y),
-            pos2(sheet.x, bottom),
-            pos2(left, sheet.y),
-        ];
-        for edge in points.windows(2) {
-            p.line_segment([edge[0], edge[1]], Stroke::new(1.8, colour));
-        }
+        let sheet_rect = Rect::from_center_size(sheet, vec2(15.0, 12.0));
+        p.rect_stroke(sheet_rect, 2, Stroke::new(1.8, colour), StrokeKind::Inside);
     }
 }
 
@@ -664,7 +652,8 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         let liquify = if tools.tool == Tool::Smudge { crate::liquify::button_rect(session, top) } else { None };
         covered.push(labels_tab(top, liquify.map_or(first, |r| r.left())));
     }
-    // left-handed, the bars change sides and the panel docks on the left (without the tab's room)
+    // Drawing Layers and Animation Layers dock opposite the tool bar. Properties docks on
+    // the tool side, so moving its launcher above Transform also moves the panel itself.
     let sides = tooncraft_core::appearance::editor_sides(screen.width(), session.appearance().left_handed);
     let panel = {
         let r = crate::layers::panel_rect(
@@ -674,17 +663,28 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         );
         Rect::from_min_size(pos2(screen.left() + sides.panel_x, r.top()), r.size())
     };
-    let docked = (state.layers_open || state.properties_open || state.animation_tracks_open) && !state.fullscreen;
-    if docked {
-        covered.push(panel);
-    }
-    // the canvas moves to the middle of the room beside the docked panel (while it fits there)
-    let column = if docked { chrome::PANEL_WIDTH * ppp } else { 0.0 };
-    if sides.left_handed {
-        session.set_panel_column(column, 0.0);
-    } else {
-        session.set_panel_column(0.0, column);
-    }
+    let properties_panel = {
+        let r = crate::layers::panel_rect(screen, timeline_h, 0.0);
+        let x = if sides.left_handed {
+            screen.right() - chrome::SIDE_BAR - chrome::PANEL_WIDTH
+        } else {
+            screen.left() + chrome::SIDE_BAR
+        };
+        Rect::from_min_size(pos2(x, r.top()), r.size())
+    };
+    let other_panel_open = state.layers_open || state.animation_tracks_open;
+    let properties_docked = state.properties_open && !state.fullscreen;
+    let other_docked = other_panel_open && !state.fullscreen;
+    if other_docked { covered.push(panel); }
+    if properties_docked { covered.push(properties_panel); }
+    // Each side gets its own docked column. Properties occupies the tool side; the layer panels
+    // occupy the opposite side, and both can remain open together.
+    let left_column = if sides.left_handed { other_docked } else { properties_docked };
+    let right_column = if sides.left_handed { properties_docked } else { other_docked };
+    session.set_panel_column(
+        if left_column { chrome::PANEL_WIDTH * ppp } else { 0.0 },
+        if right_column { chrome::PANEL_WIDTH * ppp } else { 0.0 },
+    );
     covered.extend(state.transform_menu);
     covered.extend(state.text_menu);
     // the colour picker floating as a panel
@@ -696,17 +696,8 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     let alert_up = session.scaling_prompt().is_some() || state.backup_notice.is_some();
     let backup = crate::backup::tick(ui, session, alert_up, 0.0).filter(|_| !state.fullscreen);
     covered.extend(backup.as_ref().map(|b| crate::backup::card_rect(screen.min, b)));
-    // both open, they share the column: the layers part as tall as its rows, at most half
-    let (layers_part, properties_part) = if state.layers_open && state.properties_open {
-        let rows = session.drawing_layers().len() as f32;
-        let h = (chrome::PANEL_ROW * rows + chrome::PANEL_HEADER).min(panel.height() / 2.0);
-        (
-            Rect::from_min_max(panel.min, pos2(panel.right(), panel.top() + h)),
-            Rect::from_min_max(pos2(panel.left(), panel.top() + h), panel.max),
-        )
-    } else {
-        (panel, panel)
-    };
+    let layers_part = panel;
+    let properties_part = properties_panel;
     // the crop tool taken up (Settings › Info's Crop): its cards in the Properties panel
     let cropping = session.cropping();
     if cropping && !state.cropping {
@@ -1265,7 +1256,6 @@ fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, curr
     let properties = Rect::from_min_size(bar.min, vec2(chrome::BUTTON, chrome::BUTTON));
     if icon_button(ui, properties, Icon::Properties, state.properties_open, true, "properties launcher").clicked() {
         state.properties_open = !state.properties_open;
-        state.animation_tracks_open = false;
     }
     for (i, (tool, icon)) in TOOL_ICONS.iter().enumerate() {
         let r = Rect::from_min_size(

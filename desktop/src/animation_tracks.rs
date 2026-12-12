@@ -130,6 +130,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
                 session.set_group_collapsed(LayerList::Rows, row.index, !row.collapsed);
             }
             shift += chrome::GROUP_SHIFT;
+            let folder = Rect::from_min_size(
+                pos2(rect.left() + indent + 14.0 + shift, rect.center().y - chrome::LAYER_THUMB / 2.0),
+                vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
+            );
+            crate::icons::draw_on(&p, folder, Icon::ActionGroup, c(crate::ui::ink_on(under)), c(under));
+            shift += chrome::LAYER_THUMB + 6.0;
         }
         label(&p, pos2(rect.left() + indent + 14.0 + shift, rect.center().y), Align2::LEFT_CENTER, &row.name, 15.0, c(crate::ui::ink_on(under)));
 
@@ -138,8 +144,18 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
             let hidden = state.timeline_hidden_tracks.contains(&row.id);
             let icon = if hidden { Icon::EyeClosed } else { Icon::Eye };
             if offset == 0.0 && crate::ui::row_icon_button(ui, &p, eye, (icon, crate::ui::ink_on(under), under), &format!("timeline-only eye {}", row.id)).clicked() {
-                if hidden { state.timeline_hidden_tracks.remove(&row.id); }
-                else { state.timeline_hidden_tracks.insert(row.id); }
+                let descendants: Vec<u64> = if row.group {
+                    rows.iter().skip(i + 1).take_while(|child| child.depth > row.depth).map(|child| child.id).collect()
+                } else {
+                    Vec::new()
+                };
+                if hidden {
+                    state.timeline_hidden_tracks.remove(&row.id);
+                    for id in descendants { state.timeline_hidden_tracks.remove(&id); }
+                } else {
+                    state.timeline_hidden_tracks.insert(row.id);
+                    state.timeline_hidden_tracks.extend(descendants);
+                }
             }
         }
     }
