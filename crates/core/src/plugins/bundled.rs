@@ -14,6 +14,7 @@ pub(crate) const BUNDLED: &[(&str, &[u8])] = &[
     ("keyboard-shortcuts", include_bytes!("../../bundled-plugins/keyboard-shortcuts.craft-plugin")),
     ("krita-brushes", include_bytes!("../../bundled-plugins/krita-brushes.craft-plugin")),
     ("smart-bones", include_bytes!("../../bundled-plugins/smart-bones.craft-plugin")),
+    ("smart-sliders", include_bytes!("../../bundled-plugins/smart-sliders.craft-plugin")),
     ("stamp-brushes", include_bytes!("../../bundled-plugins/stamp-brushes.craft-plugin")),
     ("storage-folder", include_bytes!("../../bundled-plugins/storage-folder.craft-plugin")),
 ];
