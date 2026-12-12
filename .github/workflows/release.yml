@@ -72,6 +72,7 @@ name: Release
 
 on:
   push:
+    branches: [windows-desktop-features]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -115,12 +116,12 @@ env:
   NDK_VERSION: "29.0.14206865"
   NFPM_VERSION: "2.47.0"
   # a release or a nightly (a pushed tag, or a run by hand with release on) or a test build
-  RELEASE: ${{ github.event_name == 'push' || inputs.release }}
+  RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release }}
 
 jobs:
   apk:
     name: Android (APKs)
-    if: ${{ github.event_name == 'push' || inputs.release || inputs.android }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release || inputs.android }}
     runs-on: ubuntu-24.04
     # a cold build (no cache yet) of both takes the longest; this only stops one that hangs
     timeout-minutes: 100
@@ -283,7 +284,7 @@ jobs:
 
   windows:
     name: Windows (x64)
-    if: ${{ github.event_name == 'push' || inputs.release || inputs.windows }}
+    if: ${{ github.ref == 'refs/heads/windows-desktop-features' || startsWith(github.ref, 'refs/tags/v') || inputs.release || inputs.windows }}
     runs-on: windows-2025
     timeout-minutes: 90
     outputs:
@@ -376,7 +377,7 @@ jobs:
   # Windows on ARM: cross-built on the x64 runner, which has Visual Studio's ARM64 build tools
   windows-arm64:
     name: Windows (ARM64)
-    if: ${{ github.event_name == 'push' || inputs.release || inputs.windows_arm64 }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release || inputs.windows_arm64 }}
     runs-on: windows-2025
     continue-on-error: true
     timeout-minutes: 90
@@ -465,7 +466,7 @@ jobs:
 
   linux:
     name: Linux (x86_64)
-    if: ${{ github.event_name == 'push' || inputs.release || inputs.linux }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release || inputs.linux }}
     # an older Ubuntu, so the binary runs on any distro with glibc 2.35 or newer
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -643,7 +644,7 @@ jobs:
   # exist, else ad hoc.
   macos-release:
     name: macOS (universal)
-    if: ${{ (github.event_name == 'push' || inputs.release || inputs.macos) && !github.event.repository.private }}
+    if: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release || inputs.macos) && !github.event.repository.private }}
     runs-on: macos-15
     continue-on-error: true
     timeout-minutes: 330
@@ -765,7 +766,7 @@ jobs:
     needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos-release]
     # Android, Windows x64 and Linux x86_64 are needed; the ARM and Mac jobs may have left their
     # files out
-    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.release) && needs.apk.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || inputs.release) && needs.apk.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
