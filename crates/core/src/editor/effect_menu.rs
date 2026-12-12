@@ -246,10 +246,11 @@ impl Editor {
             // layer (or this group's own descendants) is rendered and replaced; siblings above
             // and below it are never part of the rasterized range.
             let Some(index) = d.layers.iter().position(|l| l.id == target_id) else { return false };
-            let Some(effect_index) = d.layers[index].effects.iter().position(|fx| fx.id == selected) else {
+            let Some(layer) = d.layers.get(index) else { return false };
+            let Some(effect_index) = layer.effects.iter().position(|fx| fx.id == selected) else {
                 return false;
             };
-            let end = if d.layers[index].is_group() { block_end(&d.layers, index) } else { index + 1 };
+            let end = if layer.is_group() { block_end(&d.layers, index) } else { index + 1 };
             let Some(mut run) = d.layers.get(index..end).map(<[_]>::to_vec) else { return false };
             let Some(like) = run.first().cloned() else { return false };
             let Some(selected_effect) = like.effects.get(effect_index).cloned() else { return false };
