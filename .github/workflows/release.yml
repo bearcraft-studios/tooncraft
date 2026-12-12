@@ -84,9 +84,13 @@ on:
         type: boolean
         default: true
       windows:
-        description: Windows (x64 and ARM64)
+        description: Windows x64
         type: boolean
         default: true
+      windows_arm64:
+        description: Windows ARM64 (optional; off for test builds)
+        type: boolean
+        default: false
       linux:
         description: Linux (x86_64 and aarch64)
         type: boolean
@@ -372,7 +376,7 @@ jobs:
   # Windows on ARM: cross-built on the x64 runner, which has Visual Studio's ARM64 build tools
   windows-arm64:
     name: Windows (ARM64)
-    if: ${{ github.event_name == 'push' || inputs.release || inputs.windows }}
+    if: ${{ github.event_name == 'push' || inputs.release || inputs.windows_arm64 }}
     runs-on: windows-2025
     continue-on-error: true
     timeout-minutes: 90
