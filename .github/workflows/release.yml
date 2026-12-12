@@ -556,7 +556,7 @@ jobs:
   # x86_64, for glibc 2.35 or newer
   linux-aarch64:
     name: Linux (aarch64)
-    if: ${{ github.event_name == 'push' || inputs.release || inputs.linux }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release || inputs.linux }}
     runs-on: ubuntu-22.04-arm
     continue-on-error: true
     timeout-minutes: 60
