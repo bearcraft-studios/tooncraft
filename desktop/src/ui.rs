@@ -114,6 +114,10 @@ pub struct UiState {
     pub animation_tracks_scroll: f32,
     /// A row drag currently owned by the companion panel rather than the main timeline.
     pub animation_tracks_dragging: bool,
+    /// User-arranged order of the three panel launcher icons (Layers, Properties, Animation).
+    pub panel_launcher_order: Vec<u8>,
+    /// The panel launcher currently being dragged, by its stable kind id.
+    pub panel_launcher_drag: Option<u8>,
     /// The scenes opened from the scenes popover so far (each one closes the panels).
     pub scene_openings: u64,
     /// The Properties panel shows the drawing layer (0) or its animation layer (1).
@@ -519,9 +523,20 @@ pub fn icon_button_lit(
     response
 }
 
+/// A draggable launcher icon for a docked editor panel.
+fn panel_launcher_icon_button(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, id: &str) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    let p = ui.painter();
+    if on { highlight_in(p, rect, theme().highlight); }
+    let colour = c(if on { theme().selected_foreground } else { theme().icon });
+    let under = c(if on { theme().highlight } else { theme().background2 });
+    icons::draw_on(p, rect, icon, colour, under);
+    response
+}
+
 /// A dedicated launcher for the Animation Layers companion panel: three tracks with key markers.
 pub fn animation_tracks_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::Response {
-    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
     let p = ui.painter();
     if on { highlight_in(p, rect, theme().highlight); }
     let colour = c(if on { theme().selected_foreground } else { theme().icon });
@@ -1281,17 +1296,49 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
         }
         state.popover_anchor = colour.center();
     }
-    if icon_button(ui, button(1.0), Icon::Layers, state.layers_open, true, "layers").clicked() {
-        state.layers_open = !state.layers_open;
-        state.animation_tracks_open = false;
+    let mut order = state.panel_launcher_order.clone();
+    if order.len() != 3 || (0..3).any(|kind| !order.contains(&kind)) {
+        order = vec![0, 1, 2];
+        state.panel_launcher_order = order.clone();
     }
-    if icon_button(ui, button(2.0), Icon::Properties, state.properties_open, true, "properties").clicked() {
-        state.properties_open = !state.properties_open;
-        state.animation_tracks_open = false;
-    }
-    if animation_tracks_button(ui, button(3.0), state.animation_tracks_open, "animation tracks").clicked() {
-        state.animation_tracks_open = !state.animation_tracks_open;
-        if state.animation_tracks_open { state.layers_open = false; state.properties_open = false; }
+    for slot in 0..3 {
+        let kind = order[slot];
+        let rect = button(slot as f32 + 1.0);
+        let response = match kind {
+            0 => panel_launcher_icon_button(ui, rect, Icon::Layers, state.layers_open, "layers launcher"),
+            1 => panel_launcher_icon_button(ui, rect, Icon::Properties, state.properties_open, "properties launcher"),
+            _ => animation_tracks_button(ui, rect, state.animation_tracks_open, "animation tracks launcher"),
+        };
+        if response.clicked() && !response.dragged() {
+            match kind {
+                0 => { state.layers_open = !state.layers_open; state.animation_tracks_open = false; }
+                1 => { state.properties_open = !state.properties_open; state.animation_tracks_open = false; }
+                _ => {
+                    state.animation_tracks_open = !state.animation_tracks_open;
+                    if state.animation_tracks_open { state.layers_open = false; state.properties_open = false; }
+                }
+            }
+        }
+        if response.drag_started() { state.panel_launcher_drag = Some(kind); }
+        if state.panel_launcher_drag == Some(kind) {
+            if response.dragged()
+                && let Some(pointer) = response.interact_pointer_pos()
+                && pointer.y >= bar.top() + chrome::BUTTON
+                && pointer.y < bar.top() + 4.0 * chrome::BUTTON
+            {
+                let target = (((pointer.y - bar.top()) / chrome::BUTTON).floor() as isize - 1).clamp(0, 2) as usize;
+                if let Some(from) = order.iter().position(|&item| item == kind)
+                    && from != target
+                {
+                    let moved = order.remove(from);
+                    order.insert(target, moved);
+                    state.panel_launcher_order = order.clone();
+                }
+            }
+            if !ui.input(|input| input.pointer.primary_down()) {
+                state.panel_launcher_drag = None;
+            }
+        }
     }
     // the trash: the effect selected in the open Properties panel, else the drawing
     let shown = state.properties_open.then_some(state.properties_tab == 1);
