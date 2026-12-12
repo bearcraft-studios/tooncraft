@@ -32,12 +32,16 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     let list = Rect::from_min_max(pos2(panel.left(), list_top), panel.max);
     let rows = &tl.rows;
     let content = rows.len() as f32 * chrome::PANEL_ROW;
-    let mut scroll = state.animation_tracks_scroll
-        - crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
+    let mut scroll = state.animation_tracks_scroll;
+    if state.animation_tracks_dragging {
+        scroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
+    }
     if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
         scroll -= ui.input(|i| i.smooth_scroll_delta.y);
     }
-    if let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::Rows) {
+    if state.animation_tracks_dragging
+        && let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::Rows)
+    {
         scroll = s;
     }
     let scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
@@ -113,7 +117,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         if row.group {
             let disclosure = crate::layers::disclosure_rect(rect.translate(vec2(indent + shift, 0.0)), 0.0);
             crate::layers::disclosure(&p, disclosure, row.collapsed, under);
-            if ui.interact(disclosure, ui.scope_id().with(("animation track group", row.id)), Sense::click()).clicked() {
+            if offset == 0.0 && ui.interact(disclosure, ui.scope_id().with(("animation track group", row.id)), Sense::click()).clicked() {
                 session.set_group_collapsed(LayerList::Rows, row.index, !row.collapsed);
             }
             shift += chrome::GROUP_SHIFT;
@@ -121,16 +125,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         label(&p, pos2(rect.left() + indent + 14.0 + shift, rect.center().y), Align2::LEFT_CENTER, &row.name, 15.0, c(crate::ui::ink_on(under)));
 
         if !row.camera && !row.transform_layer && !row.video && !row.sound {
-        let eye = track_eye_rect(rect);
-        let hidden = state.timeline_hidden_tracks.contains(&row.id);
-        let icon = if hidden { Icon::EyeClosed } else { Icon::Eye };
-        if crate::ui::row_icon_button(ui, &p, eye, (icon, crate::ui::ink_on(under), under), &format!("timeline-only eye {}", row.id)).clicked() {
-            if hidden {
-                state.timeline_hidden_tracks.remove(&row.id);
-            } else {
-                state.timeline_hidden_tracks.insert(row.id);
+            let eye = track_eye_rect(rect);
+            let hidden = state.timeline_hidden_tracks.contains(&row.id);
+            let icon = if hidden { Icon::EyeClosed } else { Icon::Eye };
+            if offset == 0.0 && crate::ui::row_icon_button(ui, &p, eye, (icon, crate::ui::ink_on(under), under), &format!("timeline-only eye {}", row.id)).clicked() {
+                if hidden { state.timeline_hidden_tracks.remove(&row.id); }
+                else { state.timeline_hidden_tracks.insert(row.id); }
             }
-        }
         }
     }
     if let Some(v) = &view
