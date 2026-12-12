@@ -676,6 +676,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     // the crop tool taken up (Settings › Info's Crop): its cards in the Properties panel
     let cropping = session.cropping();
     if cropping && !state.cropping {
+        state.animation_tracks_open = false;
         state.properties_open = true;
     }
     state.cropping = cropping;
