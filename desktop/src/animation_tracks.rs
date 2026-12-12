@@ -35,7 +35,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     // this companion view uses the same reorder/group engine and target positions as the timeline.
     let row_heights: Vec<f32> = rows.iter().map(|row| chrome::TIMELINE_ROW + row.key_lines as f32 * chrome::KEY_ROW).collect();
     let row_tops: Vec<f32> = row_heights.iter().scan(0.0, |top, height| { let here = *top; *top += *height; Some(here) }).collect();
-    let content: f32 = row_heights.iter().sum();
+    let content: f32 = row_heights.iter().sum::<f32>() + chrome::TIMELINE_ROW + tl.paper_key_lines as f32 * chrome::KEY_ROW;
     let mut scroll = state.animation_tracks_scroll;
     if state.animation_tracks_dragging {
         scroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
