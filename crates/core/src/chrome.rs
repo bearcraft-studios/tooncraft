@@ -940,8 +940,8 @@ pub fn panel_menu(
     use ArrowPoints as A;
     let (width, ways): (f32, &[ArrowPoints]) = match kind {
         PanelMenuKind::Add => (ADD_MENU_WIDTH, &[A::Down, A::Up, A::Left, A::Right, A::Nowhere]),
-        PanelMenuKind::Layer if left_handed => (MENU_WIDTH, &[A::Left]),
-        PanelMenuKind::Layer => (MENU_WIDTH, &[A::Right]),
+        PanelMenuKind::Layer if left_handed => (MENU_WIDTH, &[A::Left, A::Right]),
+        PanelMenuKind::Layer => (MENU_WIDTH, &[A::Right, A::Left]),
         PanelMenuKind::Paste => (MENU_WIDTH, &[A::Right, A::Left]),
     };
     place_popover(source, width, height, (screen_width, screen_height), ways)

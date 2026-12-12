@@ -508,6 +508,10 @@ pub fn icon_button_lit(
 ) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
+    let hover = ui.ctx().animate_bool(response.id.with("hover transition"), response.hovered() && enabled);
+    if hover > 0.0 {
+        p.rect_filled(rect, CornerRadius::same(8), c(lit).gamma_multiply(hover * 0.10));
+    }
     if on {
         highlight_in(p, rect, lit);
     }
@@ -696,7 +700,15 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     let alert_up = session.scaling_prompt().is_some() || state.backup_notice.is_some();
     let backup = crate::backup::tick(ui, session, alert_up, 0.0).filter(|_| !state.fullscreen);
     covered.extend(backup.as_ref().map(|b| crate::backup::card_rect(screen.min, b)));
-    let layers_part = panel;
+    let (layers_part, animation_tracks_part) = if state.layers_open && state.animation_tracks_open {
+        let split = panel.top() + panel.height() * 0.5;
+        (
+            Rect::from_min_max(panel.min, pos2(panel.right(), split)),
+            Rect::from_min_max(pos2(panel.left(), split), panel.max),
+        )
+    } else {
+        (panel, panel)
+    };
     let properties_part = properties_panel;
     // the crop tool taken up (Settings › Info's Crop): its cards in the Properties panel
     let cropping = session.cropping();
@@ -756,7 +768,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
             crate::layers::show(ui, session, state, layers_part);
         }
         if state.animation_tracks_open {
-            crate::animation_tracks::show(ui, session, state, panel, &tl);
+            crate::animation_tracks::show(ui, session, state, animation_tracks_part, &tl);
         }
         if state.properties_open {
             crate::properties::show(ui, session, state, properties_part);

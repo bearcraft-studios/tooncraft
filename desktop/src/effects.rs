@@ -229,16 +229,19 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let screen = ui.ctx().content_rect();
     let (n, m) = (groups.len() as u32, rows as u32);
     let b = fx::effect_menu_card(at.anchor.x, at.anchor.y, n, m, screen.top(), screen.bottom());
-    let card = Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height));
+    // Prefer the usual side of the source, but flip when the panel is near an edge. Clamp the
+    // final card to the content viewport so a narrow window never puts actions off-screen.
+    let opens_left = at.anchor.x - fx::EFFECT_MENU_GAP - b.width >= screen.left() + 10.0;
+    let wanted_x = if opens_left { at.anchor.x - fx::EFFECT_MENU_GAP - b.width } else { at.anchor.x + fx::EFFECT_MENU_GAP };
+    let menu_width = b.width.min((screen.width() - 20.0).max(80.0));
+    let x = wanted_x.clamp(screen.left() + 10.0, (screen.right() - menu_width - 10.0).max(screen.left() + 10.0));
+    let card = Rect::from_min_size(pos2(x, b.y), vec2(menu_width, b.height));
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("effect menu"));
-    let p = ui.ctx().layer_painter(layer);
+    let p = ui.ctx().layer_painter(layer).with_clip_rect(screen);
     crate::ui::popover_card(&p, card);
-    let tip = pos2(at.anchor.x - 1.0, crate::ui::within(at.anchor.y, card.top() + 20.0, card.bottom() - 20.0));
-    p.add(egui::Shape::convex_polygon(
-        vec![pos2(card.right() - 1.0, tip.y - 13.0), tip, pos2(card.right() - 1.0, tip.y + 13.0)],
-        c(theme().background3),
-        Stroke::NONE,
-    ));
+    let tip = pos2(at.anchor.x, crate::ui::within(at.anchor.y, card.top() + 20.0, card.bottom() - 20.0));
+    let [a0, _, a1] = crate::ui::side_arrow_points(card, tip, 13.0, opens_left);
+    p.add(egui::Shape::convex_polygon(vec![a0, tip, a1], c(theme().background3), Stroke::NONE));
     let mut y = card.top() + MENU_PAD;
     let mut picked = None;
     for (g, group) in groups.iter().enumerate() {

@@ -23,6 +23,7 @@ pub enum EffectAction {
     Paste,
     Deselect,
     Delete,
+    RasterizeEffect,
     RasterizeEffects,
 }
 
@@ -35,6 +36,7 @@ pub fn effect_action_label(action: EffectAction) -> String {
         EffectAction::Paste => "Paste",
         EffectAction::Deselect => "Deselect",
         EffectAction::Delete => "Delete",
+        EffectAction::RasterizeEffect => "Rasterize Effect",
         EffectAction::RasterizeEffects => "Rasterize Effects",
     }
     .to_owned()
@@ -50,7 +52,7 @@ pub fn effect_action_icon(action: EffectAction) -> crate::icons::Icon {
         EffectAction::Paste => Icon::ActionPaste,
         EffectAction::Deselect => Icon::ClearSelection,
         EffectAction::Delete => Icon::Trash,
-        EffectAction::RasterizeEffects => Icon::BadgePixel,
+        EffectAction::RasterizeEffect | EffectAction::RasterizeEffects => Icon::BadgePixel,
     }
 }
 
@@ -121,7 +123,7 @@ impl Editor {
             vec![first, vec![A::Delete]]
         };
         if rasterize {
-            groups.push(vec![A::RasterizeEffects]);
+            groups.push(vec![if header { A::RasterizeEffects } else { A::RasterizeEffect }]);
         }
         groups.retain(|g| !g.is_empty());
         groups
@@ -141,6 +143,7 @@ impl Editor {
                 had
             }
             EffectAction::Delete => self.delete_chosen_effects(row),
+            EffectAction::RasterizeEffect => self.rasterize_selected_effect(),
             EffectAction::RasterizeEffects => self.rasterize_effects(),
         }
     }
@@ -217,6 +220,48 @@ impl Editor {
         row.holds_drawings()
             && !row.sound
             && self.current_drawing().and_then(|d| d.layers.get(i)).is_some_and(|l| !l.effects.is_empty())
+    }
+
+    /// Rasterize only the selected effect. Earlier effects on the same layer are baked as
+    /// prerequisites so the visible result is unchanged; later effects remain live and editable.
+    pub fn rasterize_selected_effect(&mut self) -> bool {
+        let Some(selected) = self.effect_pick else { return false };
+        if !self.can_rasterize_effects() || self.refuse_row_edit() {
+            return false;
+        }
+        let index = self.selected_drawing_layer();
+        let Some(effect_index) = self.current_drawing()
+            .and_then(|d| d.layers.get(index))
+            .and_then(|l| l.effects.iter().position(|fx| fx.id == selected)) else { return false };
+        let (local, fps, size) = (self.frame_in_drawing(), self.fps(), self.canvas_size());
+        let cap = Some(tooncraft_engine::effects::render::cap(self.effect_quality));
+        let mut next_selection = None;
+        let done = self.step(Step::EffectsRasterized, |e| {
+            let Some(d) = e.current_drawing() else { return false };
+            let end = block_end(&d.layers, index);
+            let Some(mut run) = d.layers.get(index..end).map(<[_]>::to_vec) else { return false };
+            let Some(like) = run.first().cloned() else { return false };
+            let remaining = like.effects.get(effect_index + 1..).unwrap_or_default().to_vec();
+            if let Some(root) = run.first_mut() {
+                root.effects.truncate(effect_index + 1);
+            }
+            for child in run.iter_mut().skip(1) {
+                child.effects.clear();
+            }
+            let pixels = tooncraft_engine::flatten::layers_picture(&run, &e.project.file, local, fps, size, cap);
+            let mut made = super::flatten::made_like(&mut e.project, &like, None, pixels);
+            made.effects = remaining.clone();
+            next_selection = remaining.first().map(|fx| fx.id);
+            let Some(d) = e.current_drawing_mut() else { return false };
+            d.layers.splice(index..end, [made]);
+            d.settle_groups();
+            e.drawing_layer = index;
+            e.clear_secondary_in_step()
+        });
+        if done {
+            self.set_effect_pick(next_selection);
+        }
+        done
     }
 
     /// Rasterize Effects on the selected drawing layer: it (a group with what is in it) drawn with

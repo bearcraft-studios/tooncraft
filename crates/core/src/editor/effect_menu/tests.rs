@@ -22,7 +22,7 @@ fn the_effect_rows_menu_and_the_headers_offer_what_applies() {
     let mut e = editor();
     assert_eq!(
         e.effect_menu(false, false),
-        [vec![A::Rename, A::Copy, A::Deselect], vec![A::Delete], vec![A::RasterizeEffects]]
+        [vec![A::Rename, A::Copy, A::Deselect], vec![A::Delete], vec![A::RasterizeEffect]]
     );
     assert_eq!(e.effect_menu(false, true), [vec![A::RasterizeEffects]]);
     // a row takes no Rasterize Effects
@@ -68,9 +68,28 @@ fn rasterize_effects_bakes_the_shown_effects_into_a_new_pixel_layer() {
     assert_eq!(e.current_drawing().unwrap().layers[0].effects.len(), 1);
 }
 
+
+#[test]
+fn rasterize_selected_effect_keeps_later_effects_live() {
+    let mut e = editor();
+    let first = e.effects(false)[0].id;
+    assert!(e.add_effect(false, effects::GAUSSIAN_BLUR));
+    let later = e.effects(false)[1].id;
+    e.select_effect(Some(first));
+    assert!(e.effect_action(false, EffectAction::RasterizeEffect));
+    let layer = &e.current_drawing().unwrap().layers[0];
+    assert_eq!(layer.effects.len(), 1);
+    assert_eq!(layer.effects[0].id, later);
+    assert_eq!(e.effects(false)[0].id, later);
+    let shadow_baked = (20..30).any(|x| (15..20).any(|y| layer.pixels.pixel(x, y)[3] > 0));
+    assert!(shadow_baked, "the selected Drop Shadow was not baked into the pixels");
+    assert!(e.undo());
+    assert_eq!(e.effects(false).len(), 2);
+}
+
 #[test]
 fn the_menu_opens_left_of_the_panel_centred_on_the_tapped_row() {
-    // the row's menu (Rename, Copy, Deselect | Delete | Rasterize Effects) from a row whose left is
+    // the row's menu (Rename, Copy, Deselect | Delete | Rasterize Effect) from a row whose left is
     // at 790, its middle 205: 224 tall, 547.5 … 778 across and 93 … 317 down as measured (the
     // capture's card edge half a point outside)
     let c = effect_menu_card(790.0, 205.0, 3, 5, 50.0, 744.0);
