@@ -1406,7 +1406,7 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
         state.panel_launcher_order = order.clone();
     }
     for slot in 0..2 {
-        let kind = order[slot];
+        let kind = order.get(slot).copied().unwrap_or(0);
         let rect = button(slot as f32 + 1.0);
         let response = if kind == 0 {
             drawing_layers_button(ui, rect, state.layers_open, "layers launcher")
