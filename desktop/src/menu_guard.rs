@@ -50,7 +50,10 @@ impl MenuGuard {
             }
             // the window losing the pointer ends whatever was held
             Event::PointerGone | Event::WindowFocused(false) => {
+                // A touch can lose its matching End/Cancel when the window loses focus or the
+                // pointer leaves. Do not let its ID suppress a later, unrelated touch.
                 self.buttons.clear();
+                self.touches.clear();
                 true
             }
             _ => true,
@@ -159,4 +162,26 @@ mod tests {
         g.sift(&[], &mut events);
         assert_eq!(events.len(), 1);
     }
+
+    #[test]
+    fn losing_focus_or_pointer_clears_held_touches() {
+        let card = Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 100.0));
+        for interruption in [Event::WindowFocused(false), Event::PointerGone] {
+            let mut g = MenuGuard::default();
+            let mut events = vec![touch(7, TouchPhase::Start, 20.0, 20.0)];
+            assert!(g.sift(&[card], &mut events).is_some());
+            assert!(g.touches.contains(&TouchId(7)));
+
+            let mut events = vec![interruption];
+            g.sift(&[card], &mut events);
+            assert!(g.touches.is_empty(), "the interrupted touch must be released");
+
+            // Reusing the same platform touch ID must behave as a fresh touch.
+            let mut events = vec![touch(7, TouchPhase::Start, 20.0, 20.0)];
+            assert!(g.sift(&[card], &mut events).is_some());
+            assert!(events.is_empty(), "the new outside press is taken");
+            assert!(g.touches.contains(&TouchId(7)));
+        }
+    }
+
 }

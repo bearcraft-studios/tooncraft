@@ -2,7 +2,7 @@
 //! the timeline at the bottom, and the canvas between them, which hands its pointers to the core.
 //! Sizes and colours come from the core's `chrome` module; what each control does is the core's.
 
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome::{self, Theme};
@@ -213,7 +213,7 @@ pub struct UiState {
     /// The pointer events the system handed over since the last frame, each with when it came:
     /// egui hands a frame's events over together at the frame's time, and the canvas gives the
     /// core each one's own.
-    pointer_stamps: Vec<(egui::Event, std::time::Instant)>,
+    pointer_stamps: VecDeque<(egui::Event, std::time::Instant)>,
     /// When the frame now drawn took its events.
     frame_began: Option<std::time::Instant>,
     /// The projects screen was asked for (the menu's Projects, or the wide bar's).
@@ -380,9 +380,9 @@ impl UiState {
         if matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::Touch { .. })
         {
             if self.pointer_stamps.len() >= POINTER_STAMPS {
-                self.pointer_stamps.remove(0);
+                self.pointer_stamps.pop_front();
             }
-            self.pointer_stamps.push((event.clone(), at));
+            self.pointer_stamps.push_back((event.clone(), at));
         }
     }
 
@@ -400,8 +400,14 @@ impl UiState {
     /// When `event` came, on egui's clock (`frame_time` the frame's): its own time when the system
     /// handed it over this frame, else the frame's.
     fn pointer_time(&mut self, event: &egui::Event, frame_time: f64) -> f64 {
+        // Events normally arrive in the same order egui gives them to the canvas. Consume the
+        // front in O(1); if egui omitted an earlier event, discard only the stale prefix, without
+        // the repeated element-shifting cost of Vec::remove/drain.
         let Some(k) = self.pointer_stamps.iter().position(|(e, _)| e == event) else { return frame_time };
-        let came = self.pointer_stamps.drain(..=k).next_back().map(|(_, at)| at);
+        for _ in 0..k {
+            self.pointer_stamps.pop_front();
+        }
+        let came = self.pointer_stamps.pop_front().map(|(_, at)| at);
         match (came, self.frame_began) {
             (Some(came), Some(began)) => frame_time - began.saturating_duration_since(came).as_secs_f64(),
             _ => frame_time,
@@ -2606,4 +2612,33 @@ pub fn font_definitions(fallbacks: &[crate::fallback_fonts::Taken]) -> egui::Fon
         mono.extend(at(400));
     }
     fonts
+}
+
+
+#[cfg(test)]
+mod pointer_stamp_tests {
+    use super::UiState;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pointer_timestamps_are_consumed_in_event_order() {
+        let mut state = UiState::default();
+        let began = Instant::now();
+        let first = egui::Event::PointerMoved(egui::pos2(1.0, 1.0));
+        let second = egui::Event::PointerMoved(egui::pos2(2.0, 2.0));
+        let third = egui::Event::PointerMoved(egui::pos2(3.0, 3.0));
+        state.pointer_stamps.push_back((first.clone(), began));
+        state.pointer_stamps.push_back((second.clone(), began + Duration::from_millis(1)));
+        state.pointer_stamps.push_back((third.clone(), began + Duration::from_millis(2)));
+        state.frame_began = Some(began + Duration::from_millis(10));
+
+        let second_time = state.pointer_time(&second, 10.0);
+        assert!((second_time - 9.991).abs() < 0.0001);
+        assert_eq!(state.pointer_stamps.len(), 1);
+        assert_eq!(state.pointer_stamps.front().map(|(event, _)| event), Some(&third));
+
+        let third_time = state.pointer_time(&third, 10.0);
+        assert!((third_time - 9.992).abs() < 0.0001);
+        assert!(state.pointer_stamps.is_empty());
+    }
 }
