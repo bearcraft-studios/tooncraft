@@ -36,11 +36,23 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libasound2-dev >/dev/null
-      - run: cargo fmt --all --check
-      # the release workflow's names and a nightly's notes
-      - run: bash packaging/release-test.sh
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - name: Check formatting
+        id: fmt
+        continue-on-error: true
+        run: cargo fmt --all --check
+      # Keep the remaining diagnostics running even when formatting has pre-existing drift.
+      # The final formatting gate below still fails the job; this only prevents fmt from
+      # hiding clippy and test results.
+      - name: Check release metadata
+        run: bash packaging/release-test.sh
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests
+        if: always()
+        run: cargo test --workspace
+      - name: Enforce formatting
+        if: steps.fmt.outcome == 'failure'
+        run: exit 1
 
   # The code only a Mac builds (its fonts, help pages and log folder), checked on a Mac with Apple's
   # compiler: the plugins' compiler builds a small C part of its own for every Unix target, which a
