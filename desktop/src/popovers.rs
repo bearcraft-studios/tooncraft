@@ -29,12 +29,18 @@ pub fn segmented_on(
     let mut picked = None;
     for (i, text) in labels.iter().enumerate() {
         let seg = Rect::from_min_size(pos2(rect.left() + i as f32 * w, rect.top()), vec2(w, rect.height()));
-        if i == chosen {
-            p.rect_filled(seg.shrink(2.0), 7, c(theme().segment_selected));
+        let response = ui.interact(seg, ui.scope_id().with((id, i)), Sense::click());
+        let selected = ui.ctx().animate_bool(response.id.with("selected pill"), i == chosen);
+        let hover = ui.ctx().animate_bool(response.id.with("hover pill"), response.hovered());
+        if selected > 0.0 {
+            p.rect_filled(seg.shrink(2.0 + (1.0 - selected) * 2.0), 7, c(theme().segment_selected).gamma_multiply(selected));
+        }
+        if hover > 0.0 && i != chosen {
+            p.rect_filled(seg.shrink(2.0), 7, c(theme().highlight).gamma_multiply(hover * 0.22));
         }
         let font = crate::ui::medium(tooncraft_core::chrome::SEGMENT_LABEL);
         p.text(seg.center(), Align2::CENTER_CENTER, *text, font, c(theme().text));
-        if ui.interact(seg, ui.scope_id().with((id, i)), Sense::click()).clicked() && i != chosen {
+        if response.clicked() && i != chosen {
             picked = Some(i);
         }
     }

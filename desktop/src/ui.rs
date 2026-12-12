@@ -521,13 +521,15 @@ pub fn icon_button_lit(
     let response = ui.interact(rect, ui.scope_id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     let hover = ui.ctx().animate_bool(response.id.with("hover transition"), response.hovered() && enabled);
+    let selected = ui.ctx().animate_bool(response.id.with("selected transition"), on);
     let pressed = response.is_pointer_button_down_on();
-    if hover > 0.0 || pressed {
-        let strength = hover.max(if pressed { 0.75 } else { 0.0 });
-        p.rect_filled(rect.expand(hover * 1.5), CornerRadius::same(8), c(lit).gamma_multiply(strength * 0.24));
+    let inset = (chrome::BUTTON - chrome::HIGHLIGHT) / 2.0;
+    if selected > 0.0 {
+        p.rect_filled(rect.shrink(inset), chrome::HIGHLIGHT_RADIUS, c(lit).gamma_multiply(selected));
     }
-    if on {
-        highlight_in(p, rect, lit);
+    if hover > 0.0 || pressed {
+        let strength = hover.max(if pressed { 0.85 } else { 0.0 });
+        p.rect_filled(rect.expand(hover * 2.0), CornerRadius::same(8), c(lit).gamma_multiply(strength * 0.38));
     }
     let colour = if !enabled {
         c(theme().disabled)
@@ -658,20 +660,10 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     };
     let bars = if state.fullscreen { 0.0 } else { chrome::TOP_BAR };
     let side = if state.fullscreen { 0.0 } else { chrome::SIDE_BAR };
-    let canvas = Rect::from_min_max(
+    let mut canvas = Rect::from_min_max(
         pos2(screen.left() + side, screen.top() + bars),
         pos2(screen.right() - side, screen.bottom() - timeline_h),
     );
-    session.set_viewport(
-        screen.width() * ppp,
-        screen.height() * ppp,
-        ppp,
-        side * ppp,
-        bars * ppp,
-        side * ppp,
-        timeline_h * ppp,
-    );
-
     // the canvas first, so the bars drawn after take their own clicks; the labels' tab covers it
     let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
     let mut covered: Vec<Rect> = Vec::new();
@@ -704,16 +696,45 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     let other_panel_open = state.layers_open || state.animation_tracks_open;
     let properties_docked = state.properties_open && !state.fullscreen;
     let other_docked = other_panel_open && !state.fullscreen;
-    if other_docked { covered.push(panel); }
-    if properties_docked { covered.push(properties_panel); }
+    // Animate docked panel columns at the UI boundary. The canvas follows the same eased
+    // geometry; no drawing, playback, or frame-rendering work is added to the renderer.
+    let properties_progress = ui.ctx().animate_bool(
+        ui.scope_id().with("properties panel reveal"),
+        properties_docked,
+    );
+    let other_progress = ui.ctx().animate_bool(
+        ui.scope_id().with("layers panel reveal"),
+        other_docked,
+    );
+    if other_docked || other_progress > 0.001 { covered.push(panel); }
+    if properties_docked || properties_progress > 0.001 { covered.push(properties_panel); }
     // Each side gets its own docked column. Properties occupies the tool side; the layer panels
     // occupy the opposite side, and both can remain open together.
-    let left_column = if sides.left_handed { other_docked } else { properties_docked };
-    let right_column = if sides.left_handed { properties_docked } else { other_docked };
-    session.set_panel_column(
-        if left_column { chrome::PANEL_WIDTH * ppp } else { 0.0 },
-        if right_column { chrome::PANEL_WIDTH * ppp } else { 0.0 },
+    let left_progress = if sides.left_handed { other_progress } else { properties_progress };
+    let right_progress = if sides.left_handed { properties_progress } else { other_progress };
+    let left_width = chrome::PANEL_WIDTH * left_progress;
+    let right_width = chrome::PANEL_WIDTH * right_progress;
+    canvas.min.x += left_width;
+    canvas.max.x -= right_width;
+    session.set_panel_column(left_width * ppp, right_width * ppp);
+    session.set_viewport(
+        screen.width() * ppp,
+        screen.height() * ppp,
+        ppp,
+        side * ppp,
+        bars * ppp,
+        side * ppp,
+        timeline_h * ppp,
     );
+    let reveal_panel = |rect: Rect, progress: f32, from_left: bool| {
+        if from_left {
+            Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * progress, rect.bottom()))
+        } else {
+            Rect::from_min_max(pos2(rect.right() - rect.width() * progress, rect.top()), rect.max)
+        }
+    };
+    let other_reveal = reveal_panel(panel, other_progress, sides.left_handed);
+    let properties_reveal = reveal_panel(properties_panel, properties_progress, !sides.left_handed);
     covered.extend(state.transform_menu);
     covered.extend(state.text_menu);
     // the colour picker floating as a panel
@@ -731,18 +752,26 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         ui.scope_id().with("animation layers panel reveal"),
         state.animation_tracks_open,
     );
+    let layers_progress = ui.ctx().animate_bool(
+        ui.scope_id().with("drawing layers panel reveal"),
+        state.layers_open,
+    );
     let empty = Rect::from_min_max(panel.min, panel.min);
-    let (layers_part, animation_tracks_part) = if state.layers_open {
-        let split = panel.bottom() - panel.height() * 0.5 * animation_progress;
-        (
-            Rect::from_min_max(panel.min, pos2(panel.right(), split)),
-            Rect::from_min_max(pos2(panel.left(), split), panel.max),
-        )
-    } else if animation_progress > 0.0 {
-        let top = panel.bottom() - panel.height() * animation_progress;
-        (empty, Rect::from_min_max(pos2(panel.left(), top), panel.max))
+    let split = panel.bottom() - panel.height() * 0.5 * animation_progress;
+    let layers_part = if layers_progress > 0.001 {
+        Rect::from_min_max(panel.min, pos2(panel.right(), split))
     } else {
-        (empty, empty)
+        empty
+    };
+    let layers_reveal = Rect::from_min_max(
+        panel.min,
+        pos2(panel.right(), panel.top() + layers_part.height() * layers_progress),
+    );
+    let animation_tracks_part = if animation_progress > 0.001 {
+        let top = if state.layers_open { split } else { panel.bottom() - panel.height() * animation_progress };
+        Rect::from_min_max(pos2(panel.left(), top), panel.max)
+    } else {
+        empty
     };
     let properties_part = properties_panel;
     // the crop tool taken up (Settings › Info's Crop): its cards in the Properties panel
@@ -799,20 +828,23 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
             tool_bar(ui, session, state, left, (!tools.resting).then_some(tools.tool));
         }
         right_bar(ui, session, state, right, &tools);
-        if state.layers_open && layers_part.is_positive() {
+        if layers_progress > 0.001 && layers_part.is_positive() {
             ui.scope_builder(egui::UiBuilder::new().max_rect(layers_part), |child| {
-                child.set_clip_rect(layers_part.intersect(child.clip_rect()));
+                child.set_clip_rect(layers_part.intersect(layers_reveal).intersect(other_reveal).intersect(child.clip_rect()));
                 crate::layers::show(child, session, state, layers_part);
             });
         }
-        if (state.animation_tracks_open || animation_progress > 0.001) && animation_tracks_part.is_positive() {
+        if animation_progress > 0.001 && animation_tracks_part.is_positive() {
             ui.scope_builder(egui::UiBuilder::new().max_rect(animation_tracks_part), |child| {
-                child.set_clip_rect(animation_tracks_part.intersect(child.clip_rect()));
+                child.set_clip_rect(animation_tracks_part.intersect(other_reveal).intersect(child.clip_rect()));
                 crate::animation_tracks::show(child, session, state, animation_tracks_part, &tl);
             });
         }
-        if state.properties_open {
-            crate::properties::show(ui, session, state, properties_part);
+        if properties_progress > 0.001 && properties_part.is_positive() {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(properties_part), |child| {
+                child.set_clip_rect(properties_reveal.intersect(child.clip_rect()));
+                crate::properties::show(child, session, state, properties_part);
+            });
         }
         let tl_rect = Rect::from_min_max(pos2(screen.left(), screen.bottom() - timeline_h), screen.max);
         timeline::show(ui, session, state, tl_rect, &tl);

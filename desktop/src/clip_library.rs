@@ -31,6 +31,8 @@ pub struct ClipLibraryUi {
     /// How far its header has been pulled down.
     pull: f32,
     popover: Option<Pop>,
+    /// Input time that opened the current popover; protects its opening press from outside-click handling.
+    popover_opened_at: Option<f64>,
     /// The New Animation Clip sheet over it.
     sheet: Option<crate::projects::Sheet>,
     /// The clip whose name is being edited, and the name so far.
@@ -77,6 +79,7 @@ impl ClipLibraryUi {
     /// The "+" menu shows (for the snapshot scenes).
     pub fn show_add_menu(&mut self) {
         self.popover = Some(Pop::Add);
+        self.popover_opened_at = None;
     }
 
     /// The New Animation Clip sheet shows, filled with the open clip's size and rate.
@@ -96,6 +99,7 @@ impl ClipLibraryUi {
     /// The view popover shows (for the snapshot scenes).
     pub fn show_view_popover(&mut self) {
         self.popover = Some(Pop::View);
+        self.popover_opened_at = None;
     }
 }
 
@@ -200,13 +204,13 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         icons::draw_on(&p, r, icon, c(looks().header_text), c(looks().background));
         if hit(ui, &format!("library icon {i}"), r, Sense::click()).clicked() && !blocked {
             match i {
-                0 => st.popover = Some(Pop::View),
+                0 => { st.popover = Some(Pop::View); st.popover_opened_at = Some(ui.input(|i| i.time)); },
                 1 => {
                     if let Some(id) = session.add_library_folder() {
                         st.renaming = Some((id, tooncraft_core::new_folder_name()));
                     }
                 }
-                _ => st.popover = Some(Pop::Add),
+                _ => { st.popover = Some(Pop::Add); st.popover_opened_at = Some(ui.input(|i| i.time)); },
             }
         }
     }
@@ -258,11 +262,14 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     let chosen = tabs.iter().position(|t| *t == view.tab).unwrap_or(0);
     for (i, tab) in tabs.iter().enumerate() {
         let part = Rect::from_min_size(pos2(seg.left() + i as f32 * part_w, seg.top()), vec2(part_w, seg.height()));
-        if i == chosen {
+        let response = hit(ui, &format!("library tab {i}"), part, Sense::click());
+        let selected = ui.ctx().animate_bool(response.id.with("selected library tab"), i == chosen);
+        let hover = ui.ctx().animate_bool(response.id.with("hover library tab"), response.hovered());
+        if selected > 0.0 {
             p.rect_filled(
-                part.shrink(pj::SEGMENT_INSET),
+                part.shrink(pj::SEGMENT_INSET + (1.0 - selected) * 2.0),
                 pj::SEGMENT_RADIUS - pj::SEGMENT_INSET,
-                c(looks().segment_selected),
+                c(looks().segment_selected).gamma_multiply(selected),
             );
         } else if i > 0 && i - 1 != chosen {
             // a thin line between two parts neither chosen
@@ -274,7 +281,10 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         }
         let name = tooncraft_core::library_tab_label(*tab);
         text(&p, part.center(), Align2::CENTER_CENTER, &name, medium(pj::SEGMENT_TEXT_SIZE), c(theme().text));
-        if hit(ui, &format!("library tab {i}"), part, Sense::click()).clicked() && !blocked {
+        if hover > 0.0 && i != chosen {
+            p.rect_filled(part.shrink(pj::SEGMENT_INSET), pj::SEGMENT_RADIUS - pj::SEGMENT_INSET, c(theme().highlight).gamma_multiply(hover * 0.18));
+        }
+        if response.clicked() && !blocked {
             session.set_library_tab(*tab);
             st.scroll = 0.0;
         }
@@ -403,6 +413,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
             st.sheet = None;
         } else if st.popover.is_some() {
             st.popover = None;
+            st.popover_opened_at = None;
         } else if !was_renaming {
             return false;
         }
@@ -887,6 +898,7 @@ fn add_menu(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, anchor: Pos2
             );
             if hit(ui, &format!("library add {item:?}"), r, Sense::click()).clicked() {
                 st.popover = None;
+                st.popover_opened_at = None;
                 st.swallow = true;
                 match item {
                     ClipAddItem::CreateClip => {
@@ -904,10 +916,15 @@ fn add_menu(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, anchor: Pos2
 }
 
 fn close_on_click_outside(ui: &Ui, st: &mut ClipLibraryUi, keep: Rect) {
-    let outside =
-        ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !keep.contains(at)));
-    if outside {
+    let (now, outside) = ui.input(|i| {
+        (i.time, i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !keep.contains(at)))
+    });
+    // The opening press is still present when the newly opened card is painted later in this
+    // frame. Ignore only that press; a later press on the trigger itself closes the card.
+    let opening_press = st.popover_opened_at == Some(now);
+    if outside && !opening_press {
         st.popover = None;
+        st.popover_opened_at = None;
         st.swallow = true;
     }
 }

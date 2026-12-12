@@ -226,7 +226,12 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
         state.effect_menu = None;
         return;
     }
-    let screen = ui.ctx().content_rect();
+    let viewport = ui.ctx().content_rect();
+    // Effects is drawn in the Properties cards column. Constrain horizontal placement to that
+    // column, while retaining the full editor height so menus near its top or bottom can flip
+    // around the tapped row without being clipped by the scrolled cards viewport.
+    let column = ui.max_rect();
+    let screen = Rect::from_min_max(pos2(column.left(), viewport.top()), pos2(column.right(), viewport.bottom()));
     let (n, m) = (groups.len() as u32, rows as u32);
     let height = 2.0 * MENU_PAD + m as f32 * k::EFFECT_MENU_ROW
         + n.saturating_sub(1) as f32 * (2.0 * MENU_GAP + 1.0);
@@ -251,7 +256,7 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
         vec2(place.card.width, place.card.height),
     );
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("effect menu"));
-    let p = ui.ctx().layer_painter(layer).with_clip_rect(screen);
+    let p = ui.ctx().layer_painter(layer).with_clip_rect(viewport);
     crate::ui::popover_card(&p, card);
     let tip = screen.min + vec2(place.tip_x, place.tip_y);
     let points_right = place.arrow == chrome::ArrowPoints::Right;
