@@ -183,5 +183,4 @@ mod tests {
             assert!(g.touches.contains(&TouchId(7)));
         }
     }
-
 }
