@@ -2,7 +2,7 @@ name: Build Smart Sliders plugin
 
 on:
   push:
-    branches: [feature/smart-sliders]
+    branches: [feature/smart-sliders, windows-desktop-features]
     paths:
       - 'plugins/smart-sliders/**'
       - 'sdk/tooncraft-plugin/**'
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -24,22 +24,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
-      - name: Build and package
-        run: python tools/pack_plugin.py smart-sliders
-      - name: Check package contents
+      - name: Build and bundle
+        run: python tools/pack_plugin.py --bundle smart-sliders
+      - name: Check bundled package
         run: |
           python - <<'PY'
           import zipfile
-          p = 'dist/smart-sliders.craft-plugin'
+          p = 'crates/core/bundled-plugins/smart-sliders.craft-plugin'
           with zipfile.ZipFile(p) as z:
               names = set(z.namelist())
               assert {'manifest.json', 'plugin.wasm'} <= names, names
               assert z.getinfo('plugin.wasm').file_size > 8
-          print('Package structure OK')
+          with open('crates/core/bundled-plugins/smart-sliders.sources') as f:
+              assert len(f.read().strip()) == 64
+          print('Bundled package and source digest OK')
           PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: smart-sliders-craft-plugin
-          path: dist/smart-sliders.craft-plugin
-          if-no-files-found: error
-          retention-days: 30
+      - name: Commit generated bundle
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add crates/core/bundled-plugins/smart-sliders.craft-plugin crates/core/bundled-plugins/smart-sliders.sources
+          if ! git diff --cached --quiet; then
+            git commit -m "Build bundled Smart Sliders plugin"
+            git push
+          fi
