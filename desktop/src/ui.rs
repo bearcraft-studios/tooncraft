@@ -556,7 +556,11 @@ fn draw_panel_layers_icon(p: &egui::Painter, rect: Rect, on: bool, vertical: boo
     let base = c(if on { theme().selected_foreground } else { theme().icon });
     let centre = rect.center();
     for index in 0..3 {
-        let strength = match index { 0 => 0.30, 1 => 0.62, _ => 1.0 };
+        let strength = match index {
+            0 => 0.30,
+            1 => 0.62,
+            _ => 1.0,
+        };
         let offset = (index as f32 - 1.0) * 7.0;
         let shift = if vertical { vec2(0.0, offset) } else { vec2(offset, 0.0) };
         let sheet = centre + shift;
@@ -571,7 +575,9 @@ pub fn animation_tracks_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> e
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
     let p = ui.painter();
     let hover = ui.ctx().animate_bool(response.id.with("hover transition"), response.hovered());
-    if on { highlight_in(p, rect, theme().highlight); }
+    if on {
+        highlight_in(p, rect, theme().highlight);
+    }
     if hover > 0.0 || response.is_pointer_button_down_on() {
         let strength = hover.max(if response.is_pointer_button_down_on() { 0.7 } else { 0.0 });
         p.rect_filled(rect.expand(hover), 8, c(theme().highlight).gamma_multiply(strength * 0.22));
@@ -585,7 +591,9 @@ fn drawing_layers_button(ui: &mut Ui, rect: Rect, on: bool, id: &str) -> egui::R
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
     let p = ui.painter();
     let hover = ui.ctx().animate_bool(response.id.with("hover transition"), response.hovered());
-    if on { highlight_in(p, rect, theme().highlight); }
+    if on {
+        highlight_in(p, rect, theme().highlight);
+    }
     if hover > 0.0 || response.is_pointer_button_down_on() {
         let strength = hover.max(if response.is_pointer_button_down_on() { 0.7 } else { 0.0 });
         p.rect_filled(rect.expand(hover), 8, c(theme().highlight).gamma_multiply(strength * 0.22));
@@ -704,16 +712,14 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     let other_docked = other_panel_open && !state.fullscreen;
     // Animate docked panel columns at the UI boundary. The canvas follows the same eased
     // geometry; no drawing, playback, or frame-rendering work is added to the renderer.
-    let properties_progress = ui.ctx().animate_bool(
-        ui.scope_id().with("properties panel reveal"),
-        properties_docked,
-    );
-    let other_progress = ui.ctx().animate_bool(
-        ui.scope_id().with("layers panel reveal"),
-        other_docked,
-    );
-    if other_docked || other_progress > 0.001 { covered.push(panel); }
-    if properties_docked || properties_progress > 0.001 { covered.push(properties_panel); }
+    let properties_progress = ui.ctx().animate_bool(ui.scope_id().with("properties panel reveal"), properties_docked);
+    let other_progress = ui.ctx().animate_bool(ui.scope_id().with("layers panel reveal"), other_docked);
+    if other_docked || other_progress > 0.001 {
+        covered.push(panel);
+    }
+    if properties_docked || properties_progress > 0.001 {
+        covered.push(properties_panel);
+    }
     // Each side gets its own docked column. Properties occupies the tool side; the layer panels
     // occupy the opposite side, and both can remain open together.
     let left_progress = if sides.left_handed { other_progress } else { properties_progress };
@@ -754,25 +760,15 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     covered.extend(backup.as_ref().map(|b| crate::backup::card_rect(screen.min, b)));
     // Animate the split from the panel edge so Animation Layers never paints outside its
     // allocated region during the first frames (or while closing).
-    let animation_progress = ui.ctx().animate_bool(
-        ui.scope_id().with("animation layers panel reveal"),
-        state.animation_tracks_open,
-    );
-    let layers_progress = ui.ctx().animate_bool(
-        ui.scope_id().with("drawing layers panel reveal"),
-        state.layers_open,
-    );
+    let animation_progress =
+        ui.ctx().animate_bool(ui.scope_id().with("animation layers panel reveal"), state.animation_tracks_open);
+    let layers_progress = ui.ctx().animate_bool(ui.scope_id().with("drawing layers panel reveal"), state.layers_open);
     let empty = Rect::from_min_max(panel.min, panel.min);
     let split = panel.bottom() - panel.height() * 0.5 * animation_progress;
-    let layers_part = if layers_progress > 0.001 {
-        Rect::from_min_max(panel.min, pos2(panel.right(), split))
-    } else {
-        empty
-    };
-    let layers_reveal = Rect::from_min_max(
-        panel.min,
-        pos2(panel.right(), panel.top() + layers_part.height() * layers_progress),
-    );
+    let layers_part =
+        if layers_progress > 0.001 { Rect::from_min_max(panel.min, pos2(panel.right(), split)) } else { empty };
+    let layers_reveal =
+        Rect::from_min_max(panel.min, pos2(panel.right(), panel.top() + layers_part.height() * layers_progress));
     let animation_tracks_part = if animation_progress > 0.001 {
         let top = if state.layers_open { split } else { panel.bottom() - panel.height() * animation_progress };
         Rect::from_min_max(pos2(panel.left(), top), panel.max)
@@ -836,7 +832,9 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         right_bar(ui, session, state, right, &tools);
         if layers_progress > 0.001 && layers_part.is_positive() {
             ui.scope_builder(egui::UiBuilder::new().max_rect(layers_part), |child| {
-                child.set_clip_rect(layers_part.intersect(layers_reveal).intersect(other_reveal).intersect(child.clip_rect()));
+                child.set_clip_rect(
+                    layers_part.intersect(layers_reveal).intersect(other_reveal).intersect(child.clip_rect()),
+                );
                 crate::layers::show(child, session, state, layers_part);
             });
         }
@@ -1422,7 +1420,9 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
                 state.animation_tracks_open = !state.animation_tracks_open;
             }
         }
-        if response.drag_started() { state.panel_launcher_drag = Some(kind); }
+        if response.drag_started() {
+            state.panel_launcher_drag = Some(kind);
+        }
         if state.panel_launcher_drag == Some(kind) {
             if response.dragged()
                 && let Some(pointer) = response.interact_pointer_pos()
@@ -1683,12 +1683,17 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 .into_iter()
                 .map(|g| g.into_iter().map(|item| (item, tooncraft_core::row_add_label(item))).collect())
                 .collect();
-            let source = state.panel_popover_source.unwrap_or_else(|| {
-                Rect::from_min_size(state.popover_anchor, vec2(chrome::BUTTON, chrome::BUTTON))
-            });
+            let source = state
+                .panel_popover_source
+                .unwrap_or_else(|| Rect::from_min_size(state.popover_anchor, vec2(chrome::BUTTON, chrome::BUTTON)));
             let (picked, r) = crate::popovers::panel_menu(
-                ui, "animation add row menu", chrome::PanelMenuKind::Add, source, &groups,
-                session.appearance().left_handed, |_| None,
+                ui,
+                "animation add row menu",
+                chrome::PanelMenuKind::Add,
+                source,
+                &groups,
+                session.appearance().left_handed,
+                |_| None,
             );
             if let Some(item) = picked {
                 state.popover = None;
@@ -1713,8 +1718,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             let pick_icon = crate::plugins_ui::pick_icon(tooncraft_core::row_action_icon);
             let icon = |pick| Some(pick_icon(pick));
             let (picked, r) = crate::popovers::panel_menu(
-                ui, "animation row menu", chrome::PanelMenuKind::Layer, source, &groups,
-                session.appearance().left_handed, icon,
+                ui,
+                "animation row menu",
+                chrome::PanelMenuKind::Layer,
+                source,
+                &groups,
+                session.appearance().left_handed,
+                icon,
             );
             if let Some(crate::plugins_ui::Pick::Plugin(at)) = picked {
                 state.popover = None;
@@ -2157,13 +2167,21 @@ pub(crate) fn interface_shortcut(session: &Session, state: &mut UiState, shortcu
             state.clip_library.open(session);
             state.popover = Some(Popover::Library);
         }
-        tooncraft_core::Shortcut::EditDrawingGuides => { state.animation_tracks_open = false; state.properties_open = true; },
+        tooncraft_core::Shortcut::EditDrawingGuides => {
+            state.animation_tracks_open = false;
+            state.properties_open = true;
+        }
         tooncraft_core::Shortcut::ColourPicker => {
             state.popover = Some(Popover::Colour);
             state.popover_anchor = state.colour_anchor;
         }
-        tooncraft_core::Shortcut::DrawingLayerList => { state.layers_open = !state.layers_open; },
-        tooncraft_core::Shortcut::Properties => { state.animation_tracks_open = false; state.properties_open = !state.properties_open; },
+        tooncraft_core::Shortcut::DrawingLayerList => {
+            state.layers_open = !state.layers_open;
+        }
+        tooncraft_core::Shortcut::Properties => {
+            state.animation_tracks_open = false;
+            state.properties_open = !state.properties_open;
+        }
         tooncraft_core::Shortcut::CloseMenu => close_top_menu(state),
         _ => {}
     }
@@ -2613,7 +2631,6 @@ pub fn font_definitions(fallbacks: &[crate::fallback_fonts::Taken]) -> egui::Fon
     }
     fonts
 }
-
 
 #[cfg(test)]
 mod pointer_stamp_tests {
