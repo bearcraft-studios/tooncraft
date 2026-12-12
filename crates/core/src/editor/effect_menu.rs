@@ -265,7 +265,9 @@ impl Editor {
             let pixels = tooncraft_engine::flatten::layers_picture(&run, &e.project.file, local, fps, size, cap);
             let mut made = super::flatten::made_like(&mut e.project, &like, None, pixels);
             made.effects = remaining.clone();
-            next_selection = remaining.first().map(|fx| fx.id);
+            // Removing the picked effect leaves its neighbours editable but does not
+            // silently select a different effect.
+            next_selection = None;
             let Some(d) = e.current_drawing_mut() else { return false };
             d.layers.splice(index..end, [made]);
             d.settle_groups();
