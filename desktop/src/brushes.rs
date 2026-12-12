@@ -569,7 +569,7 @@ pub fn open_menu(session: &Session, st: &mut BrushUi, which: &str, origin: Pos2)
 
 /// Whether a press landed outside `r` this frame.
 fn clicked_off(ui: &Ui, r: Rect) -> bool {
-    ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !r.contains(at)))
+    crate::menu_guard::beside(ui, r)
 }
 
 // ---- the editor ----
@@ -1431,10 +1431,7 @@ fn sheet_add_menu(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
         }
         y += z.menu_row;
     }
-    let outside = ui.input(|i| {
-        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !card.contains(at) && !button.contains(at))
-    });
-    if outside {
+    if crate::menu_guard::beside(ui, card.union(button)) {
         st.sheet_add_menu = false;
     }
 }

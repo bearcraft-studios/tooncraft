@@ -872,7 +872,7 @@ fn palette_menu(ui: &mut Ui, session: &Session, st: &mut ColourUi, palette: u32,
             PaletteAction::Import => import(session, st),
             PaletteAction::Delete => st.confirm_delete = Some(palette),
         }
-    } else if ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !menu.contains(at))) {
+    } else if crate::menu_guard::beside(ui, menu) {
         st.menu = None;
     }
 }
