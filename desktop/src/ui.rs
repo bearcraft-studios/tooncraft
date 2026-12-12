@@ -523,17 +523,6 @@ pub fn icon_button_lit(
     response
 }
 
-/// A draggable launcher icon for a docked editor panel.
-fn panel_launcher_icon_button(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, id: &str) -> egui::Response {
-    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
-    let p = ui.painter();
-    if on { highlight_in(p, rect, theme().highlight); }
-    let colour = c(if on { theme().selected_foreground } else { theme().icon });
-    let under = c(if on { theme().highlight } else { theme().background2 });
-    icons::draw_on(p, rect, icon, colour, under);
-    response
-}
-
 /// Draws three offset layer sheets. The strongest sheet is at the bottom for Animation
 /// Layers (vertical stack), and at the right for Drawing Layers (horizontal stack).
 fn draw_panel_layers_icon(p: &egui::Painter, rect: Rect, on: bool, vertical: bool) {
