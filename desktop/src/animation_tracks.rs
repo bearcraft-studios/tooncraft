@@ -50,7 +50,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         visible: list.height().max(0.0),
         scrolled: scroll,
     };
-    let view = area.view(ui, session);
+    let view = state.animation_tracks_dragging.then(|| area.view(ui, session)).flatten();
     let row_at = |i: usize| {
         let top = area.top(view.as_ref(), i, i as f32 * chrome::PANEL_ROW);
         Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW))
@@ -72,15 +72,21 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
             blocked.push(crate::layers::disclosure_rect(row_at(i), chrome::list_indent(row.depth, rows.iter().map(|r| r.depth).max().unwrap_or(0), chrome::PANEL_WIDTH)));
         }
     }
-    if let Some(i) = area.input(ui, session, state, &visible_rows, &blocked)
-        && let Some(row) = rows.get(i)
-    {
-        if row.selected {
-            state.menu_row = row.index as usize;
-            state.popover = Some(Popover::RowMenu);
-            state.popover_anchor = pos2(row_at(i).left() + 110.0, row_at(i).top());
-        } else {
-            session.select_layer(row.index);
+    let pointer_in_list = ui.input(|input| input.pointer.interact_pos()).is_some_and(|at| list.contains(at));
+    let owned_press = state.animation_tracks_dragging;
+    if pointer_in_list || owned_press {
+        let had_press = state.list_press.is_some();
+        let picked = area.input(ui, session, state, &visible_rows, &blocked);
+        if !had_press && state.list_press.is_some() { state.animation_tracks_dragging = true; }
+        if owned_press && state.list_press.is_none() { state.animation_tracks_dragging = false; }
+        if let Some(i) = picked && let Some(row) = rows.get(i) {
+            if row.selected {
+                state.menu_row = row.index as usize;
+                state.popover = Some(Popover::RowMenu);
+                state.popover_anchor = pos2(row_at(i).left() + 110.0, row_at(i).top());
+            } else {
+                session.select_layer(row.index);
+            }
         }
     }
 
