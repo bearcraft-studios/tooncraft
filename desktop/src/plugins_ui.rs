@@ -501,7 +501,10 @@ fn panel(ui: &mut Ui, plugins: &Plugins, screen: Rect) {
     let Some(shown) = plugins.panel() else { return };
     let width = 340.0;
     let at = Pos2::new(screen.right() - width - 10.0, screen.top() + tooncraft_core::chrome::TOP_BAR + 10.0);
-    let area = egui::Area::new(ui.scope_id().with("plugin panel")).order(egui::Order::Foreground).fixed_pos(at);
+    let area = egui::Area::new(ui.scope_id().with("plugin panel"))
+        .order(egui::Order::Foreground)
+        .default_pos(at)
+        .movable(true);
     area.show(ui.ctx(), |ui| {
         egui::Frame::new()
             .fill(c(theme().background3))
