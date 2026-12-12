@@ -1,0 +1,10 @@
+{
+  "id": "io.github.wsa01011961.smart-sliders",
+  "name": "Smart Sliders",
+  "version": "0.1.0",
+  "apps": { "tooncraft": "0.0.1" },
+  "api": 1,
+  "author": "Craft Things",
+  "repo": "wsa01011961-code/tooncraft-My-Fork",
+  "description": "Keyframe two independent sliders on the main timeline to control the internal time of two symbol markers."
+}

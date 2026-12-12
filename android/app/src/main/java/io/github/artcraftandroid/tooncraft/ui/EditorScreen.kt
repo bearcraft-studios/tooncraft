@@ -33,6 +33,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -136,6 +137,9 @@ fun EditorScreen(vm: CanvasViewModel) {
     var fullscreen by vm::fullscreen
     var layersOpen by remember { mutableStateOf(false) }
     var propertiesOpen by remember { mutableStateOf(false) }
+    var animationTracksOpen by remember { mutableStateOf(false) }
+    var activePanelSideLeft by remember(s) { mutableStateOf(s.appearance().leftHanded) }
+    var hiddenTimelineRows by remember(s) { mutableStateOf<Set<ULong>>(emptySet()) }
     var propertiesTab by remember { mutableIntStateOf(0) }
     // the Edit Guides page (opened by the menu or its key) shows in the Properties column
     LaunchedEffect(vm.version) { if (s.editingGuides()) propertiesOpen = true }
@@ -148,6 +152,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         openings = tl.sceneOpenings
         layersOpen = false
         propertiesOpen = false
+        animationTracksOpen = false
+        hiddenTimelineRows = emptySet()
     }
     var popover by remember { mutableStateOf<Popover?>(null) }
     // the top bar's Size or Strength slider's preview while open
@@ -211,6 +217,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             popover?.name,
             "layers panel".takeIf { layersOpen },
             "properties panel".takeIf { propertiesOpen },
+            "animation tracks panel".takeIf { animationTracksOpen },
             "help card".takeIf { helpOpen },
             vm.settingsTab?.let { "settings ${it.name}" },
             "export page".takeIf { vm.exporting },
@@ -256,6 +263,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     // files dragged in from another app: taken in as the Library's Import from Files takes the
     // files picked
     val context = LocalContext.current
+    val panelDockItems = remember(context) { mutableStateListOf<PanelDockItem>().apply { addAll(loadPanelDock(context)) } }
     val drops = remember(vm) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
@@ -391,6 +399,42 @@ fun EditorScreen(vm: CanvasViewModel) {
         }, onSliderLift = { strength, lift -> sliderPreview = sliderPreviewLifted(sliderPreview, strength, lift) })
         // left-handed, the tool bar goes right and the other bar and the panel left
         val sides = remember(version, w) { editorSides(w, s.appearance().leftHanded) }
+        val leftDockHeight = panelDockItems.count { it.left } * z.button
+        val rightDockHeight = panelDockItems.count { !it.left } * z.button
+        val toolsDockHeight = if (sides.toolsX < w / 2f) leftDockHeight else rightDockHeight
+        val otherDockHeight = if (sides.otherX < w / 2f) leftDockHeight else rightDockHeight
+        val activePanel = when { animationTracksOpen -> DockPanel.ANIMATION_TRACKS; propertiesOpen -> DockPanel.PROPERTIES; layersOpen -> DockPanel.LAYERS; else -> null }
+        val movePanelDock: (DockPanel, Boolean, Offset) -> Unit = { panel, fromLeft, delta ->
+            val all = panelDockItems.toList()
+            val from = all.filter { it.left == fromLeft }.map { it.panel }.toMutableList()
+            val toLeft = if (kotlin.math.abs(delta.x) > w / 2f) !fromLeft else fromLeft
+            val sourceIndex = from.indexOf(panel)
+            if (sourceIndex >= 0) {
+                from.remove(panel)
+                val target = if (toLeft == fromLeft) from else all.filter { it.left == toLeft }.map { it.panel }.toMutableList()
+                val slot = (sourceIndex + (delta.y / z.button).let { kotlin.math.round(it).toInt() }).coerceIn(0, target.size)
+                target.add(slot, panel)
+                val leftOrder = if (toLeft) target else if (fromLeft) from else all.filter { it.left }.map { it.panel }
+                val rightOrder = if (!toLeft) target else if (!fromLeft) from else all.filter { !it.left }.map { it.panel }
+                panelDockItems.clear()
+                panelDockItems.addAll(leftOrder.map { PanelDockItem(it, true) } + rightOrder.map { PanelDockItem(it, false) })
+                savePanelDock(context, panelDockItems)
+                val draggedPanelIsOpen = when (panel) { DockPanel.LAYERS -> layersOpen; DockPanel.PROPERTIES -> propertiesOpen; DockPanel.ANIMATION_TRACKS -> animationTracksOpen }
+                if (draggedPanelIsOpen) activePanelSideLeft = toLeft
+            }
+        }
+        val openPanel: (DockPanel, Boolean) -> Unit = { panel, onLeft ->
+            activePanelSideLeft = onLeft
+            when (panel) {
+                DockPanel.LAYERS -> { layersOpen = !layersOpen; animationTracksOpen = false }
+                DockPanel.PROPERTIES -> { propertiesOpen = !propertiesOpen; animationTracksOpen = false }
+                DockPanel.ANIMATION_TRACKS -> {
+                    val opening = !animationTracksOpen
+                    animationTracksOpen = opening
+                    if (opening) { layersOpen = false; propertiesOpen = false }
+                }
+            }
+        }
         // the keys for the panels, the colour picker and the menu on top
         LaunchedEffect(vm.panelKeys) {
             when (vm.panelShortcut) {
@@ -398,26 +442,30 @@ fun EditorScreen(vm: CanvasViewModel) {
                     popover = Popover.COLOUR
                     anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + z.button / 2f - otherScroll)
                 }
-                Shortcut.DrawingLayerList -> layersOpen = !layersOpen
-                Shortcut.Properties -> propertiesOpen = !propertiesOpen
+                Shortcut.DrawingLayerList -> { activePanelSideLeft = s.appearance().leftHanded; layersOpen = !layersOpen; animationTracksOpen = false }
+                Shortcut.Properties -> { activePanelSideLeft = s.appearance().leftHanded; propertiesOpen = !propertiesOpen; animationTracksOpen = false }
                 Shortcut.CloseMenu -> popover = null
                 else -> {}
             }
         }
+        // Panel launchers are pinned to the top of either vertical bar. Long-press and drag to reorder or move sides.
+        PanelDockStrip(panelDockItems, true, w, activePanel, openPanel, movePanelDock)
+        PanelDockStrip(panelDockItems, false, w, activePanel, openPanel, movePanelDock)
         // the tool bar: the bone tools while a rig is selected
         Box(Modifier.offset(sides.toolsX.dp, 0.dp)) {
         val boneBar = remember(version) { s.boneBar() }
-        if (boneBar != null) BoneToolBar(s, vm, boneBar) { popover = null }
+        if (boneBar != null) Box(Modifier.offset(0.dp, toolsDockHeight.dp)) { BoneToolBar(s, vm, boneBar) { popover = null } }
         // and the mesh tools while a mesh is
         val meshBar = remember(version) { s.meshBar() }
-        if (meshBar != null) MeshToolBar(s, vm, meshBar) { popover = null }
+        if (meshBar != null) Box(Modifier.offset(0.dp, toolsDockHeight.dp)) { MeshToolBar(s, vm, meshBar) { popover = null } }
         if (boneBar == null && meshBar == null) {
             val toolList = tools()
             val content = toolBarContent(toolList.size.toUInt())
-            val ts = scrollWithin(toolScroll, content, barH)
-            Window(0f, z.topBar, z.button, barH, onScroll = { d -> toolScroll = scrollWithin(ts + d, content, barH) }) {
+            val toolsAvailable = (barH - toolsDockHeight).coerceAtLeast(0f)
+            val ts = scrollWithin(toolScroll, content, toolsAvailable)
+            Window(0f, z.topBar, z.button, toolsAvailable, onScroll = { d -> toolScroll = scrollWithin(ts + d, content, toolsAvailable) }) {
                 toolList.forEachIndexed { i, tool ->
-                    val ty = z.topBar + i * z.button - ts
+                    val ty = z.topBar + toolsDockHeight + i * z.button - ts
                     At(0f, ty, z.button, z.button) {
                         IconButton(toolIcon(tool), on = tool == tools.tool && !tools.resting, modifier = Modifier.fillMaxSize()) {
                             // a second tap on a brush tool opens the brush library, on the path tool Add Shape
@@ -451,14 +499,14 @@ fun EditorScreen(vm: CanvasViewModel) {
             val os = scrollWithin(otherScroll, otherBarContent(), barH)
             Window(w - z.sideBar, z.topBar, z.sideBar, barH, onScroll = { d -> otherScroll = scrollWithin(os + d, otherBarContent(), barH) }) {
                 Box(Modifier.offset(0.dp, (-os).dp)) {
-                    RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
+                    RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, otherDockHeight, onColour = {
                         // a second tap closes the picker, floating or not
                         if (s.colourPanelFloating()) {
                             s.closeColourPanel()
                             vm.changed()
                         } else {
                             popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
-                            anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + z.button / 2f - os)
+                            anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + otherDockHeight + z.button / 2f - os)
                         }
                     })
                 }
@@ -466,14 +514,15 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         // both open, they share the column: the layers part as tall as its rows, at most half
         // (left-handed, the panel takes no room for the tool options' tab)
-        val panelTop = z.topBar + if (labels && tools.tool.hasOptions() && !tools.resting && !sides.leftHanded) z.labelsTab else 0f
-        val panelShift = sides.panelX - (w - z.sideBar - z.panelWidth)
+        val panelTop = z.topBar + if (labels && tools.tool.hasOptions() && !tools.resting && !activePanelSideLeft) z.labelsTab else 0f
+        val panelTargetX = if (activePanelSideLeft) z.sideBar else w - z.sideBar - z.panelWidth
+        val panelShift = panelTargetX - (w - z.sideBar - z.panelWidth)
         val panelBottom = h - timelineH
         // the canvas moves to the middle of the room beside the docked panel (while it fits there)
-        val panelColumn = if ((layersOpen || propertiesOpen) && !full) z.panelWidth * density else 0f
+        val panelColumn = if ((layersOpen || propertiesOpen || animationTracksOpen) && !full) z.panelWidth * density else 0f
         SideEffect {
             val before = s.viewMap()
-            if (sides.leftHanded) s.setPanelColumn(panelColumn, 0f) else s.setPanelColumn(0f, panelColumn)
+            if (activePanelSideLeft) s.setPanelColumn(panelColumn, 0f) else s.setPanelColumn(0f, panelColumn)
             if (s.viewMap() != before) vm.changed()
         }
         val split = if (layersOpen && propertiesOpen) {
@@ -483,6 +532,9 @@ fun EditorScreen(vm: CanvasViewModel) {
             panelBottom
         }
         Box(Modifier.offset(panelShift.dp, 0.dp)) {
+            if (animationTracksOpen) AnimationTracksPanel(vm, w, panelTop, panelBottom, tl, hiddenTimelineRows) { id ->
+                hiddenTimelineRows = if (id in hiddenTimelineRows) hiddenTimelineRows - id else hiddenTimelineRows + id
+            }
             if (layersOpen) LayersPanel(s, vm, w, h, panelTop, split)
             if (propertiesOpen) {
                 PropertiesPanel(s, vm, w, if (layersOpen) split else panelTop, panelBottom, propertiesTab, onTab = { propertiesTab = it }, onEffectMenu = { row, header, x, y ->
@@ -522,7 +574,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         }, pendingInfo = pendingInfo, onInfoAnchor = { x, y ->
             markerAnchor = Offset(x, y)
             pendingInfo = null
-        })
+        }, hiddenTrackIds = hiddenTimelineRows)
         // the hierarchy popover points at a button the folded timeline no longer shows
         LaunchedEffect(tl.expanded) { if (!tl.expanded && popover == Popover.HIERARCHY) popover = null }
 
@@ -1040,16 +1092,13 @@ private fun RightBar(
     w: Float,
     tools: ToolState,
     properties: Boolean?,
-    layersOpen: Boolean,
-    propertiesOpen: Boolean,
-    onLayers: () -> Unit,
-    onProperties: () -> Unit,
+    dockHeight: Float,
     onColour: () -> Unit,
 ) {
     val t = Look.theme
     val z = Look.sizes
     val x = w - z.sideBar
-    At(x, z.topBar, z.button, z.button) {
+    At(x, z.topBar + dockHeight, z.button, z.button) {
         // a path layer's gradient: its colours evenly spaced across the disc
         val stops = remember(vm.version) { s.wellGradient(true) }
         Canvas(Modifier.fillMaxSize().clickable(onClick = onColour)) {
@@ -1057,12 +1106,10 @@ private fun RightBar(
             drawCircle(Color(0xFF707070), radius = 15f * density, style = androidx.compose.ui.graphics.drawscope.Stroke(width = density))
         }
     }
-    At(x, z.topBar + z.button, z.button, z.button) { IconButton(Icon.LAYERS, on = layersOpen, modifier = Modifier.fillMaxSize(), onClick = onLayers) }
-    At(x, z.topBar + 2 * z.button, z.button, z.button) { IconButton(Icon.PROPERTIES, on = propertiesOpen, modifier = Modifier.fillMaxSize(), onClick = onProperties) }
     // the trash: the effect selected in the open Properties panel, else the drawing
     val trashShown = remember(vm.version, properties) { s.trashShown(properties) }
     if (trashShown) {
-        At(x, z.topBar + 3 * z.button, z.button, z.button) {
+        At(x, z.topBar + dockHeight + z.button, z.button, z.button) {
             IconButton(Icon.TRASH, modifier = Modifier.fillMaxSize()) {
                 s.trash(properties)
                 vm.changed()
@@ -1072,7 +1119,7 @@ private fun RightBar(
     // with a selection, the button letting it go, below the trash
     val selected = remember(vm.version) { s.hasSelection() }
     if (selected) {
-        At(x, z.topBar + (if (trashShown) 4 else 3) * z.button, z.button, z.button) {
+        At(x, z.topBar + dockHeight + (if (trashShown) 2 else 1) * z.button, z.button, z.button) {
             IconButton(Icon.CLEAR_SELECTION, modifier = Modifier.fillMaxSize()) {
                 s.clearSelection()
                 vm.changed()

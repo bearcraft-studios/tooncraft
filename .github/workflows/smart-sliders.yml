@@ -1,0 +1,45 @@
+name: Build Smart Sliders plugin
+
+on:
+  push:
+    branches: [feature/smart-sliders]
+    paths:
+      - 'plugins/smart-sliders/**'
+      - 'sdk/tooncraft-plugin/**'
+      - 'tools/pack_plugin.py'
+      - '.github/workflows/smart-sliders.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Build and package
+        run: python tools/pack_plugin.py smart-sliders
+      - name: Check package contents
+        run: |
+          python - <<'PY'
+          import zipfile
+          p = 'dist/smart-sliders.craft-plugin'
+          with zipfile.ZipFile(p) as z:
+              names = set(z.namelist())
+              assert {'manifest.json', 'plugin.wasm'} <= names, names
+              assert z.getinfo('plugin.wasm').file_size > 8
+          print('Package structure OK')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smart-sliders-craft-plugin
+          path: dist/smart-sliders.craft-plugin
+          if-no-files-found: error
+          retention-days: 30

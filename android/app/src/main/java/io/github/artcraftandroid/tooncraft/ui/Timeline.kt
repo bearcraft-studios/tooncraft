@@ -214,7 +214,7 @@ fun Timeline(
     w: Float,
     top: Float,
     height: Float,
-    tl: TimelineInfo,
+    sourceTl: TimelineInfo,
     renamingRow: Pair<Int, String>?,
     onRenamed: () -> Unit,
     onFps: () -> Unit,
@@ -230,11 +230,19 @@ fun Timeline(
     onMarkerInfo: (UInt, Float, Float) -> Unit = { _, _, _ -> },
     pendingInfo: Pair<UInt, Boolean>? = null,
     onInfoAnchor: (Float, Float) -> Unit = { _, _ -> },
+    hiddenTrackIds: Set<ULong> = emptySet(),
 ) {
+    // This is a display-only filter. The source timeline and its animation/key data are untouched.
+    val hiddenTrackIndexes = remember(sourceTl, hiddenTrackIds) {
+        sourceTl.rows.filter { it.id in hiddenTrackIds }.map { it.index }.toSet()
+    }
+    val tl = remember(sourceTl, hiddenTrackIds) {
+        sourceTl.copy(rows = sourceTl.rows.filterNot { it.id in hiddenTrackIds })
+    }
     val t = Look.theme
     val z = Look.sizes
     Box(Modifier.offset(0.dp, top.dp).size(w.dp, height.dp).background(rgb(t.background2)).blockTouches())
-    Header(s, vm, w, top, height, tl, onFps, onSettings)
+    Header(s, vm, w, top, height, sourceTl, onFps, onSettings)
     if (!tl.expanded) return
     val rulerTop = top + z.timelineHeader
     // with frame markers the ruler is taller: a strip of them over its numbers
@@ -274,6 +282,25 @@ fun Timeline(
     // every row's), under it, pushing the rows below down
     val keys = remember(vm.version, tl.keyframeMode) { if (tl.keyframeMode) s.keyRows() else emptyList() }
     val tops = remember(tl) { rowTops(tl, z.timelineRow, z.keyRow) }
+    val sourceTops = remember(sourceTl) { rowTops(sourceTl, z.timelineRow, z.keyRow) }
+    // Convert the compressed display position back to the full timeline's row coordinates for
+    // the core's cel/key hit-testing. Hidden rows still exist in the document and in the core.
+    val mapRowsY: (Float) -> Float = { y ->
+        val displayIndex = tops.indexOfLast { y >= it }.coerceIn(0, tl.rows.size)
+        val displayTop = tops[displayIndex]
+        val sourceIndex = if (displayIndex < tl.rows.size) {
+            sourceTl.rows.indexOfFirst { it.id == tl.rows[displayIndex].id }.coerceAtLeast(0)
+        } else sourceTl.rows.size
+        sourceTops[sourceIndex] + (y - displayTop)
+    }
+    val mapSourceY: (Float) -> Float = { y ->
+        val sourceIndex = sourceTops.indexOfLast { y >= it }.coerceIn(0, sourceTl.rows.size)
+        val sourceTop = sourceTops[sourceIndex]
+        val displayIndex = if (sourceIndex < sourceTl.rows.size) {
+            tl.rows.indexOfFirst { it.id == sourceTl.rows[sourceIndex].id }.takeIf { it >= 0 } ?: tl.rows.size
+        } else tl.rows.size
+        tops[displayIndex] + (y - sourceTop)
+    }
     val rowTop = { i: Int -> tops.getOrElse(i) { 0f } }
     val keyLines = (0..tl.rows.size).sumOf { linesUnder(tl, it) }
     val rowsVisible = (bottomTop - rowsTop).coerceAtLeast(0f)
@@ -301,24 +328,70 @@ fun Timeline(
     val latestVisible by rememberUpdatedState(bottomTop - rowsTop)
     val latestRowsTop by rememberUpdatedState(rowsTop)
     Box(
-        Modifier.offset(0.dp, rowsTop.dp).size(z.layerColumn.dp, (bottomTop - rowsTop).coerceAtLeast(0f).dp).pointerInput(Unit) {
-            listGestures(
-                s,
-                drag,
-                z.layerColumn,
-                visible = { latestVisible },
-                pick = { _, y -> latestHeaders.indexOfFirst { y >= it && y < it + z.timelineRow }.takeIf { it >= 0 && it != latestRenamingRow } },
-                onChange = { vm.changed() },
-                scrolled = { latestVs },
-                onScroll = scrollRows,
-            ) { i ->
-                // a tap on the selected row opens its menu
-                val row = latest.rows.getOrNull(i) ?: return@listGestures
-                if (row.selected) {
-                    onRowMenu(row.index.toInt(), 110f, latestRowsTop + (latestHeaders.getOrNull(i) ?: 0f))
-                } else {
-                    s.selectLayer(row.index)
-                    vm.changed()
+        Modifier.offset(0.dp, rowsTop.dp).size(z.layerColumn.dp, (bottomTop - rowsTop).coerceAtLeast(0f).dp).pointerInput(hiddenTrackIds) {
+            val pickRow: (Float, Float) -> Int? = { _, y ->
+                latestHeaders.indexOfFirst { y >= it && y < it + z.timelineRow }
+                    .takeIf { it >= 0 && it != latestRenamingRow }
+            }
+            if (hiddenTrackIds.isEmpty()) {
+                listGestures(
+                    s,
+                    drag,
+                    z.layerColumn,
+                    visible = { latestVisible },
+                    pick = pickRow,
+                    onChange = { vm.changed() },
+                    scrolled = { latestVs },
+                    onScroll = scrollRows,
+                ) { i ->
+                    val row = latest.rows.getOrNull(i) ?: return@listGestures
+                    if (row.selected) {
+                        onRowMenu(row.index.toInt(), 110f, latestRowsTop + (latestHeaders.getOrNull(i) ?: 0f))
+                    } else {
+                        s.selectLayer(row.index)
+                        vm.changed()
+                    }
+                }
+            } else {
+                // While rows are hidden, keep tap-to-select and vertical scrolling available.
+                // Reordering is paused so hidden rows cannot distort the core's full-list drag indices.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val u = density
+                    val index = pickRow(down.position.x / u, down.position.y / u + latestVs)
+                        ?: return@awaitEachGesture
+                    down.consume()
+                    var lastY = down.position.y
+                    var total = 0f
+                    var scrolling = false
+                    val slop = viewConfiguration.touchSlop
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        val dy = change.position.y - lastY
+                        lastY = change.position.y
+                        total += dy
+                        if (!scrolling && kotlin.math.abs(total) > slop) {
+                            scrolling = true
+                            scrollRows(-total / u)
+                        } else if (scrolling) {
+                            scrollRows(-dy / u)
+                        }
+                        change.consume()
+                        if (!change.pressed) {
+                            if (!scrolling) {
+                                val row = latest.rows.getOrNull(index)
+                                if (row != null) {
+                                    if (row.selected) {
+                                        onRowMenu(row.index.toInt(), 110f, latestRowsTop + (latestHeaders.getOrNull(index) ?: 0f))
+                                    } else {
+                                        s.selectLayer(row.index)
+                                    }
+                                    vm.changed()
+                                }
+                            }
+                            break
+                        }
+                    }
                 }
             }
         },
@@ -399,7 +472,7 @@ fun Timeline(
                 s.gridScrolled(scroll)
                 gridPointer?.let { p ->
                     val before = s.revision()
-                    s.gridMove(p.x / unit + scroll, p.y / unit - latestRulerH + latestVs, gridClock)
+                    s.gridMove(p.x / unit + scroll, mapRowsY(p.y / unit - latestRulerH + latestVs), gridClock)
                     if (s.revision() != before) vm.changed()
                 }
             }
@@ -451,7 +524,7 @@ fun Timeline(
                     // the cells: the core says what a press does (a selected cell's grip moved
                     // retimes it, following the finger until it lifts; held, a cell lifts; moved
                     // elsewhere, the frames scroll)
-                    val grid = { p: Offset -> Pair(p.x / u + scroll, p.y / u - latestRulerH + latestVs) }
+                    val grid = { p: Offset -> Pair(p.x / u + scroll, mapRowsY(p.y / u - latestRulerH + latestVs)) }
                     val (x, y) = grid(down.position)
                     s.gridPress(x, y, latestFrameWidth, latestWindow, nowSeconds())
                     down.consume()
@@ -521,7 +594,12 @@ fun Timeline(
                                     val cx = z.layerColumn + frameX(menu.frame, fw, scroll) + (fw - 1f) / 2f
                                     // a transform row's cell: its own menu; a property row: the key menu
                                     val row = menu.cellMenu
-                                    val my = rowsTop + menu.y - latestVs
+                                    val sourceRowPosition = sourceTops.indexOfLast { menu.y >= it }.coerceIn(0, sourceTl.rows.size)
+                                    val sourceRowTop = sourceTops[sourceRowPosition]
+                                    val displayRowPosition = if (sourceRowPosition < sourceTl.rows.size) {
+                                        tl.rows.indexOfFirst { it.id == sourceTl.rows[sourceRowPosition].id }.takeIf { it >= 0 } ?: tl.rows.size
+                                    } else tl.rows.size
+                                    val my = rowsTop + tops[displayRowPosition] + (menu.y - sourceRowTop) - latestVs
                                     when {
                                         row != null -> onCellMenu(row.toInt(), cx, my)
                                         menu.keyMenu -> onSettings(Popover.KEY_MENU, cx, my)
@@ -543,11 +621,11 @@ fun Timeline(
                 }
             },
     ) {
-        drawCells(s, tl, thumbs, measurer, scroll, vs, frameWidth, keys, gridView, rulerH, numbersTop)
+        drawCells(s, tl, thumbs, measurer, scroll, vs, frameWidth, keys, gridView, rulerH, numbersTop, mapSourceY, hiddenTrackIndexes)
         drawMarkerStrip(markerViews, markerLooks, measurer)
     }
 
-    BottomBar(s, vm, w, bottomTop, tl, hierarchyOpen, curvesOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)
+    BottomBar(s, vm, w, bottomTop, sourceTl, hierarchyOpen, curvesOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)
 }
 
 /** The lines keyframe mode's property rows take under row [i] (the paper's after the last). */
@@ -759,7 +837,7 @@ private fun RowCell(
     }
 }
 
-private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, vs: Float, fw: Float, keys: List<KeyRowInfo>, grid: GridView?, ruler: Float, numbersTop: Float) {
+private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, measurer: TextMeasurer, scroll: Float, vs: Float, fw: Float, keys: List<KeyRowInfo>, grid: GridView?, ruler: Float, numbersTop: Float, mapSourceY: (Float) -> Float, hiddenTrackIndexes: Set<UInt>) {
     val t = Look.theme
     val z = Look.sizes
     val u = density
@@ -872,13 +950,14 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             }
         }
         // a drag's cells: the dragged ones where they would land, those they push where they would go
-        grid?.moved?.forEach { drawGridCell(s, tl, thumbs, it, x(it.start), rulerH + it.top * u, fw) }
+        grid?.moved?.forEach { drawGridCell(s, tl, thumbs, it, x(it.start), rulerH + mapSourceY(it.top) * u, fw) }
         // the paper's row, to the clip's end
         // the property rows, each block's under its row: each selected one's band over the frames it
         // says, and the keys' diamonds (the selected ones tinted)
         run {
             val pressed = grid?.keyPress
             keys.forEachIndexed { k, row ->
+                if (row.block in hiddenTrackIndexes) return@forEachIndexed
                 val place = tl.rows.indexOfFirst { it.index == row.block }.takeIf { it >= 0 } ?: tl.rows.size
                 val y = rowY(place) + rowH + row.line.toInt() * z.keyRow * u
                 val bandX = x(row.spanStart)
@@ -989,7 +1068,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // the held cell grown in its place
         grid?.lifted?.let { c ->
             val cx = x(c.start)
-            val cy = rulerH + c.top * u
+            val cy = rulerH + mapSourceY(c.top) * u
             scale(c.scale, pivot = Offset(cx + cellWidth(c.length, fw) * u / 2, cy + rowH / 2)) {
                 drawGridCell(s, tl, thumbs, c, cx, cy, fw)
             }
@@ -999,8 +1078,8 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             val looks = gridLooks()
             drawRoundRect(
                 rgb(t.accent1).copy(alpha = looks.boxAlpha),
-                Offset((r.x - scroll) * u, rulerH + r.y * u),
-                Size(r.width * u, r.height * u),
+                Offset((r.x - scroll) * u, rulerH + mapSourceY(r.y) * u),
+                Size(r.width * u, (mapSourceY(r.y + r.height) - mapSourceY(r.y)) * u),
                 CornerRadius(looks.boxRadius * u),
             )
         }
@@ -1009,7 +1088,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     grid?.picture?.let { p ->
         val cw = cellWidth(p.cell.length, fw) * u
         val left = (p.x - scroll) * u - cw / 2
-        val top = rulerH + p.y * u - rowH / 2 - shift
+        val top = rulerH + mapSourceY(p.y) * u - rowH / 2 - shift
         drawGridCell(s, tl, thumbs, p.cell, left, top, fw)
         if (grid.count > 1u && p.cell.alpha > 0f) {
             val l = listLooks()
