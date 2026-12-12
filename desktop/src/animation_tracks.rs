@@ -59,6 +59,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         scrolled: scroll,
     };
     let view = state.animation_tracks_dragging.then(|| area.view(ui, session)).flatten();
+    if state.animation_tracks_dragging && state.list_press.is_none() && view.is_none() {
+        state.animation_tracks_dragging = false;
+    }
     let row_at = |i: usize| {
         let top = area.top(view.as_ref(), i, row_tops.get(i).copied().unwrap_or(content));
         Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::TIMELINE_ROW))
@@ -86,7 +89,6 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         let had_press = state.list_press.is_some();
         let picked = area.input(ui, session, state, &visible_rows, &blocked);
         if !had_press && state.list_press.is_some() { state.animation_tracks_dragging = true; }
-        if owned_press && state.list_press.is_none() { state.animation_tracks_dragging = false; }
         if let Some(i) = picked && let Some(row) = rows.get(i) {
             if row.selected {
                 state.menu_row = row.index as usize;
