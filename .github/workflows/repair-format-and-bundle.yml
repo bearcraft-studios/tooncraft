@@ -20,6 +20,7 @@ jobs:
         with:
           toolchain: 1.99.0
           components: rustfmt
+          targets: wasm32-unknown-unknown
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
