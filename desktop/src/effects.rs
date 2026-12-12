@@ -247,13 +247,13 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
         !session.appearance().left_handed,
     );
     let card = Rect::from_min_size(
-        screen.min + pos2(place.card.x, place.card.y),
+        screen.min + vec2(place.card.x, place.card.y),
         vec2(place.card.width, place.card.height),
     );
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("effect menu"));
     let p = ui.ctx().layer_painter(layer).with_clip_rect(screen);
     crate::ui::popover_card(&p, card);
-    let tip = screen.min + pos2(place.tip_x, place.tip_y);
+    let tip = screen.min + vec2(place.tip_x, place.tip_y);
     let points_right = place.arrow == chrome::ArrowPoints::Right;
     crate::ui::side_arrow(&p, card, tip, 13.0, points_right);
     let mut y = card.top() + MENU_PAD;
