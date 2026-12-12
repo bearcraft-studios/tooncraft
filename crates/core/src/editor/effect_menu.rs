@@ -228,13 +228,13 @@ impl Editor {
         if !self.can_rasterize_effects() || self.refuse_row_edit() {
             return false;
         }
-        let target_id = self.current_drawing()
-            .and_then(|d| d.layers.get(self.selected_drawing_layer()))
-            .map(|l| l.id);
+        let target_id = self.current_drawing().and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
         let Some(target_id) = target_id else { return false };
-        if !self.current_drawing()
+        if !self
+            .current_drawing()
             .and_then(|d| d.layers.iter().find(|l| l.id == target_id))
-            .is_some_and(|l| l.effects.iter().any(|fx| fx.id == selected)) {
+            .is_some_and(|l| l.effects.iter().any(|fx| fx.id == selected))
+        {
             return false;
         }
         let (local, fps, size) = (self.frame_in_drawing(), self.fps(), self.canvas_size());

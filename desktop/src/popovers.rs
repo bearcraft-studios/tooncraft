@@ -33,7 +33,11 @@ pub fn segmented_on(
         let selected = ui.ctx().animate_bool(response.id.with("selected pill"), i == chosen);
         let hover = ui.ctx().animate_bool(response.id.with("hover pill"), response.hovered());
         if selected > 0.0 {
-            p.rect_filled(seg.shrink(2.0 + (1.0 - selected) * 2.0), 7, c(theme().segment_selected).gamma_multiply(selected));
+            p.rect_filled(
+                seg.shrink(2.0 + (1.0 - selected) * 2.0),
+                7,
+                c(theme().segment_selected).gamma_multiply(selected),
+            );
         }
         if hover > 0.0 && i != chosen {
             p.rect_filled(seg.shrink(2.0), 7, c(theme().highlight).gamma_multiply(hover * 0.22));
@@ -364,12 +368,8 @@ pub fn panel_menu<T: Copy>(
     let screen = ui.ctx().content_rect();
     let height = menu_height(groups, 8.0);
     let at = source.min - screen.min;
-    let from = tooncraft_core::alert::Bounds {
-        x: at.x, y: at.y, width: source.width(), height: source.height(),
-    };
-    let place = tooncraft_core::chrome::panel_menu(
-        kind, from, height, screen.width(), screen.height(), left_handed,
-    );
+    let from = tooncraft_core::alert::Bounds { x: at.x, y: at.y, width: source.width(), height: source.height() };
+    let place = tooncraft_core::chrome::panel_menu(kind, from, height, screen.width(), screen.height(), left_handed);
     menu_laid(ui, id, place, groups, 8.0, 53.0, icon)
 }
 

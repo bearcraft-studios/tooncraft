@@ -133,7 +133,8 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     let settings = tooncraft_core::settings_sheet_place(viewport.width(), viewport.height());
     let base_width = if settings.card { settings.width } else { 700.0 };
     let base_height = if settings.card { settings.height } else { 680.0 };
-    let scale = (1.5_f32).sqrt()
+    let scale = (1.5_f32)
+        .sqrt()
         .min((viewport.width() * 0.90 / base_width).max(0.1))
         .min((viewport.height() * 0.90 / base_height).max(0.1));
     let screen = Rect::from_center_size(viewport.center(), vec2(base_width * scale, base_height * scale));
@@ -160,9 +161,8 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     if !showing {
         st.pressed_beside = false;
     }
-    let (pressed, clicked, at) = ui.input(|i| {
-        (i.pointer.primary_pressed(), i.pointer.primary_clicked(), i.pointer.interact_pos())
-    });
+    let (pressed, clicked, at) =
+        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_clicked(), i.pointer.interact_pos()));
     let beside = at.is_some_and(|at| !sheet.contains(at));
     if pressed && showing {
         st.pressed_beside = beside;
@@ -204,13 +204,19 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         icons::draw_on(&p, r, icon, c(looks().header_text), c(looks().background));
         if hit(ui, &format!("library icon {i}"), r, Sense::click()).clicked() && !blocked {
             match i {
-                0 => { st.popover = Some(Pop::View); st.popover_opened_at = Some(ui.input(|i| i.time)); },
+                0 => {
+                    st.popover = Some(Pop::View);
+                    st.popover_opened_at = Some(ui.input(|i| i.time));
+                }
                 1 => {
                     if let Some(id) = session.add_library_folder() {
                         st.renaming = Some((id, tooncraft_core::new_folder_name()));
                     }
                 }
-                _ => { st.popover = Some(Pop::Add); st.popover_opened_at = Some(ui.input(|i| i.time)); },
+                _ => {
+                    st.popover = Some(Pop::Add);
+                    st.popover_opened_at = Some(ui.input(|i| i.time));
+                }
             }
         }
     }
@@ -282,7 +288,11 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         let name = tooncraft_core::library_tab_label(*tab);
         text(&p, part.center(), Align2::CENTER_CENTER, &name, medium(pj::SEGMENT_TEXT_SIZE), c(theme().text));
         if hover > 0.0 && i != chosen {
-            p.rect_filled(part.shrink(pj::SEGMENT_INSET), pj::SEGMENT_RADIUS - pj::SEGMENT_INSET, c(theme().highlight).gamma_multiply(hover * 0.18));
+            p.rect_filled(
+                part.shrink(pj::SEGMENT_INSET),
+                pj::SEGMENT_RADIUS - pj::SEGMENT_INSET,
+                c(theme().highlight).gamma_multiply(hover * 0.18),
+            );
         }
         if response.clicked() && !blocked {
             session.set_library_tab(*tab);
@@ -916,9 +926,8 @@ fn add_menu(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, anchor: Pos2
 }
 
 fn close_on_click_outside(ui: &Ui, st: &mut ClipLibraryUi, keep: Rect) {
-    let (now, outside) = ui.input(|i| {
-        (i.time, i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !keep.contains(at)))
-    });
+    let (now, outside) = ui
+        .input(|i| (i.time, i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !keep.contains(at))));
     // The opening press is still present when the newly opened card is painted later in this
     // frame. Ignore only that press; a later press on the trigger itself closes the card.
     let opening_press = st.popover_opened_at == Some(now);

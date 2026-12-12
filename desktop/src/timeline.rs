@@ -143,16 +143,19 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let display_index = tops.iter().rposition(|top| y >= *top).unwrap_or(0).min(tl.rows.len());
         let source_index = if let Some(row) = tl.rows.get(display_index) {
             source_tl.rows.iter().position(|source| source.id == row.id).unwrap_or(source_tl.rows.len())
-        } else { source_tl.rows.len() };
-        source_tops.get(source_index).copied().unwrap_or(0.0)
-            + (y - tops.get(display_index).copied().unwrap_or(0.0))
+        } else {
+            source_tl.rows.len()
+        };
+        source_tops.get(source_index).copied().unwrap_or(0.0) + (y - tops.get(display_index).copied().unwrap_or(0.0))
     };
     let map_source_y = |y: f32| {
         let source_index = source_tops.iter().rposition(|top| y >= *top).unwrap_or(0).min(source_tl.rows.len());
         let source_top = source_tops[source_index];
         let display_index = if let Some(row) = source_tl.rows.get(source_index) {
             tl.rows.iter().position(|shown| shown.id == row.id).unwrap_or(tl.rows.len())
-        } else { tl.rows.len() };
+        } else {
+            tl.rows.len()
+        };
         tops.get(display_index).copied().unwrap_or(0.0) + (y - source_top)
     };
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max));
@@ -273,14 +276,19 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             let Some(header) = header else { continue };
             let Some(row) = tl.rows.get(i) else { continue };
             let hit = header.intersect(rows);
-            if hit.height() <= 0.0 || out.contains(&i)
+            if hit.height() <= 0.0
+                || out.contains(&i)
                 || state.renaming_row.as_ref().is_some_and(|(index, _)| *index == row.index as usize)
-            { continue; }
+            {
+                continue;
+            }
             let response = ui.interact(hit, ui.scope_id().with(("filtered timeline row", row.id)), Sense::click());
             if response.clicked()
                 && let Some(pointer) = response.interact_pointer_pos()
             {
-                if blocked.iter().any(|rect| rect.contains(pointer)) { continue; }
+                if blocked.iter().any(|rect| rect.contains(pointer)) {
+                    continue;
+                }
                 if row.selected {
                     state.popover = Some(Popover::RowMenu);
                     state.menu_row = row.index as usize;
@@ -551,7 +559,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         if let Some(r) = v.selecting {
             let looks = tooncraft_core::grid_looks();
             clip.rect_filled(
-                Rect::from_min_size(pos2(cells.left() + r.x - scroll, top0 + map_source_y(r.y)), vec2(r.width, r.height)),
+                Rect::from_min_size(
+                    pos2(cells.left() + r.x - scroll, top0 + map_source_y(r.y)),
+                    vec2(r.width, r.height),
+                ),
                 looks.box_radius,
                 c(theme().accent1).gamma_multiply(looks.box_alpha),
             );
@@ -839,7 +850,9 @@ fn key_rows(
 ) {
     let fw = tl.frame_width;
     for (k, row) in keys.iter().enumerate() {
-        if row.block != tl.paper_index && !tl.rows.iter().any(|shown| shown.index == row.block) { continue; }
+        if row.block != tl.paper_index && !tl.rows.iter().any(|shown| shown.index == row.block) {
+            continue;
+        }
         let y = block_top(row.block) + row.line as f32 * chrome::KEY_ROW;
         let band = |top: f32| {
             Rect::from_min_size(

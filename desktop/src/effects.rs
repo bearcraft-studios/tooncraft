@@ -233,8 +233,7 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let column = ui.max_rect();
     let screen = Rect::from_min_max(pos2(column.left(), viewport.top()), pos2(column.right(), viewport.bottom()));
     let (n, m) = (groups.len() as u32, rows as u32);
-    let height = 2.0 * MENU_PAD + m as f32 * k::EFFECT_MENU_ROW
-        + n.saturating_sub(1) as f32 * (2.0 * MENU_GAP + 1.0);
+    let height = 2.0 * MENU_PAD + m as f32 * k::EFFECT_MENU_ROW + n.saturating_sub(1) as f32 * (2.0 * MENU_GAP + 1.0);
     // Properties is on the tool side: the Effects menu opens into the panel, not across the
     // canvas. Use the shared panel-menu placement so its arrow stays attached to the tapped row.
     let source = tooncraft_core::alert::Bounds {
@@ -251,10 +250,8 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
         screen.height(),
         !session.appearance().left_handed,
     );
-    let card = Rect::from_min_size(
-        screen.min + vec2(place.card.x, place.card.y),
-        vec2(place.card.width, place.card.height),
-    );
+    let card =
+        Rect::from_min_size(screen.min + vec2(place.card.x, place.card.y), vec2(place.card.width, place.card.height));
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("effect menu"));
     let p = ui.ctx().layer_painter(layer).with_clip_rect(viewport);
     crate::ui::popover_card(&p, card);

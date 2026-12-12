@@ -68,7 +68,6 @@ fn rasterize_effects_bakes_the_shown_effects_into_a_new_pixel_layer() {
     assert_eq!(e.current_drawing().unwrap().layers[0].effects.len(), 1);
 }
 
-
 #[test]
 fn rasterize_selected_effect_keeps_later_effects_live() {
     let mut e = editor();
@@ -106,11 +105,14 @@ fn rasterize_selected_middle_effect_keeps_both_neighbours_editable() {
     let remaining = &e.current_drawing().unwrap().layers[0].effects;
     assert_eq!(remaining.iter().map(|fx| fx.id).collect::<Vec<_>>(), vec![first_id, last_id]);
     assert!(e.effect_pick.is_none(), "the removed effect must no longer be selected");
-    let baked_shadow = (20..30).any(|x| (15..20).any(|y| e.current_drawing().unwrap().layers[0].pixels.pixel(x, y)[3] > 0));
+    let baked_shadow =
+        (20..30).any(|x| (15..20).any(|y| e.current_drawing().unwrap().layers[0].pixels.pixel(x, y)[3] > 0));
     assert!(baked_shadow, "the selected Drop Shadow was not baked into the pixels");
     assert!(e.undo());
-    assert_eq!(e.current_drawing().unwrap().layers[0].effects.iter().map(|fx| fx.id).collect::<Vec<_>>(),
-        vec![first_id, selected_id, last_id]);
+    assert_eq!(
+        e.current_drawing().unwrap().layers[0].effects.iter().map(|fx| fx.id).collect::<Vec<_>>(),
+        vec![first_id, selected_id, last_id]
+    );
 }
 
 #[test]
