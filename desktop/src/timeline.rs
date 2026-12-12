@@ -279,9 +279,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             if response.clicked()
                 && let Some(pointer) = response.interact_pointer_pos()
             {
-                let eye = eye_rect(*header);
-                let disclosure = row.group.then(|| crate::layers::disclosure_rect(*header, indent(i)));
-                if eye.contains(pointer) || disclosure.is_some_and(|r| r.contains(pointer)) { continue; }
+                if blocked.iter().any(|rect| rect.contains(pointer)) { continue; }
                 if row.selected {
                     state.popover = Some(Popover::RowMenu);
                     state.menu_row = row.index as usize;
