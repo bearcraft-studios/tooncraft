@@ -63,6 +63,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     }
     // drawn at the width the pinch gave this frame
     let tl = pinched.as_ref().unwrap_or(tl);
+    // The companion panel's eye is a presentation filter only. Keep the source TimelineInfo
+    // intact for core coordinates and operations; the display copy omits those rows and key lanes.
+    let source_tl = tl;
+    let mut display_tl = source_tl.clone();
+    display_tl.rows.retain(|row| !state.timeline_hidden_tracks.contains(&row.id));
+    let tl = &display_tl;
     // keyframe mode: the property rows of each row whose properties show (the selected one's, or
     // every row's), under it, pushing the rows below down
     let keys = if tl.keyframe_mode { session.key_rows() } else { Vec::new() };
@@ -119,6 +125,31 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         })
         .collect();
     let y_of = |i: usize| top0 + tops.get(i).copied().unwrap_or(0.0);
+    // Map compressed display-row coordinates to the original core timeline, and back for
+    // transient drags/selections returned by the core.
+    let source_lines_under = |i: usize| source_tl.rows.get(i).map_or(source_tl.paper_key_lines, |r| r.key_lines);
+    let source_tops: Vec<f32> = (0..=source_tl.rows.len())
+        .scan(0.0, |y, i| {
+            let top = *y;
+            *y += chrome::TIMELINE_ROW + source_lines_under(i) as f32 * chrome::KEY_ROW;
+            Some(top)
+        })
+        .collect();
+    let map_display_y = |y: f32| {
+        let display_index = tops.iter().rposition(|top| y >= *top).unwrap_or(0).min(tl.rows.len());
+        let source_index = if let Some(row) = tl.rows.get(display_index) {
+            source_tl.rows.iter().position(|source| source.id == row.id).unwrap_or(source_tl.rows.len())
+        } else { source_tl.rows.len() };
+        source_tops[source_index] + (y - tops[display_index])
+    };
+    let map_source_y = |y: f32| {
+        let source_index = source_tops.iter().rposition(|top| y >= *top).unwrap_or(0).min(source_tl.rows.len());
+        let source_top = source_tops[source_index];
+        let display_index = if let Some(row) = source_tl.rows.get(source_index) {
+            tl.rows.iter().position(|shown| shown.id == row.id).unwrap_or(tl.rows.len())
+        } else { tl.rows.len() };
+        tops[display_index] + (y - source_top)
+    };
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max));
 
     // the loop's band over the numbers while it is on, behind them and the play cursor
@@ -215,7 +246,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     }
     // (only what shows of a row takes a press)
     let pressable: Vec<Option<Rect>> = headers.iter().map(|h| h.map(|r| r.intersect(rows))).collect();
-    if let Some(i) = area.input(ui, session, state, &pressable, &blocked)
+    if state.timeline_hidden_tracks.is_empty()
+        && let Some(i) = area.input(ui, session, state, &pressable, &blocked)
         && let Some(row) = tl.rows.get(i)
     {
         // a tap on the selected row opens its menu
@@ -328,7 +360,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     };
     let grid = Rect::from_min_max(pos2(cells.left(), rows.top()), cells.max);
     let window = tooncraft_core::GridWindow { left: scroll, width: grid.width(), height: grid.height() };
-    let view = grid_input(ui, session, state, grid, fw, window, rows_most);
+    let view = grid_input(ui, session, state, grid, fw, window, rows_most, &map_display_y);
     let hidden = |id: u64| view.as_ref().is_some_and(|v| v.hidden.contains(&id));
     // the cells inside the rows' part (scrolled under the ruler, none over it)
     let clip = p.with_clip_rect(cells);
@@ -382,7 +414,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     for m in view.iter().flat_map(|v| &v.moved) {
         let mut p = clip.clone();
         p.set_opacity(m.alpha);
-        let at = pos2(x_of(m.start), top0 + m.top);
+        let at = pos2(x_of(m.start), top0 + map_source_y(m.top));
         paint_grid_cell(ui, session, state, &p, tl, m, at, cells);
     }
 
@@ -476,7 +508,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         let at = |top: f32, start: u32| pos2(x_of(start), top0 + top);
         // the held cell grown in its place
         if let Some(l) = &v.lifted {
-            let place = at(l.top, l.start);
+            let place = at(map_source_y(l.top), l.start);
             let size = vec2(chrome::cell_width(l.length, fw), chrome::TIMELINE_ROW);
             let centre = (place + size / 2.0).to_vec2();
             let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("lifted cell"));
@@ -488,7 +520,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         if let Some(r) = v.selecting {
             let looks = tooncraft_core::grid_looks();
             clip.rect_filled(
-                Rect::from_min_size(pos2(cells.left() + r.x - scroll, top0 + r.y), vec2(r.width, r.height)),
+                Rect::from_min_size(pos2(cells.left() + r.x - scroll, top0 + map_source_y(r.y)), vec2(r.width, r.height)),
                 looks.box_radius,
                 c(theme().accent1).gamma_multiply(looks.box_alpha),
             );
@@ -496,7 +528,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         // the picture following the pointer, over everything
         if let Some(pic) = &v.picture {
             let size = vec2(chrome::cell_width(pic.cell.length, fw), chrome::TIMELINE_ROW);
-            let centre = pos2(cells.left() + pic.x - scroll, top0 + pic.y);
+            let centre = pos2(cells.left() + pic.x - scroll, top0 + map_source_y(pic.y));
             let rect = Rect::from_center_size(centre, size);
             let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("grid picture"));
             let mut p = ui.ctx().layer_painter(layer);
@@ -776,6 +808,7 @@ fn key_rows(
 ) {
     let fw = tl.frame_width;
     for (k, row) in keys.iter().enumerate() {
+        if !tl.rows.iter().any(|shown| shown.index == row.block) { continue; }
         let y = block_top(row.block) + row.line as f32 * chrome::KEY_ROW;
         let band = |top: f32| {
             Rect::from_min_size(
@@ -1066,6 +1099,7 @@ fn grid_input(
     fw: f32,
     window: tooncraft_core::GridWindow,
     rows_most: f32,
+    map_display_y: &dyn Fn(f32) -> f32,
 ) -> Option<tooncraft_core::GridView> {
     let (pressed, down, released, at, delta, now, dt) = ui.input(|i| {
         (
@@ -1090,13 +1124,13 @@ fn grid_input(
         && !crate::menu_guard::over_card(ui)
     {
         let (x, y) = local(p);
-        session.grid_press(x, y, fw, window, now);
+        session.grid_press(x, map_display_y(y), fw, window, now);
         state.grid_press = true;
     }
     if state.grid_press {
         if let Some(p) = at {
             let (x, y) = local(p);
-            session.grid_move(x, y, now);
+            session.grid_move(x, map_display_y(y), now);
         }
         if released || !down {
             state.grid_press = false;
