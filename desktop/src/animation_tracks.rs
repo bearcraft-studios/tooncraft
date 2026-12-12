@@ -24,8 +24,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         vec2(chrome::BUTTON, chrome::BUTTON),
     );
     if icon_button(ui, add, Icon::Add, false, true, "add animation track").clicked() {
-        state.popover = Some(Popover::AddRowMenu);
-        state.popover_anchor = pos2(add.center().x, add.top());
+        state.popover = Some(Popover::AddAnimationRowMenu);
+        state.panel_popover_source = Some(add);
+        state.popover_anchor = add.min;
     }
 
     let list_top = panel.top() + chrome::PANEL_HEADER;
@@ -95,8 +96,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         if let Some(i) = picked && let Some(row) = rows.get(i) {
             if row.selected {
                 state.menu_row = row.index as usize;
-                state.popover = Some(Popover::RowMenu);
-                state.popover_anchor = pos2(row_at(i).left() + 110.0, row_at(i).top());
+                state.popover = Some(Popover::AnimationRowMenu);
+                let source = Rect::from_min_size(
+                    pos2(panel.left(), row_at(i).top()),
+                    vec2(panel.width(), chrome::TIMELINE_ROW),
+                );
+                state.panel_popover_source = Some(source);
+                state.popover_anchor = source.min;
             } else {
                 session.select_layer(row.index);
             }

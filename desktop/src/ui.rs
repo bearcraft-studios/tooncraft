@@ -127,6 +127,8 @@ pub struct UiState {
     pub properties_content: f32,
     pub properties_open: bool,
     pub popover: Option<Popover>,
+    /// Source rectangle for menus opened by the Animation Layers companion panel.
+    pub panel_popover_source: Option<Rect>,
     /// The open popover's card as last laid out (which popover, where).
     pub popover_card: Option<(Popover, Rect)>,
     /// The colour picker's card while it floats as a panel.
@@ -308,6 +310,9 @@ pub enum Popover {
     Loop,
     Colour,
     RowMenu,
+    /// Row and add menus opened from the Animation Layers companion panel.
+    AnimationRowMenu,
+    AddAnimationRowMenu,
     /// A keyframe mode property row's menu (the row tapped last).
     KeyRowMenu,
     /// The key menu (a selected key tapped again, or a selected row's empty frame).
@@ -1339,10 +1344,8 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
         if response.clicked() && !response.dragged() {
             if kind == 0 {
                 state.layers_open = !state.layers_open;
-                state.animation_tracks_open = false;
             } else {
                 state.animation_tracks_open = !state.animation_tracks_open;
-                if state.animation_tracks_open { state.layers_open = false; }
             }
         }
         if response.drag_started() { state.panel_launcher_drag = Some(kind); }
@@ -1595,6 +1598,64 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                     state.sound.add_alert = true;
                 } else if !crate::media::add(session, state, item) {
                     session.row_add(item);
+                }
+                return;
+            }
+            r
+        }
+        Popover::AddAnimationRowMenu => {
+            let groups: Vec<Vec<_>> = session
+                .row_add_menu()
+                .into_iter()
+                .map(|g| g.into_iter().map(|item| (item, tooncraft_core::row_add_label(item))).collect())
+                .collect();
+            let source = state.panel_popover_source.unwrap_or_else(|| {
+                Rect::from_min_size(state.popover_anchor, vec2(chrome::BUTTON, chrome::BUTTON))
+            });
+            let (picked, r) = crate::popovers::panel_menu(
+                ui, "animation add row menu", chrome::PanelMenuKind::Add, source, &groups,
+                session.appearance().left_handed, |_| None,
+            );
+            if let Some(item) = picked {
+                state.popover = None;
+                state.panel_popover_source = None;
+                if item == tooncraft_core::RowAddItem::Audio {
+                    state.sound.add_alert = true;
+                } else if !crate::media::add(session, state, item) {
+                    session.row_add(item);
+                }
+                return;
+            }
+            r
+        }
+        Popover::AnimationRowMenu => {
+            let row = tl.rows.iter().find(|r| r.index as usize == state.menu_row);
+            let app = session.row_menu(state.menu_row as u32);
+            let (groups, extra) =
+                crate::plugins_ui::with_plugin_rows(session, app, tooncraft_core::row_action_label, PluginPlace::Row);
+            let source = state.panel_popover_source.unwrap_or_else(|| {
+                Rect::from_min_size(state.popover_anchor, vec2(chrome::PANEL_WIDTH, chrome::TIMELINE_ROW))
+            });
+            let pick_icon = crate::plugins_ui::pick_icon(tooncraft_core::row_action_icon);
+            let icon = |pick| Some(pick_icon(pick));
+            let (picked, r) = crate::popovers::panel_menu(
+                ui, "animation row menu", chrome::PanelMenuKind::Layer, source, &groups,
+                session.appearance().left_handed, icon,
+            );
+            if let Some(crate::plugins_ui::Pick::Plugin(at)) = picked {
+                state.popover = None;
+                state.panel_popover_source = None;
+                crate::plugins_ui::run_pick(session, &extra, at);
+                return;
+            }
+            if let Some(crate::plugins_ui::Pick::App(action)) = picked {
+                state.popover = None;
+                state.panel_popover_source = None;
+                if action == tooncraft_core::RowAction::Rename {
+                    let paper = (state.menu_row == tl.paper_index as usize).then(|| tl.paper_name.clone());
+                    state.renaming_row = row.map(|r| r.name.clone()).or(paper).map(|name| (state.menu_row, name));
+                } else {
+                    session.row_action(state.menu_row as u32, action);
                 }
                 return;
             }
@@ -2027,7 +2088,7 @@ pub(crate) fn interface_shortcut(session: &Session, state: &mut UiState, shortcu
             state.popover = Some(Popover::Colour);
             state.popover_anchor = state.colour_anchor;
         }
-        tooncraft_core::Shortcut::DrawingLayerList => { state.animation_tracks_open = false; state.layers_open = !state.layers_open; },
+        tooncraft_core::Shortcut::DrawingLayerList => { state.layers_open = !state.layers_open; },
         tooncraft_core::Shortcut::Properties => { state.animation_tracks_open = false; state.properties_open = !state.properties_open; },
         tooncraft_core::Shortcut::CloseMenu => close_top_menu(state),
         _ => {}

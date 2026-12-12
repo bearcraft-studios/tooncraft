@@ -345,6 +345,28 @@ pub fn words_menu_above<T: Copy>(
     menu_above_laid(ui, id, anchor, width, groups, s.action_menu_pad, s.action_label_x)
 }
 
+/// A menu attached to a side panel, using the same edge-aware placement as Drawing Layers.
+pub fn panel_menu<T: Copy>(
+    ui: &mut Ui,
+    id: &str,
+    kind: tooncraft_core::chrome::PanelMenuKind,
+    source: Rect,
+    groups: &[Vec<(T, String)>],
+    left_handed: bool,
+    icon: impl Fn(T) -> Option<Icon>,
+) -> (Option<T>, Rect) {
+    let screen = ui.ctx().content_rect();
+    let height = menu_height(groups, 8.0);
+    let at = source.min - screen.min;
+    let from = tooncraft_core::alert::Bounds {
+        x: at.x, y: at.y, width: source.width(), height: source.height(),
+    };
+    let place = tooncraft_core::chrome::panel_menu(
+        kind, from, height, screen.width(), screen.height(), left_handed,
+    );
+    menu_laid(ui, id, place, groups, 8.0, 53.0, icon)
+}
+
 /// A timeline menu of `kind` from `source` (a row's header, a cell), placed by the core (see
 /// `tooncraft_core::chrome::timeline_menu`): `groups` of items and labels, separated by lines, each
 /// item's `icon` before its label; returns the item clicked and the card.

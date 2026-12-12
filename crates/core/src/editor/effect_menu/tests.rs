@@ -88,6 +88,38 @@ fn rasterize_selected_effect_keeps_later_effects_live() {
 }
 
 #[test]
+fn rasterize_selected_effect_keeps_sibling_layers_untouched() {
+    let mut project = Project::new("fx", 40, 20, 24);
+    let mut above = project.new_drawing_layer("Above");
+    above.pixels.paste(1, 1, 4, 4, &[255; 64]);
+    let mut target = project.new_drawing_layer("Target");
+    target.pixels.paste(10, 5, 10, 10, &[255; 400]);
+    target.effects.push(Effect::new(project.new_id(), effects::DROP_SHADOW));
+    target.effects.push(Effect::new(project.new_id(), effects::GAUSSIAN_BLUR));
+    let later = target.effects[1].id;
+    let mut below = project.new_drawing_layer("Below");
+    below.pixels.paste(30, 1, 4, 4, &[255; 64]);
+    let (above_id, below_id) = (above.id, below.id);
+    project.scenes[0].layers[0].drawings[0].layers = vec![above, target, below];
+
+    let mut e = Editor::new(project);
+    e.select_drawing_layer(1);
+    let selected = e.effects(false)[0].id;
+    e.select_effect(Some(selected));
+    assert!(e.effect_action(false, EffectAction::RasterizeEffect));
+
+    let layers = &e.current_drawing().unwrap().layers;
+    assert_eq!(layers.len(), 3);
+    assert_eq!(layers[0].id, above_id, "the layer above must remain untouched");
+    assert_eq!(layers[2].id, below_id, "the layer below must remain untouched");
+    assert_eq!(layers[1].name, "Target");
+    assert_eq!(layers[1].effects.len(), 1);
+    assert_eq!(layers[1].effects[0].id, later, "later effects stay editable");
+    assert!(e.undo());
+    assert_eq!(e.current_drawing().unwrap().layers[1].effects.len(), 2);
+}
+
+#[test]
 fn the_menu_opens_left_of_the_panel_centred_on_the_tapped_row() {
     // the row's menu (Rename, Copy, Deselect | Delete | Rasterize Effect) from a row whose left is
     // at 790, its middle 205: 224 tall, 547.5 … 778 across and 93 … 317 down as measured (the

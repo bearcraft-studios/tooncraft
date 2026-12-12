@@ -229,16 +229,28 @@ impl Editor {
         if !self.can_rasterize_effects() || self.refuse_row_edit() {
             return false;
         }
-        let index = self.selected_drawing_layer();
-        let Some(effect_index) = self.current_drawing()
-            .and_then(|d| d.layers.get(index))
-            .and_then(|l| l.effects.iter().position(|fx| fx.id == selected)) else { return false };
+        let target_id = self.current_drawing()
+            .and_then(|d| d.layers.get(self.selected_drawing_layer()))
+            .map(|l| l.id);
+        let Some(target_id) = target_id else { return false };
+        if !self.current_drawing()
+            .and_then(|d| d.layers.iter().find(|l| l.id == target_id))
+            .is_some_and(|l| l.effects.iter().any(|fx| fx.id == selected)) {
+            return false;
+        }
         let (local, fps, size) = (self.frame_in_drawing(), self.fps(), self.canvas_size());
         let cap = Some(tooncraft_engine::effects::render::cap(self.effect_quality));
         let mut next_selection = None;
         let done = self.step(Step::EffectsRasterized, |e| {
             let Some(d) = e.current_drawing() else { return false };
-            let end = block_end(&d.layers, index);
+            // Resolve by the selected layer's stable id inside the undo transaction. Only this
+            // layer (or this group's own descendants) is rendered and replaced; siblings above
+            // and below it are never part of the rasterized range.
+            let Some(index) = d.layers.iter().position(|l| l.id == target_id) else { return false };
+            let Some(effect_index) = d.layers[index].effects.iter().position(|fx| fx.id == selected) else {
+                return false;
+            };
+            let end = if d.layers[index].is_group() { block_end(&d.layers, index) } else { index + 1 };
             let Some(mut run) = d.layers.get(index..end).map(<[_]>::to_vec) else { return false };
             let Some(like) = run.first().cloned() else { return false };
             let remaining = like.effects.get(effect_index + 1..).unwrap_or_default().to_vec();
