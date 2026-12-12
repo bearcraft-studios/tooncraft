@@ -41,7 +41,10 @@ pub fn drawn(ui: &mut Ui, plugins: &Plugins, at: Pos2, screen: Rect) -> bool {
     let width = size.x + 24.0;
     let origin = pos2(at.x - width, at.y);
     let area =
-        egui::Area::new(ui.scope_id().with("plugin drawn panel")).order(egui::Order::Foreground).fixed_pos(origin);
+        egui::Area::new(ui.scope_id().with("plugin drawn panel"))
+            .order(egui::Order::Foreground)
+            .default_pos(origin)
+            .movable(true);
     let mut done = false;
     area.show(&ctx, |ui| {
         frame().show(ui, |ui| {
