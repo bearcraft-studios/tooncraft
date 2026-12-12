@@ -72,15 +72,18 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     }).collect();
 
     let mut blocked = Vec::new();
+    let out = crate::reorder::rows_out(ui, session, LayerList::Rows);
     for (i, row) in rows.iter().enumerate() {
         if visible_rows[i].is_none() { continue; }
-        // Leave a swiped row's exposed action strip interactive. Only the eye and group
-        // disclosure controls are excluded from the shared list-drag input, as in Drawing Layers.
-        if !row.camera && !row.transform_layer && !row.video && !row.sound {
-            blocked.push(track_eye_rect(row_at(i)));
-        }
-        if row.group {
-            blocked.push(crate::layers::disclosure_rect(row_at(i), chrome::list_indent(row.depth, rows.iter().map(|r| r.depth).max().unwrap_or(0), chrome::PANEL_WIDTH)));
+        // Keep the exposed action strip clickable. Like Drawing Layers, only block the eye and
+        // disclosure controls while the row is in its normal, unswiped position.
+        if !out.contains(&i) {
+            if !row.camera && !row.transform_layer && !row.video && !row.sound {
+                blocked.push(track_eye_rect(row_at(i)));
+            }
+            if row.group {
+                blocked.push(crate::layers::disclosure_rect(row_at(i), chrome::list_indent(row.depth, rows.iter().map(|r| r.depth).max().unwrap_or(0), chrome::PANEL_WIDTH)));
+            }
         }
     }
     let pointer_in_list = ui.input(|input| input.pointer.interact_pos()).is_some_and(|at| list.contains(at));
