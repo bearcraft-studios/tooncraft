@@ -1,0 +1,91 @@
+name: Windows x64 portable test build
+
+on:
+  push:
+    branches: [interaction-engine-repair]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-x64-portable-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_VERSION: "1.99.0"
+
+jobs:
+  portable:
+    name: Windows x64 portable
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: name
+        name: Name
+        run: bash packaging/release-name.sh "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-portable
+          cache-on-failure: true
+
+      - name: Build Windows x64
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p tooncraft-desktop --target x86_64-pc-windows-msvc
+
+      - name: Assemble and verify portable folder
+        shell: pwsh
+        env:
+          STEM: ${{ steps.name.outputs.stem }}-windows-x64-portable
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path '.').Path
+          $exe = Join-Path $root 'target\x86_64-pc-windows-msvc\release\tooncraft.exe'
+          if (-not (Test-Path $exe)) { throw 'Windows x64 executable was not produced' }
+
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5C)
+          if ($machine -ne 0x8664) { throw ('Expected x64 PE machine 0x8664, got 0x{0:X}' -f $machine) }
+          if ($subsystem -ne 2) { throw "Expected a Windows GUI executable, got subsystem $subsystem" }
+          if ([Text.Encoding]::ASCII.GetString($bytes).Contains('VCRUNTIME140.dll')) {
+            throw 'The executable unexpectedly depends on VCRUNTIME140.dll'
+          }
+
+          $portable = Join-Path $root 'portable'
+          $app = Join-Path $portable 'ToonCraft'
+          Remove-Item -Recurse -Force $portable -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $app | Out-Null
+          Copy-Item $exe (Join-Path $app 'tooncraft.exe')
+          foreach ($file in 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md') {
+            Copy-Item (Join-Path $root $file) $app
+          }
+
+          $hash = (Get-FileHash (Join-Path $app 'tooncraft.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  ToonCraft/tooncraft.exe" | Set-Content -Encoding ascii (Join-Path $portable 'SHA256SUMS.txt')
+          Write-Output "Verified Windows x64 portable executable."
+          Write-Output "Artifact: $env:STEM-windows-x64-portable"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.name.outputs.stem }}-windows-x64-portable
+          path: portable/
+          if-no-files-found: error
+          retention-days: 7
