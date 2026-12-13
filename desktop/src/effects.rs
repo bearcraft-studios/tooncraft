@@ -233,8 +233,8 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let screen = ui.ctx().content_rect();
     let (n, m) = (groups.len() as u32, rows as u32);
     let height = 2.0 * MENU_PAD + m as f32 * k::EFFECT_MENU_ROW + n.saturating_sub(1) as f32 * (2.0 * MENU_GAP + 1.0);
-    // Properties is on the tool side: the Effects menu opens into the panel, not across the
-    // canvas. Use the shared panel-menu placement so its arrow stays attached to the tapped row.
+    // Prefer the canvas side for the menu; the handedness argument reverses that choice
+    // when the Properties panel is on the opposite side. Keep the arrow attached to the tapped row.
     let source = tooncraft_core::alert::Bounds {
         x: at.anchor.x - screen.left(),
         y: at.anchor.y - screen.top(),
