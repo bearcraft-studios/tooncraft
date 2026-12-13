@@ -56,6 +56,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         expanded_end + (y - content)
     };
     let expanded_to_compact = |y: f32| {
+        if y < 0.0 {
+            return y;
+        }
         for i in 0..expanded_tops.len() {
             if y <= expanded_tops[i] + expanded_heights[i] {
                 return row_tops[i] + (y - expanded_tops[i]).clamp(0.0, chrome::TIMELINE_ROW);
