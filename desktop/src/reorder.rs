@@ -159,6 +159,20 @@ impl ListArea {
         rows: &[Option<Rect>],
         blocked: &[Rect],
     ) -> Option<usize> {
+        self.input_mapped(ui, session, state, rows, blocked, self.scrolled, |y| y)
+    }
+
+    /// As `input`, mapping the panel's pointer Y into the core list's row geometry.
+    pub fn input_mapped(
+        &self,
+        ui: &Ui,
+        session: &Session,
+        state: &mut UiState,
+        rows: &[Option<Rect>],
+        blocked: &[Rect],
+        core_scrolled: f32,
+        map_y: impl Fn(f32) -> f32,
+    ) -> Option<usize> {
         let (pressed, down, released, at, now) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
@@ -189,13 +203,14 @@ impl ListArea {
                 rows.iter().position(|r| r.is_some_and(|r| r.contains(p) && ui.rect_contains_pointer(r)))
         {
             let (x, y) = local(p);
+            let y = map_y(y);
             // a mouse's (or a pen's) press moved up or down drags its row at once, the wheel being
             // what scrolls the list; a finger's scrolls it first, as on a tablet
-            let (list, i, w, v, s) = (self.list, index as u32, self.width, self.visible, self.scrolled);
+            let (list, i, w, v) = (self.list, index as u32, self.width, self.visible);
             let held = if by_finger(ui) {
-                session.list_press(list, i, x, y, w, v, s, now)
+                session.list_press(list, i, x, y, w, v, core_scrolled, now)
             } else {
-                session.list_mouse_press(list, i, x, y, w, v, s, now)
+                session.list_mouse_press(list, i, x, y, w, v, core_scrolled, now)
             };
             if held {
                 state.list_press = Some((self.list, index));
@@ -208,7 +223,7 @@ impl ListArea {
         }
         if let Some(p) = at {
             let (x, y) = local(p);
-            session.list_move(x, y, now);
+            session.list_move(x, map_y(y), now);
         }
         if released || !down {
             state.list_press = None;

@@ -247,7 +247,7 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
         height,
         screen.width(),
         screen.height(),
-        !session.appearance().left_handed,
+        session.appearance().left_handed,
     );
     let card =
         Rect::from_min_size(screen.min + vec2(place.card.x, place.card.y), vec2(place.card.width, place.card.height));

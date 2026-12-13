@@ -662,15 +662,15 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     let timeline_h = if state.fullscreen {
         0.0
     } else {
-        // dragged by its header, as tall as the clip keeps it (within the editor's room)
-        chrome::timeline_height_dragged(
-            tl.rows.len() as u32 + 1,
-            key_rows,
-            !tl.markers.is_empty(),
-            tl.expanded,
-            tl.dragged_height,
-            screen.height(),
-        )
+        // Animate the canvas edge with the timeline, retaining the user's dragged height.
+        let collapsed = chrome::timeline_height_dragged(
+            tl.rows.len() as u32 + 1, key_rows, !tl.markers.is_empty(), false, tl.dragged_height, screen.height(),
+        );
+        let expanded = chrome::timeline_height_dragged(
+            tl.rows.len() as u32 + 1, key_rows, !tl.markers.is_empty(), true, tl.dragged_height, screen.height(),
+        );
+        let progress = ui.ctx().animate_bool(ui.scope_id().with("timeline expand collapse"), tl.expanded);
+        collapsed + (expanded - collapsed) * progress
     };
     let bars = if state.fullscreen { 0.0 } else { chrome::TOP_BAR };
     let side = if state.fullscreen { 0.0 } else { chrome::SIDE_BAR };
@@ -681,6 +681,16 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     // the canvas first, so the bars drawn after take their own clicks; the labels' tab covers it
     let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
     let mut covered: Vec<Rect> = Vec::new();
+    let fullscreen_out = state.fullscreen.then(|| {
+        Rect::from_min_size(
+            pos2(screen.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET,
+                screen.top() + chrome::FULLSCREEN_INSET),
+            vec2(chrome::FULLSCREEN, chrome::FULLSCREEN),
+        )
+    });
+    if let Some(r) = fullscreen_out {
+        covered.push(r);
+    }
     let tab_open = state.labels && has_options(tools.tool) && !tools.resting && !state.fullscreen;
     if tab_open {
         let first = option_rects(top, tools.tool).0.left();
@@ -853,13 +863,13 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         let tl_rect = Rect::from_min_max(pos2(screen.left(), screen.bottom() - timeline_h), screen.max);
         timeline::show(ui, session, state, tl_rect, &tl);
     } else {
-        let r = Rect::from_min_size(
-            pos2(
-                screen.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET,
-                screen.top() + chrome::FULLSCREEN_INSET,
-            ),
-            vec2(chrome::FULLSCREEN, chrome::FULLSCREEN),
-        );
+        let r = fullscreen_out.unwrap_or_else(|| {
+            Rect::from_min_size(
+                pos2(screen.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET,
+                    screen.top() + chrome::FULLSCREEN_INSET),
+                vec2(chrome::FULLSCREEN, chrome::FULLSCREEN),
+            )
+        });
         let response = ui.interact(r, ui.scope_id().with("fullscreen out"), Sense::click());
         ui.painter().rect_filled(r, 8, c(theme().background4).gamma_multiply(0.5));
         icons::draw(ui.painter(), r, Icon::Fullscreen, c(theme().foreground).gamma_multiply(0.5));
@@ -1095,8 +1105,7 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
                 state.to_projects = true;
             }
             if response.clicked() && id == "library" {
-                state.clip_library.open(session);
-                state.popover = Some(Popover::Library);
+                toggle_library(session, state);
             }
         }
     } else {
@@ -2045,8 +2054,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             "Projects" => state.to_projects = true,
             "Library" => {
-                state.clip_library.open(session);
-                state.popover = Some(Popover::Library);
+                toggle_library(session, state);
                 return;
             }
             "Export" => state.export.open(session),
@@ -2153,6 +2161,16 @@ fn plain(m: egui::Modifiers) -> bool {
     !m.command && !m.shift && !m.alt
 }
 
+/// Open or close the Library from any of its activation controls.
+fn toggle_library(session: &Session, state: &mut UiState) {
+    if state.popover == Some(Popover::Library) {
+        state.popover = None;
+    } else {
+        state.clip_library.open(session);
+        state.popover = Some(Popover::Library);
+    }
+}
+
 /// What the interface does itself for `shortcut` (a key, or a plugin's command): its pages,
 /// panels, menus and fullscreen.
 pub(crate) fn interface_shortcut(session: &Session, state: &mut UiState, shortcut: tooncraft_core::Shortcut) {
@@ -2163,10 +2181,7 @@ pub(crate) fn interface_shortcut(session: &Session, state: &mut UiState, shortcu
             state.popover = Some(Popover::Settings);
         }
         tooncraft_core::Shortcut::Export => state.export.open(session),
-        tooncraft_core::Shortcut::Library => {
-            state.clip_library.open(session);
-            state.popover = Some(Popover::Library);
-        }
+        tooncraft_core::Shortcut::Library => toggle_library(session, state),
         tooncraft_core::Shortcut::EditDrawingGuides => {
             state.animation_tracks_open = false;
             state.properties_open = true;

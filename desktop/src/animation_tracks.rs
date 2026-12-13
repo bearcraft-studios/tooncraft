@@ -32,20 +32,37 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     let list_top = panel.top() + chrome::PANEL_HEADER;
     let list = Rect::from_min_max(pos2(panel.left(), list_top), panel.max);
     let rows = &tl.rows;
-    // Match the core Rows list geometry exactly (including keyframe-lane height) so dragging in
-    // this companion view uses the same reorder/group engine and target positions as the timeline.
-    let row_heights: Vec<f32> =
+    // The companion panel shows only layer headers; keyframe property lanes belong to the timeline.
+    let compact_heights = vec![chrome::TIMELINE_ROW; rows.len()];
+    let expanded_heights: Vec<f32> =
         rows.iter().map(|row| chrome::TIMELINE_ROW + row.key_lines as f32 * chrome::KEY_ROW).collect();
-    let row_tops: Vec<f32> = row_heights
-        .iter()
-        .scan(0.0, |top, height| {
+    let tops = |heights: &[f32]| {
+        heights.iter().scan(0.0, |top, height| {
             let here = *top;
             *top += *height;
             Some(here)
-        })
-        .collect();
-    let content: f32 =
-        row_heights.iter().sum::<f32>() + chrome::TIMELINE_ROW + tl.paper_key_lines as f32 * chrome::KEY_ROW;
+        }).collect::<Vec<f32>>()
+    };
+    let row_tops = tops(&compact_heights);
+    let expanded_tops = tops(&expanded_heights);
+    let content: f32 = compact_heights.iter().sum();
+    let compact_to_expanded = |y: f32| {
+        for i in 0..row_tops.len() {
+            if y <= row_tops[i] + chrome::TIMELINE_ROW {
+                return expanded_tops[i] + (y - row_tops[i]);
+            }
+        }
+        let expanded_end: f32 = expanded_heights.iter().sum();
+        expanded_end + (y - content)
+    };
+    let expanded_to_compact = |y: f32| {
+        for i in 0..expanded_tops.len() {
+            if y <= expanded_tops[i] + expanded_heights[i] {
+                return row_tops[i] + (y - expanded_tops[i]).clamp(0.0, chrome::TIMELINE_ROW);
+            }
+        }
+        content + (y - expanded_heights.iter().sum::<f32>())
+    };
     let mut scroll = state.animation_tracks_scroll;
     if state.animation_tracks_dragging {
         scroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
@@ -56,7 +73,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     if state.animation_tracks_dragging
         && let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::Rows)
     {
-        scroll = s;
+        scroll = expanded_to_compact(s);
     }
     let scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
     state.animation_tracks_scroll = scroll;
@@ -68,7 +85,16 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
         visible: list.height().max(0.0),
         scrolled: scroll,
     };
-    let view = state.animation_tracks_dragging.then(|| area.view(ui, session)).flatten();
+    let mut view = state.animation_tracks_dragging.then(|| area.view(ui, session)).flatten();
+    if let Some(v) = view.as_mut() {
+        for i in 0..rows.len().min(v.tops.len()) {
+            let displacement = v.tops[i] - expanded_tops[i];
+            v.tops[i] = row_tops[i] + displacement;
+        }
+        if let Some(preview) = v.preview.as_mut() {
+            preview.y = expanded_to_compact(preview.y);
+        }
+    }
     if state.animation_tracks_dragging && state.list_press.is_none() && view.is_none() {
         state.animation_tracks_dragging = false;
     }
@@ -113,7 +139,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, tl
     let owned_press = state.animation_tracks_dragging;
     if owned_press || (pointer_in_list && state.list_press.is_none()) {
         let had_press = state.list_press.is_some();
-        let picked = area.input(ui, session, state, &visible_rows, &blocked);
+        let picked = area.input_mapped(
+            ui, session, state, &visible_rows, &blocked, compact_to_expanded(scroll), compact_to_expanded,
+        );
         if !had_press && state.list_press.is_some() {
             state.animation_tracks_dragging = true;
         }
