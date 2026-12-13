@@ -226,12 +226,11 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
         state.effect_menu = None;
         return;
     }
-    let viewport = ui.ctx().content_rect();
-    // Effects is drawn in the Properties cards column. Constrain horizontal placement to that
-    // column, while retaining the full editor height so menus near its top or bottom can flip
-    // around the tapped row without being clipped by the scrolled cards viewport.
-    let column = ui.max_rect();
-    let screen = Rect::from_min_max(pos2(column.left(), viewport.top()), pos2(column.right(), viewport.bottom()));
+    // Use the full editor content area for placement: the menu belongs outside the
+    // Properties panel, opening toward the canvas (or toward the outer edge in left-handed mode).
+    // The tapped row still supplies the arrow's anchor; the full area lets the menu fit outside
+    // the narrow cards column instead of being forced back inside it.
+    let screen = ui.ctx().content_rect();
     let (n, m) = (groups.len() as u32, rows as u32);
     let height = 2.0 * MENU_PAD + m as f32 * k::EFFECT_MENU_ROW + n.saturating_sub(1) as f32 * (2.0 * MENU_GAP + 1.0);
     // Properties is on the tool side: the Effects menu opens into the panel, not across the
