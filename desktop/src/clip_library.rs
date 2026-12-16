@@ -116,7 +116,7 @@ fn system_picker(photos: bool) -> Vec<ImportPath> {
 }
 
 /// Draws the sheet over `screen`; false once it is closed (a clip went in or opened, pulled down
-/// by its header, or Escape).
+/// by its header, the dimmed editor above it clicked, or Escape).
 pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rect) -> bool {
     let z = tooncraft_core::library_sizes();
     let view = session.clip_library();
@@ -132,11 +132,24 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     // everything under the sheet is out of reach
     crate::ui::sink(ui, ui.scope_id().with("library sink"), screen);
     let modal = st.sheet.is_some();
+    // (the press that shut a menu or ended a name is still that to its let-go)
+    let swallowed = st.swallow;
     if st.swallow && ui.input(|i| !i.pointer.any_down()) {
         st.swallow = false;
     }
     let blocked = modal || st.popover.is_some() || st.swallow;
     let mut close = false;
+
+    // the dimmed editor above it clicked, it closes, as Settings does by a click beside its card
+    // (one that ends a name being typed, or shuts a menu or a form of its own, only does that)
+    let above = Rect::from_min_max(screen.min, pos2(screen.right(), top));
+    let scrim = hit(ui, "library scrim", above, Sense::click());
+    if scrim.is_pointer_button_down_on() && was_renaming {
+        st.swallow = true;
+    }
+    if scrim.clicked() && !blocked && !swallowed && !was_renaming {
+        return false;
+    }
 
     // pulled down by the title's band far enough, it closes
     let head = Rect::from_min_size(pos2(screen.left(), top), vec2(screen.width() * 0.5, pj::HEADER));

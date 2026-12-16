@@ -2624,41 +2624,61 @@ fn the_properties_cards_scroll_when_dragged_up_or_down_and_their_controls_keep_t
     assert!(state.transform_edit.is_none());
 }
 
+/// With the mouse alone, or a key: a click on the dimmed editor beside or above the sheet closes
+/// it, as do Escape and the header pulled down (the Library had no way out but the last and Escape,
+/// neither of them told).
 #[test]
-fn the_settings_and_library_sheets_stay_through_a_click_above_them_and_close_pulled_down() {
+fn the_settings_and_library_sheets_close_by_a_click_beside_them_escape_and_pulled_down() {
     let ctx = context();
     let screen = (1440.0, 900.0);
     let top = tooncraft_core::library_sizes().sheet_top;
-    for library in [false, true] {
-        let session = Session::new();
+    let open = |session: &std::sync::Arc<Session>, library: bool| {
         let mut state = UiState::default();
         if library {
-            state.clip_library.open(&session);
+            state.clip_library.open(session);
             state.popover = Some(Popover::Library);
         } else {
             state.settings.open(session.settings_tab(), false);
             state.popover = Some(Popover::Settings);
         }
-        let which = state.popover;
-        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
-        // a wide screen's Settings is a card in the middle (from (370, 110)): a click beside it
-        // closes it
-        if !library {
-            feed(&ctx, click_at(egui::pos2(200.0, 450.0)), |ui| ui::editor(ui, &session, &mut state));
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, session, &mut state));
+        state
+    };
+    let escape = || key_tap(egui::Key::Escape, egui::Modifiers::NONE);
+    for library in [false, true] {
+        let session = Session::new();
+        // a wide screen's Settings is a card in the middle (from (370, 110)), the Library a sheet
+        // across the window under a band of the dimmed editor
+        let beside = if library { egui::pos2(700.0, top / 2.0) } else { egui::pos2(200.0, 450.0) };
+        for events in [click_at(beside), escape()] {
+            let mut state = open(&session, library);
+            feed(&ctx, events, |ui| ui::editor(ui, &session, &mut state));
             frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-            assert_eq!(state.popover, None);
-            continue;
+            assert_eq!(state.popover, None, "library: {library}");
         }
-        // the dimmed editor above the sheet: a click there leaves it open
-        feed(&ctx, click_at(egui::pos2(700.0, top / 2.0)), |ui| ui::editor(ui, &session, &mut state));
-        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-        assert_eq!(state.popover, which, "library: {library}");
-        // its header pulled down far enough: it closes
-        let head = egui::pos2(100.0, top + 20.0);
-        feed(&ctx, drag_events(head, head + egui::vec2(0.0, 200.0)), |ui| ui::editor(ui, &session, &mut state));
-        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-        assert_eq!(state.popover, None, "library: {library}");
     }
+    let session = Session::new();
+    // a press on the sheet let go above it, and a click on the sheet itself, leave it open
+    let mut state = open(&session, true);
+    let (on, above) = (egui::pos2(700.0, 500.0), egui::pos2(700.0, top / 2.0));
+    for events in [drag_events(on, above), click_at(on)] {
+        feed(&ctx, events, |ui| ui::editor(ui, &session, &mut state));
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, Some(Popover::Library));
+    }
+    // its "+" menu open: a click above shuts that first, then the sheet
+    state.clip_library.show_add_menu();
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(above), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Library));
+    feed(&ctx, click_at(above), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    // its header pulled down far enough: it closes
+    let mut state = open(&session, true);
+    let head = egui::pos2(100.0, top + 20.0);
+    feed(&ctx, drag_events(head, head + egui::vec2(0.0, 200.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
 }
 
 #[test]
