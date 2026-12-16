@@ -335,6 +335,9 @@ fun EditorScreen(vm: CanvasViewModel) {
 
         val canvasView = remember { mutableStateOf<CanvasSurfaceView?>(null) }
         AndroidView(factory = { CanvasSurfaceView(it, vm).also { v -> canvasView.value = v } }, modifier = Modifier.fillMaxSize())
+        // the surround and the page over the canvas's window until it shows a frame of its own (an
+        // empty window shows black while the GPU starts)
+        CanvasCoverOverlay(s, vm)
         // the keyboard follows the text being edited (shown, told of changes, gone with the editing)
         LaunchedEffect(version) { canvasView.value?.inputChanged() }
         // the camera's outline (and its darkened outside), then the transform tool's gizmo over the

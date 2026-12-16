@@ -657,16 +657,23 @@ impl ApplicationHandler for App {
             self.projects.message = Some(told);
         }
         self.library = Some(library);
-        self.showing_projects = !first.is_some_and(|path| self.open(&path));
-        match screen::Screen::new(window, &event_loop.owned_display_handle(), plan, first_backend) {
-            Ok(screen) => {
-                screen.window.request_redraw();
-                self.screen = Some(screen);
-            }
+        // the window's graphics first, and a first frame of the app's ground on it: the project to
+        // open (read meanwhile, a while for a large one) never leaves the window empty (black)
+        let mut screen = match screen::Screen::new(window, &event_loop.owned_display_handle(), plan, first_backend) {
+            Ok(screen) => screen,
             Err(e) => {
                 gpu_start::tell_none(&e, &app_folder());
                 event_loop.exit();
+                return;
             }
+        };
+        if first.is_some() {
+            screen.frame(&session, false, |_| {});
+        }
+        self.screen = Some(screen);
+        self.showing_projects = !first.is_some_and(|path| self.open(&path));
+        if let Some(screen) = self.screen.as_ref() {
+            screen.window.request_redraw();
         }
     }
 

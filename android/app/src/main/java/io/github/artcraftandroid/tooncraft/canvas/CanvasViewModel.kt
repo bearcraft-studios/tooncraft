@@ -380,6 +380,17 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         moves++
     }
 
+    /**
+     * Moves on as the canvas's window comes (attached) and goes: the cover over the canvas (see
+     * `CanvasCoverOverlay`) looks again whether its window has shown a frame.
+     */
+    var canvasWindows by mutableIntStateOf(0)
+        private set
+
+    fun canvasWindowChanged() {
+        canvasWindows++
+    }
+
     /** A project is being opened: the projects screen shows "Opening" over it until it is. */
     var opening by mutableStateOf(false)
         private set

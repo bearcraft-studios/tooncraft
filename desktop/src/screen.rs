@@ -95,9 +95,6 @@ impl Screen {
             );
         }
         crate::gpu_start::made(index, &gpu.adapter.get_info());
-        // the effects' blurs and large batches of brush stamps on it too
-        tooncraft_core::effects_gpu::blur_effects_on(&gpu);
-        tooncraft_core::effects_gpu::stamps_on(&gpu);
         let size = window.inner_size();
         let config = configure(&gpu, &surface, size.width, size.height);
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
@@ -312,6 +309,11 @@ impl Screen {
         if !self.drew {
             self.drew = true;
             crate::gpu_start::drew(self.backend, &self.gpu.adapter.get_info());
+            // the effects' blurs and large batches of brush stamps on it too, once the window shows
+            // (their compute pipelines kept its first frame waiting; a device made again after a
+            // loss takes them over the same way)
+            tooncraft_core::effects_gpu::blur_effects_on(&self.gpu);
+            tooncraft_core::effects_gpu::stamps_on(&self.gpu);
         }
         // the interface asked for another frame at once (an animation running)
         let again = viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay == Duration::ZERO);

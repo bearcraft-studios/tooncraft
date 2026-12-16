@@ -26,6 +26,7 @@ mod bone_api;
 mod brush_api;
 pub mod brush_editor;
 pub mod brushes;
+pub mod canvas_cover;
 pub mod canvas_trouble;
 mod choice_api;
 pub mod chrome;
@@ -1384,6 +1385,8 @@ pub(crate) struct Shared {
     pub(crate) slow: Mutex<SlowFrames>,
     /// The open of a project whose frame was last drawn (see [`State::opens`]).
     drawn_opens: std::sync::atomic::AtomicU64,
+    /// The latest render turn whose window has shown a frame (see [`Session::canvas_cover`]).
+    shown_turn: canvas_cover::ShownTurn,
     /// What the interface shows open, as last told (for the log).
     pub(crate) shown: Mutex<applog::interface::Shown>,
     /// What the GPU holds, as last told (for the log).
@@ -2429,6 +2432,7 @@ impl Session {
                 pictures_wake: Condvar::new(),
                 slow: Mutex::new(SlowFrames::default()),
                 drawn_opens: std::sync::atomic::AtomicU64::new(0),
+                shown_turn: canvas_cover::ShownTurn::default(),
                 shown: Mutex::new(applog::interface::Shown::default()),
                 gpu_memory: Mutex::new(applog::gpu_memory::GpuMemoryWatch::default()),
                 last_frame: Mutex::new(FrameTimes::default()),
@@ -3798,6 +3802,16 @@ impl Session {
     pub fn project_shown(&self) -> bool {
         let opens = self.shared.state.lock().opens;
         opens > 0 && self.shared.drawn_opens.load(std::sync::atomic::Ordering::Acquire) == opens
+    }
+
+    /// What covers the canvas until the window attached last (see [`Session::attach_window`]) has
+    /// shown a frame of its own: the surround and the page as its first frame lays them (an empty
+    /// window shows black, and the first frame waits on the GPU's start); none once it has. The
+    /// interface asks each frame while it covers the canvas.
+    pub fn canvas_cover(&self) -> Option<canvas_cover::CanvasCover> {
+        self.with(|st| {
+            (!self.shared.shown_turn.is_shown(st.render_turn)).then(|| canvas_cover::CanvasCover::of(&st.editor))
+        })
     }
 
     /// Saves the open project back to the file it was opened from, if anything in it changed

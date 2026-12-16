@@ -1933,6 +1933,50 @@ fn pipeline(
     })
 }
 
+/// A pipeline to make (see [`made_together`]), and what it made.
+type PipelineJob<'a> = Box<dyn FnOnce() -> (wgpu::RenderPipeline, ShadersMade) + Send + 'a>;
+
+/// The job of making the pipeline [`pipeline`] makes.
+fn pipeline_job<'a>(
+    device: &'a wgpu::Device,
+    label: &'static str,
+    shader: (&'a wgpu::ShaderModule, &'a wgpu::PipelineLayout),
+    entries: (&'static str, &'static str),
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    topology: wgpu::PrimitiveTopology,
+) -> PipelineJob<'a> {
+    Box::new(move || {
+        let mut made = ShadersMade::default();
+        let p = pipeline(device, label, shader, entries, format, blend, topology, &mut made);
+        (p, made)
+    })
+}
+
+/// Whether `device` builds its pipelines side by side, on threads of their own: not with OpenGL,
+/// whose one context takes them one at a time (and whose drivers have kept threads that touched
+/// them from ending).
+fn pipelines_together(device: &wgpu::Device) -> bool {
+    device.adapter_info().backend != wgpu::Backend::Gl
+}
+
+/// The pipelines `jobs` make, in order: side by side on threads of their own when `together` (the
+/// drivers build them on any thread: a canvas's pipelines took a second or more one after another,
+/// on a PC's GPU too, its window empty meanwhile), else one after another. A job's panic is passed
+/// on, as if made here.
+fn made_together<const N: usize>(
+    together: bool,
+    jobs: [PipelineJob<'_>; N],
+) -> [(wgpu::RenderPipeline, ShadersMade); N] {
+    if !together {
+        return jobs.map(|job| job());
+    }
+    std::thread::scope(|s| {
+        let making = jobs.map(|job| s.spawn(job));
+        making.map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    })
+}
+
 /// Begins a pass drawing into `view`.
 fn begin<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
@@ -1982,6 +2026,18 @@ pub struct RenderWork {
 impl Renderer {
     /// A renderer drawing into targets of `format`.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Renderer {
+        Renderer::made(device, format, pipelines_together(device))
+    }
+
+    /// [`Renderer::new`], its pipelines made one after another on this thread whatever the
+    /// backend: for timings.
+    #[doc(hidden)]
+    pub fn new_in_turn(device: &wgpu::Device, format: wgpu::TextureFormat) -> Renderer {
+        Renderer::made(device, format, false)
+    }
+
+    /// A renderer drawing into targets of `format`, its pipelines made side by side when `together`.
+    fn made(device: &wgpu::Device, format: wgpu::TextureFormat, together: bool) -> Renderer {
         let frag = wgpu::ShaderStages::FRAGMENT;
         let layer_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("layer"),
@@ -2040,66 +2096,65 @@ impl Renderer {
             &mut made,
         );
         let layer_layout = pipeline_layout(device, "layer", &layer_bgl);
-        let mut canvas_pipeline = |label, module, entry, blend| {
-            pipeline(device, label, (module, &layer_layout), ("vs_full", entry), CANVAS_FORMAT, blend, list, &mut made)
+        let grid_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("grid"),
+            entries: &[uniform_entry(0, frag, false, size_of::<GridParams>() as u64)],
+        });
+        // the modules and layouts of the pipelines of their own
+        let mut own =
+            |label, source, bgl| (module(device, label, source, &mut made), pipeline_layout(device, label, bgl));
+        let down = own("down", include_str!("shaders/down.wgsl"), &down_bgl);
+        let display = own("display", include_str!("shaders/display.wgsl"), &display_bgl);
+        let hatch = own("hatch", include_str!("shaders/hatch.wgsl"), &hatch_bgl);
+        let grid = own("grid", include_str!("shaders/grid.wgsl"), &grid_bgl);
+        // the pipelines, each built by the GPU's driver (the bulk of a canvas's start): side by side
+        let canvas = |label, module, entry, blend| {
+            pipeline_job(device, label, (module, &layer_layout), ("vs_full", entry), CANVAS_FORMAT, blend, list)
         };
-        let layer_pipeline = canvas_pipeline("layer", &layer_module, "fs_layer", Some(PREMULTIPLIED_OVER));
-        let layer_blend_pipeline = canvas_pipeline("layer blend", &layer_module, "fs_layer_blend", None);
-        let group_pipeline = canvas_pipeline("group", &group_module, "fs_group", Some(PREMULTIPLIED_OVER));
-        let group_blend_pipeline = canvas_pipeline("group blend", &group_module, "fs_group_blend", None);
-        let opaque_pipeline = canvas_pipeline("opaque base", &group_module, "fs_opaque", None);
-        // the pipelines of their own, each with its module and layout
-        let mut own_pipeline = |label, source, bgl, entries, format, blend, topology| {
-            let module = module(device, label, source, &mut made);
-            let layout = pipeline_layout(device, label, bgl);
-            pipeline(device, label, (&module, &layout), entries, format, blend, topology, &mut made)
-        };
-        let down_pipeline = own_pipeline(
-            "down",
-            include_str!("shaders/down.wgsl"),
-            &down_bgl,
-            ("vs_full", "fs_down"),
-            CANVAS_FORMAT,
-            None,
-            list,
-        );
-        let display_pipeline = own_pipeline(
-            "display",
-            include_str!("shaders/display.wgsl"),
-            &display_bgl,
-            ("vs_display", "fs_display"),
-            format,
-            Some(PREMULTIPLIED_OVER),
-            wgpu::PrimitiveTopology::TriangleStrip,
-        );
-        let hatch_pipeline = own_pipeline(
-            "hatch",
-            include_str!("shaders/hatch.wgsl"),
-            &hatch_bgl,
-            ("vs_full", "fs_hatch"),
-            format,
-            Some(PREMULTIPLIED_OVER),
-            list,
-        );
+        let strip = wgpu::PrimitiveTopology::TriangleStrip;
+        let over = Some(PREMULTIPLIED_OVER);
+        let [
+            layer_pipeline,
+            layer_blend_pipeline,
+            group_pipeline,
+            group_blend_pipeline,
+            opaque_pipeline,
+            down_pipeline,
+            display_pipeline,
+            hatch_pipeline,
+            grid_pipeline,
+        ] = made_together(
+            together,
+            [
+                canvas("layer", &layer_module, "fs_layer", over),
+                canvas("layer blend", &layer_module, "fs_layer_blend", None),
+                canvas("group", &group_module, "fs_group", over),
+                canvas("group blend", &group_module, "fs_group_blend", None),
+                canvas("opaque base", &group_module, "fs_opaque", None),
+                pipeline_job(device, "down", (&down.0, &down.1), ("vs_full", "fs_down"), CANVAS_FORMAT, None, list),
+                pipeline_job(
+                    device,
+                    "display",
+                    (&display.0, &display.1),
+                    ("vs_display", "fs_display"),
+                    format,
+                    over,
+                    strip,
+                ),
+                pipeline_job(device, "hatch", (&hatch.0, &hatch.1), ("vs_full", "fs_hatch"), format, over, list),
+                pipeline_job(device, "grid", (&grid.0, &grid.1), ("vs_full", "fs_grid"), format, None, list),
+            ],
+        )
+        .map(|(p, m)| {
+            made = made + m;
+            p
+        });
         let hatch_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hatch"),
             size: size_of::<HatchParams>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let grid_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("grid"),
-            entries: &[uniform_entry(0, frag, false, size_of::<GridParams>() as u64)],
-        });
-        let grid_pipeline = own_pipeline(
-            "grid",
-            include_str!("shaders/grid.wgsl"),
-            &grid_bgl,
-            ("vs_full", "fs_grid"),
-            format,
-            None,
-            list,
-        );
         let grid_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grid"),
             size: size_of::<GridParams>() as u64,

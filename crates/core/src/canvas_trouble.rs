@@ -193,14 +193,16 @@ pub(crate) fn first_frame_line(
     size: (u32, u32),
     format: &str,
     took: std::time::Duration,
+    window: std::time::Duration,
 ) -> String {
     format!(
         "the canvas's first frame shown: drawn on {backend} ({name}), made {}, {}\u{d7}{} in {format}, {} ms after its \
-         device",
+         device, {} ms after its window came (covered till then)",
         made_way(gl),
         size.0,
         size.1,
-        took.as_millis()
+        took.as_millis(),
+        window.as_millis()
     )
 }
 
@@ -510,11 +512,12 @@ mod tests {
             (1024, 516),
             "Rgba8Unorm",
             std::time::Duration::from_millis(212),
+            std::time::Duration::from_millis(1840),
         );
         assert_eq!(
             shown,
             "the canvas's first frame shown: drawn on Gl (PowerVR Rogue GE8320), made the usual way, 1024\u{d7}516 in \
-             Rgba8Unorm, 212 ms after its device"
+             Rgba8Unorm, 212 ms after its device, 1840 ms after its window came (covered till then)"
         );
         let none = no_frame_line("Vulkan", "PowerVR Rogue GE8320", true, NO_FRAME_TOLD_AFTER, 7, 2);
         assert_eq!(

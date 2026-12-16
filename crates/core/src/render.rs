@@ -34,9 +34,9 @@ struct Device {
 }
 
 impl Device {
-    /// A new instance, surface and device on `window`, for the render thread of `turn`: with
-    /// OpenGL ES alone when `gl`, else with Vulkan alone.
-    fn make(window: &NativeWindow, turn: u64, gl: bool) -> Result<Device, String> {
+    /// A new instance, surface and device on `window`: with OpenGL ES alone when `gl`, else with
+    /// Vulkan alone.
+    fn make(window: &NativeWindow, gl: bool) -> Result<Device, String> {
         // (the GPU start record says how far it got: a driver that takes the app down leaves it)
         crate::applog::gpu_start(crate::applog::GpuStart::Trying, None);
         // (one backend alone: an instance with both makes Vulkan's surface on the window too, which
@@ -56,8 +56,6 @@ impl Device {
         }
         let gpu = Gpu::for_surface(instance, &surface)?;
         crate::applog::gpu_start(crate::applog::GpuStart::Made, Some(&gpu));
-        // the effects' blurs and large batches of brush stamps on it too
-        crate::effects_gpu::gpu_work_on(&gpu, turn);
         Ok(Device { gpu, surface })
     }
 }
@@ -81,6 +79,8 @@ enum Ended {
 }
 
 pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
+    // (the window came as the thread started: its first frame's line says how long it was covered)
+    let came = Instant::now();
     let mut failed = 0u32;
     let mut losses = 0u32;
     // losses in a row before their devices drew a frame, and whether devices are made with OpenGL
@@ -93,9 +93,9 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
     let mut copies = false;
     loop {
         let made = if copies {
-            Device::make(&window, turn, true).map(|d| (d, true))
+            Device::make(&window, true).map(|d| (d, true))
         } else {
-            crate::canvas_trouble::make_either(gl, |gl| Device::make(&window, turn, gl))
+            crate::canvas_trouble::make_either(gl, |gl| Device::make(&window, gl))
         };
         let device = match made {
             Ok((d, with_gl)) => {
@@ -121,7 +121,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
             log::warn!("drawing again on a new GPU device after {losses} lost (tries {})", failed + 1);
         }
         failed = 0;
-        let ended = draw_until_lost(&shared, &device, &window, turn, gl, &mut copies);
+        let ended = draw_until_lost(&shared, &device, &window, (turn, came), gl, &mut copies);
         // (exports smooth on this device only while the canvas draws on it; a newer thread's own
         // device stays)
         {
@@ -199,7 +199,7 @@ fn draw_until_lost(
     shared: &Shared,
     device: &Device,
     window: &NativeWindow,
-    turn: u64,
+    (turn, came): (u64, Instant),
     gl: bool,
     copies: &mut bool,
 ) -> Ended {
@@ -428,9 +428,14 @@ fn draw_until_lost(
             if crate::canvas_trouble::never_draws(drew, refused, errors) {
                 return Ended::Unusable(format!("{errors} error(s) as its first frame was made"));
             }
+            // the window shows a frame of its own: the interface's cover over it comes off
+            shared.shown_turn.shown(turn);
             drew = true;
             shared.state.lock().canvas_watch.made();
             crate::applog::gpu_start(crate::applog::GpuStart::Drew, Some(gpu));
+            // the effects' blurs and large batches of brush stamps on it too, once the canvas shows
+            // (their compute pipelines kept the first frame waiting, the canvas black meanwhile)
+            crate::effects_gpu::gpu_work_on(gpu, turn);
             let way = if copied.is_some() { " copied into the window" } else { "" };
             let (backend, format) = (format!("{:?}", info.backend), format!("{:?}{way}", c.format));
             log::info!(
@@ -441,7 +446,8 @@ fn draw_until_lost(
                     gl,
                     (c.width, c.height),
                     &format,
-                    made.elapsed()
+                    made.elapsed(),
+                    came.elapsed()
                 )
             );
         }

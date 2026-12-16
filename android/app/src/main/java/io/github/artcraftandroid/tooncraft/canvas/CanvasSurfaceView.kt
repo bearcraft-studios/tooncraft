@@ -160,6 +160,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         try {
             s.attachWindow(id.toULong(), width.toUInt(), height.toUInt())
             attached = true
+            vm.canvasWindowChanged()
         } catch (e: SessionException) {
             NativeWindows.release(id)
             Log.e(TAG, "attaching the window", e)
@@ -169,6 +170,8 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         vm.session.detachWindow()
         attached = false
+        // (covered again: the next window is empty until its first frame)
+        vm.canvasWindowChanged()
     }
 
     @SuppressLint("ClickableViewAccessibility")
