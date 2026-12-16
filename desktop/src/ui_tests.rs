@@ -4157,13 +4157,23 @@ fn the_clipboard_keys_and_other_combos_can_be_recorded_and_text_fields_still_get
     assert_eq!(shortcut_keys(&session, Shortcut::Copy).as_deref(), Some("K"));
     session.settings_record_keys(Shortcut::Copy);
     feed(&ctx, window(key_tap(egui::Key::C, cmd)), |ui| ui::editor(ui, &session, &mut state));
-    assert_eq!(shortcut_keys(&session, Shortcut::Copy).as_deref(), Some("\u{2318}C"));
+    let shown = |key: &str, shift, alt| tooncraft_core::KeyCombo { key: key.into(), command: true, shift, alt }.text();
+    assert_eq!(shortcut_keys(&session, Shortcut::Copy), Some(shown("c", false, false)));
     assert_eq!(session.settings_recording(), None);
     // combos of the command key, shift and alt (option): Ctrl+Alt+Shift+K
     session.settings_record_keys(Shortcut::AddAnimationLayer);
     let all = egui::Modifiers { alt: true, shift: true, ..cmd };
+    // (each modifier comes as a key of its own first: none is taken for the key)
+    for (key, held) in [
+        (egui::Key::ControlLeft, cmd),
+        (egui::Key::AltLeft, egui::Modifiers { alt: true, ..cmd }),
+        (egui::Key::ShiftLeft, all),
+    ] {
+        feed(&ctx, window(key_tap(key, held)), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(session.settings_recording(), Some(Shortcut::AddAnimationLayer), "{key:?}");
+    }
     feed(&ctx, window(key_tap(egui::Key::K, all)), |ui| ui::editor(ui, &session, &mut state));
-    assert_eq!(shortcut_keys(&session, Shortcut::AddAnimationLayer).as_deref(), Some("\u{2325}\u{21E7}\u{2318}K"));
+    assert_eq!(shortcut_keys(&session, Shortcut::AddAnimationLayer), Some(shown("k", true, true)));
     // a Mac's Control (no command key) is no shortcut's: the row keeps waiting
     session.settings_record_keys(Shortcut::AddDrawingLayer);
     let control = egui::Modifiers { ctrl: true, ..none };

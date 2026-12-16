@@ -87,12 +87,19 @@ impl KeyCombo {
         KeyCombo { key: key.to_owned(), command, shift, alt }
     }
 
-    /// The combo as Settings › Keyboard shows it: the modifiers' signs (option, shift, command)
-    /// and the key; shift with a bracket shows the brace it types.
+    /// The combo as Settings › Keyboard shows it on this system: in words on Windows and Linux,
+    /// whose keys are marked so, else in signs.
     pub fn text(&self) -> String {
+        self.text_in(cfg!(any(target_os = "windows", target_os = "linux")))
+    }
+
+    /// The combo in words (`Ctrl+Shift+Z`) or in signs (option, shift, command, the key; shift
+    /// with a bracket shows the brace it types).
+    pub(crate) fn text_in(&self, words: bool) -> String {
         let key = match (self.key.as_str(), self.shift) {
-            ("[", true) => return format!("{}{}{{", opt(self.alt), cmd(self.command)),
-            ("]", true) => return format!("{}{}}}", opt(self.alt), cmd(self.command)),
+            ("[", true) if !words => return format!("{}{}{{", opt(self.alt), cmd(self.command)),
+            ("]", true) if !words => return format!("{}{}}}", opt(self.alt), cmd(self.command)),
+            ("delete", _) if words => "Delete".to_owned(),
             ("delete", _) => "\u{232B}".to_owned(),
             ("space", _) => "Space".to_owned(),
             ("escape", _) => "Esc".to_owned(),
@@ -102,6 +109,11 @@ impl KeyCombo {
             ("down", _) => "\u{2193}".to_owned(),
             (k, _) => k.to_uppercase(),
         };
+        if words {
+            let held = |on: bool, name: &'static str| if on { name } else { "" };
+            let (ctrl, alt) = (held(self.command, "Ctrl+"), held(self.alt, "Alt+"));
+            return format!("{ctrl}{alt}{}{key}", held(self.shift, "Shift+"));
+        }
         format!("{}{}{}{key}", opt(self.alt), if self.shift { "\u{21E7}" } else { "" }, cmd(self.command))
     }
 }
@@ -129,6 +141,30 @@ pub fn key_name(key: &str) -> String {
         "_" => "-".to_owned(),
         other => other.to_owned(),
     }
+}
+
+/// Whether `key` (a [`key_name`]) is a key held for another (Ctrl, Shift, Alt, Command, the
+/// Windows key, Fn and the locks, whichever side): no shortcut's key by itself.
+pub fn is_modifier(key: &str) -> bool {
+    let name = key.strip_suffix("left").or_else(|| key.strip_suffix("right")).unwrap_or(key);
+    matches!(
+        name,
+        "control"
+            | "ctrl"
+            | "shift"
+            | "alt"
+            | "option"
+            | "altgraph"
+            | "super"
+            | "meta"
+            | "command"
+            | "os"
+            | "fn"
+            | "fnlock"
+            | "capslock"
+            | "numlock"
+            | "scrolllock"
+    )
 }
 
 /// The shortcuts as Settings › Keyboard lists them: its cards (a title or none), each a list of
@@ -513,10 +549,14 @@ impl Keymap {
                 Some(Value::Null) | None if first && keyless_in_first_version(*s) => given.push(*s),
                 Some(Value::Null) => *held = None,
                 Some(c) => {
-                    let key = c.get("key").and_then(Value::as_str).filter(|k| !k.is_empty());
-                    if let Some(key) = key {
+                    let key = c.get("key").and_then(Value::as_str).filter(|k| !k.is_empty()).map(key_name);
+                    // (a modifier taken for the key, as a version recorded Ctrl by itself: as if
+                    // the shortcut had never been given keys)
+                    if key.as_deref().is_some_and(is_modifier) {
+                        given.push(*s);
+                    } else if let Some(key) = key {
                         let flag = |name: &str| c.get(name).and_then(Value::as_bool).unwrap_or(false);
-                        *held = Some(KeyCombo::new(&key_name(key), flag("command"), flag("shift"), flag("alt")));
+                        *held = Some(KeyCombo::new(&key, flag("command"), flag("shift"), flag("alt")));
                     }
                 }
                 // a shortcut newer than the file takes its keys, unless another holds them there
@@ -796,7 +836,7 @@ mod tests {
     #[test]
     fn the_keys_show_as_settings_lists_them() {
         let map = Keymap::default();
-        let text = |s| map.combo(s).map(KeyCombo::text);
+        let text = |s| map.combo(s).map(|c| c.text_in(false));
         assert_eq!(text(Shortcut::Undo).as_deref(), Some("\u{2318}Z"));
         assert_eq!(text(Shortcut::Redo).as_deref(), Some("\u{21E7}\u{2318}Z"));
         assert_eq!(text(Shortcut::EditDrawingGuides).as_deref(), Some("\u{2325}\u{21E7}G"));
@@ -804,6 +844,20 @@ mod tests {
         assert_eq!(text(Shortcut::WeakerBrush).as_deref(), Some("{"));
         assert_eq!(text(Shortcut::Delete).as_deref(), Some("\u{232B}"));
         assert_eq!(text(Shortcut::AddAnimationLayer), None);
+        // on Windows and Linux in the words their keyboards say
+        let words = |s| map.combo(s).map(|c| c.text_in(true));
+        assert_eq!(words(Shortcut::Undo).as_deref(), Some("Ctrl+Z"));
+        assert_eq!(words(Shortcut::Redo).as_deref(), Some("Ctrl+Shift+Z"));
+        assert_eq!(words(Shortcut::EditDrawingGuides).as_deref(), Some("Alt+Shift+G"));
+        assert_eq!(words(Shortcut::WeakerBrush).as_deref(), Some("Shift+["));
+        assert_eq!(words(Shortcut::Delete).as_deref(), Some("Delete"));
+        assert_eq!(KeyCombo::new("k", true, true, true).text_in(true), "Ctrl+Alt+Shift+K");
+        let here = cfg!(any(target_os = "windows", target_os = "linux"));
+        for s in all() {
+            let Some(c) = map.combo(s) else { continue };
+            assert_eq!(c.text(), c.text_in(here), "{s:?}");
+            assert!(!c.text_in(true).contains(['\u{2318}', '\u{21E7}', '\u{2325}', '\u{232B}']), "{s:?}");
+        }
         assert_eq!(all().len(), 67);
         let unique: std::collections::HashSet<_> = all().into_iter().collect();
         assert_eq!(unique.len(), 67);
@@ -949,6 +1003,29 @@ mod tests {
         let m = Keymap::from_json(&odd);
         assert_eq!(m.combo(Shortcut::Redo), Keymap::default().combo(Shortcut::Redo));
         assert_eq!(m.combo(Shortcut::Undo), None);
+    }
+
+    /// A version took Ctrl, pressed on the way to Ctrl+Y, for the key, and kept it so: such keys
+    /// are read as never given (the first keys again, or none where another shortcut has those).
+    #[test]
+    fn keys_kept_as_a_modifier_alone_are_read_as_never_given() {
+        for key in ["controlleft", "ControlRight", "shiftleft", "altleft", "superright", "ctrl", "capslock"] {
+            let kept = json!({"v": 2, "Redo": {"key": key, "command": true, "shift": false, "alt": false}});
+            assert_eq!(Keymap::from_json(&kept), Keymap::default(), "{key}");
+        }
+        // its first keys given to another shortcut meanwhile: they stay there
+        let kept = json!({
+            "v": 2,
+            "Undo": {"key": "z", "command": true, "shift": true, "alt": false},
+            "Redo": {"key": "controlleft", "command": true, "shift": false, "alt": false},
+        });
+        let map = Keymap::from_json(&kept);
+        assert_eq!(map.combo(Shortcut::Redo), None);
+        assert_eq!(map.combo(Shortcut::Undo), Some(&KeyCombo::new("z", true, true, false)));
+        // the keys that can be a shortcut's are none of them
+        for key in ["left", "right", "a", "delete", "space", "f1", "shift+", "home", "end", "insert"] {
+            assert!(!is_modifier(key), "{key}");
+        }
     }
 
     #[test]

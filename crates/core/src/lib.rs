@@ -2820,9 +2820,13 @@ impl Session {
     /// A key press (see `keys`): runs its shortcut and returns it, or none for a key that has none.
     /// While a shortcut waits for its keys (Settings › Keyboard), the press becomes its keys
     /// instead (Escape stops waiting) and returns none; keys another shortcut has are refused with
-    /// an alert ([`Session::settings_keys_refused`]).
+    /// an alert ([`Session::settings_keys_refused`]). A modifier pressed by itself is nobody's key:
+    /// a shortcut waiting goes on waiting for the key pressed with it.
     pub fn key(&self, key: String, command: bool, shift: bool, alt: bool) -> Option<Shortcut> {
         let combo = KeyCombo { key: keys::key_name(&key), command, shift, alt };
+        if keys::is_modifier(&combo.key) {
+            return None;
+        }
         let now = self.shared.now();
         self.with(|st| {
             if let Some(waiting) = st.recording.take() {

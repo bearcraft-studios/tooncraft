@@ -320,20 +320,21 @@ fn the_size_keys_are_listed_with_the_shortcuts_and_yield_keys_an_older_file_gave
     assert_eq!(last.groups.first().and_then(|g| g.title.as_deref()), Some("Interface Size"));
     let rows: Vec<(String, SettingsKind)> =
         last.groups.iter().flat_map(|g| &g.rows).map(|r| (r.label.clone(), r.kind.clone())).collect();
-    let keys = |t: &str| SettingsKind::Keys { text: Some(t.into()), recording: false, clear: true };
+    let combo = |key: &str| crate::KeyCombo { key: key.into(), command: true, shift: true, alt: false };
+    let keys = |key: &str| SettingsKind::Keys { text: Some(combo(key).text()), recording: false, clear: true };
     assert_eq!(
         rows,
         [
-            ("Larger Interface".to_owned(), keys("\u{21E7}\u{2318}=")),
-            ("Smaller Interface".to_owned(), keys("\u{21E7}\u{2318}-")),
-            ("Automatic Interface Size".to_owned(), keys("\u{21E7}\u{2318}0")),
+            ("Larger Interface".to_owned(), keys("=")),
+            ("Smaller Interface".to_owned(), keys("-")),
+            ("Automatic Interface Size".to_owned(), keys("0")),
         ]
     );
     // a file from before them that gave ctrl, shift and = to Undo: Undo keeps them
     let file = serde_json::json!({"v": 2, "Undo": {"key": "=", "command": true, "shift": true, "alt": false}});
     let map = crate::keys::Keymap::from_json(&file);
     assert_eq!(map.combo(Shortcut::LargerInterface), None);
-    assert_eq!(map.combo(Shortcut::SmallerInterface).map(crate::KeyCombo::text).as_deref(), Some("\u{21E7}\u{2318}-"));
+    assert_eq!(map.combo(Shortcut::SmallerInterface), Some(&combo("-")));
 }
 
 /// How far `units` interface units reach on a screen of `ppi` pixels to the inch drawn at

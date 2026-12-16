@@ -1601,7 +1601,7 @@ mod tests {
         let r = row(&keyboard, SettingsControl::Shortcut { shortcut: Shortcut::Redo });
         assert_eq!(
             r.kind,
-            SettingsKind::Keys { text: Some("\u{21E7}\u{2318}Z".into()), recording: false, clear: true }
+            SettingsKind::Keys { text: Some(shown("z", true, true, false)), recording: false, clear: true }
         );
     }
 
@@ -1778,6 +1778,44 @@ mod tests {
         s.tap_tool(Tool::Brush);
     }
 
+    /// `key` with the modifiers held as a row shows them on this system.
+    fn shown(key: &str, command: bool, shift: bool, alt: bool) -> String {
+        KeyCombo { key: key.into(), command, shift, alt }.text()
+    }
+
+    /// Ctrl pressed on the way to Ctrl+Y comes as a key of its own: the row goes on waiting, and
+    /// takes the key pressed with it (Redo became "Ctrl and Ctrl", which nothing could press).
+    #[test]
+    fn a_modifier_pressed_by_itself_is_not_taken_for_the_key() {
+        let s = Session::new();
+        let keys = |s: &Session| match row(
+            &s.settings_page(SettingsTab::Keyboard),
+            SettingsControl::Shortcut { shortcut: Shortcut::Redo },
+        )
+        .kind
+        .clone()
+        {
+            SettingsKind::Keys { text, recording, .. } => (text, recording),
+            other => panic!("{other:?}"),
+        };
+        s.settings_record_keys(Shortcut::Redo);
+        for (key, command, shift, alt) in [
+            ("controlleft", true, false, false),
+            ("controlright", true, false, false),
+            ("shiftleft", true, true, false),
+            ("altright", true, true, true),
+            ("superleft", false, false, false),
+        ] {
+            assert_eq!(s.key(key.into(), command, shift, alt), None, "{key}");
+            assert_eq!(keys(&s), (Some(WAITING_FOR_KEYS.into()), true), "{key}");
+        }
+        assert_eq!(s.key("y".into(), true, false, false), None);
+        assert_eq!(keys(&s), (Some(shown("y", true, false, false)), false));
+        assert!(matches!(s.settings_keys_refused(), SettingsOutcome::Nothing));
+        assert_eq!(s.key("controlleft".into(), true, false, false), None);
+        assert_eq!(s.key("y".into(), true, false, false), Some(Shortcut::Redo));
+    }
+
     #[test]
     fn shortcuts_are_recorded_cleared_and_run_by_their_new_keys() {
         let s = Session::new();
@@ -1793,7 +1831,10 @@ mod tests {
         assert_eq!(s.timeline().rows.len(), 2);
         let page = s.settings_page(SettingsTab::Keyboard);
         let r = row(&page, SettingsControl::Shortcut { shortcut: Shortcut::AddAnimationLayer });
-        assert_eq!(r.kind, SettingsKind::Keys { text: Some("\u{2325}N".into()), recording: false, clear: true });
+        assert_eq!(
+            r.kind,
+            SettingsKind::Keys { text: Some(shown("n", false, false, true)), recording: false, clear: true }
+        );
         s.settings_clear_keys(Shortcut::Undo);
         assert_eq!(s.key("z".into(), true, false, false), None);
         // keys another shortcut has are refused, with an alert naming it, once
@@ -1854,7 +1895,7 @@ mod tests {
         assert_eq!(s.key("k".into(), false, false, false), None);
         assert_eq!(keys(&s, Shortcut::Copy), (Some("K".into()), true));
         assert_eq!(s.settings_clear_keys(Shortcut::Copy), SettingsOutcome::Nothing);
-        assert_eq!(keys(&s, Shortcut::Copy), (Some("\u{2318}C".into()), true));
+        assert_eq!(keys(&s, Shortcut::Copy), (Some(shown("c", true, false, false)), true));
         assert_eq!(s.key("c".into(), true, false, false), Some(Shortcut::Copy));
         // a row without keys whose first keys exist keeps its clear button (it brings them back)
         assert_eq!(s.settings_clear_keys(Shortcut::Copy), SettingsOutcome::Nothing);
@@ -1880,10 +1921,10 @@ mod tests {
         let SettingsOutcome::Confirm { button: asked, destructive: true, .. } = s.settings_button(button) else {
             panic!("no alert")
         };
-        assert_eq!(keys(&s, Shortcut::Paste), (Some("\u{2318}C".into()), true));
+        assert_eq!(keys(&s, Shortcut::Paste), (Some(shown("c", true, false, false)), true));
         assert_eq!(s.settings_confirmed(asked), SettingsOutcome::Nothing);
-        assert_eq!(keys(&s, Shortcut::Copy), (Some("\u{2318}C".into()), true));
-        assert_eq!(keys(&s, Shortcut::Paste), (Some("\u{2318}V".into()), true));
+        assert_eq!(keys(&s, Shortcut::Copy), (Some(shown("c", true, false, false)), true));
+        assert_eq!(keys(&s, Shortcut::Paste), (Some(shown("v", true, false, false)), true));
         assert_eq!(s.with(|st| st.keymap.clone()), crate::keys::Keymap::default());
     }
 
