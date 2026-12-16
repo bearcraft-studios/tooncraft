@@ -44,6 +44,7 @@ mod export_frames;
 mod export_preview;
 mod fonts_api;
 mod gesture_api;
+mod gpu_keep;
 mod gradient_api;
 mod grid_api;
 mod guides_api;
@@ -1387,6 +1388,8 @@ pub(crate) struct Shared {
     drawn_opens: std::sync::atomic::AtomicU64,
     /// The latest render turn whose window has shown a frame (see [`Session::canvas_cover`]).
     shown_turn: canvas_cover::ShownTurn,
+    /// The canvas's GPU device kept from its last window for the next (see [`gpu_keep`]).
+    gpu_keep: gpu_keep::GpuKeep,
     /// What the interface shows open, as last told (for the log).
     pub(crate) shown: Mutex<applog::interface::Shown>,
     /// What the GPU holds, as last told (for the log).
@@ -2433,6 +2436,7 @@ impl Session {
                 slow: Mutex::new(SlowFrames::default()),
                 drawn_opens: std::sync::atomic::AtomicU64::new(0),
                 shown_turn: canvas_cover::ShownTurn::default(),
+                gpu_keep: gpu_keep::GpuKeep::default(),
                 shown: Mutex::new(applog::interface::Shown::default()),
                 gpu_memory: Mutex::new(applog::gpu_memory::GpuMemoryWatch::default()),
                 last_frame: Mutex::new(FrameTimes::default()),
@@ -2484,6 +2488,10 @@ impl Session {
             st.media.deck.let_go_of_pictures()
         });
         self.shared.wake.notify_all();
+        // the canvas's GPU device kept for its next window, when the system is short of memory
+        if gpu_keep::trim_lets_go(level) {
+            self.shared.gpu_keep.let_go();
+        }
         // the project's pictures (out of sight: those the frame shows too): unpacked again when
         // next wanted
         let pictures =

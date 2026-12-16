@@ -24,6 +24,7 @@ use ndk::native_window::NativeWindow;
 use tooncraft_gpu::{CopiedFrames, Gpu, Renderer, wgpu};
 
 use crate::Shared;
+use crate::gpu_keep::KeptGpu;
 use crate::idle_frames::Idle;
 use crate::render_turns::turn_over;
 
@@ -58,7 +59,25 @@ impl Device {
         crate::applog::gpu_start(crate::applog::GpuStart::Made, Some(&gpu));
         Ok(Device { gpu, surface })
     }
+
+    /// A surface on `window` for the device `kept` from the last window (see `gpu_keep`), with the
+    /// renderer kept with it and whether its display was checked; an error if it can't draw there.
+    fn on_kept(window: &NativeWindow, kept: KeptGpu) -> Result<(Device, Carried), String> {
+        let KeptGpu { gpu, renderer, checked } = kept;
+        let surface =
+            crate::window::create_surface(&gpu.instance, window).map_err(|e| format!("the window's surface: {e}"))?;
+        if !gpu.adapter.is_surface_supported(&surface) {
+            tooncraft_gpu::let_go_of_surface(surface);
+            return Err("its GPU doesn't draw in the window".to_owned());
+        }
+        log::info!("the canvas drawn on the GPU device kept from its last window ({})", gpu.adapter.get_info().name);
+        Ok((Device { gpu, surface }, (renderer, checked)))
+    }
 }
+
+/// A renderer carried over to a device's first frame (made for a window before), and whether its
+/// display was checked on that device.
+type Carried = (Renderer, bool);
 
 /// What a frame is drawn into: its size in pixels and its format.
 struct Shape {
@@ -69,8 +88,9 @@ struct Shape {
 
 /// Why drawing on a device ended.
 enum Ended {
-    /// The thread was told to stop.
-    Stopped,
+    /// The thread was told to stop: with the renderer, if one was made, whether its display was
+    /// checked and whether the device drew a frame (to keep them for the next window).
+    Stopped(Option<Box<Carried>>, bool),
     /// The device was lost (after it drew a frame or not): make another.
     Lost { drew: bool },
     /// The device can't draw (see `canvas_trouble::never_draws`), for this reason: the other way
@@ -91,11 +111,18 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
     // the window is the copies' while it lasts and takes no surface, so its devices are made with
     // OpenGL ES alone (Vulkan's surface would be made on the window)
     let mut copies = false;
+    // the device the last window drew with, kept for this one (made the usual way: see gpu_keep)
+    let mut kept = shared.gpu_keep.take(gl);
     loop {
-        let made = if copies {
-            Device::make(&window, true).map(|d| (d, true))
-        } else {
-            crate::canvas_trouble::make_either(gl, |gl| Device::make(&window, gl))
+        let reused = kept.take().and_then(|k| {
+            Device::on_kept(&window, k)
+                .inspect_err(|e| log::warn!("the GPU device kept can't draw in this window ({e}): another made"))
+                .ok()
+        });
+        let (made, carried) = match reused {
+            Some((device, carried)) => (Ok((device, false)), Some(carried)),
+            None if copies => (Device::make(&window, true).map(|d| (d, true)), None),
+            None => (crate::canvas_trouble::make_either(gl, |gl| Device::make(&window, gl)), None),
         };
         let device = match made {
             Ok((d, with_gl)) => {
@@ -121,7 +148,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
             log::warn!("drawing again on a new GPU device after {losses} lost (tries {})", failed + 1);
         }
         failed = 0;
-        let ended = draw_until_lost(&shared, &device, &window, (turn, came), gl, &mut copies);
+        let ended = draw_until_lost(&shared, &device, &window, (turn, came), gl, carried, &mut copies);
         // (exports smooth on this device only while the canvas draws on it; a newer thread's own
         // device stays)
         {
@@ -137,9 +164,16 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
         // queue's work in flight holds the window's last image until the queue goes; a panic
         // letting go of the surface is caught, its swapchain let go of all the same)
         let Device { gpu, surface } = device;
+        let ended = match ended {
+            Ended::Stopped(carried, drew) => {
+                keep_or_let_go(&shared, gpu, surface, carried.map(|c| *c), drew, copies);
+                break;
+            }
+            other => other,
+        };
         tooncraft_gpu::let_go_of_device_and_surface(gpu, surface);
         match ended {
-            Ended::Stopped => break,
+            Ended::Stopped(..) => break,
             Ended::Unusable(why) => {
                 {
                     let mut st = shared.state.lock();
@@ -181,6 +215,37 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
     drop(window);
 }
 
+/// The longest the device's work in flight is waited on as its window goes, to keep the device.
+const KEEP_WAIT: Duration = Duration::from_millis(500);
+
+/// As the window goes (its thread stopped): the device `gpu` kept for the next window with the
+/// renderer `carried` (see `gpu_keep`) when it drew a frame (`drew`) the usual way (not with frames
+/// `copies`d into the window) and its work in flight is done; else let go of. Its `surface` is the
+/// window's, let go of either way.
+fn keep_or_let_go(
+    shared: &Shared,
+    gpu: Gpu,
+    surface: wgpu::Surface<'static>,
+    carried: Option<Carried>,
+    drew: bool,
+    copies: bool,
+) {
+    let keeps = !copies && carried.is_some() && crate::gpu_keep::not_kept(&gpu, drew).is_none();
+    // (its work done before its surface goes: none of the window's images still held)
+    let idle =
+        keeps && tooncraft_gpu::wait_for(&gpu.device, gpu.queue.submit([]), KEEP_WAIT, || gpu.watch.is_lost()).is_ok();
+    match carried {
+        Some((renderer, checked)) if idle => {
+            if tooncraft_gpu::let_go_of_surface(surface) {
+                shared.gpu_keep.keep(KeptGpu { gpu, renderer, checked }, drew);
+            }
+        }
+        _ => {
+            tooncraft_gpu::let_go_of_device_and_surface(gpu, surface);
+        }
+    }
+}
+
 /// Waits `wait` unless the turn of `turn` ends meanwhile; whether it did.
 fn stopped_within(shared: &Shared, wait: Duration, turn: u64) -> bool {
     let until = Instant::now() + wait;
@@ -201,6 +266,7 @@ fn draw_until_lost(
     window: &NativeWindow,
     (turn, came): (u64, Instant),
     gl: bool,
+    carried: Option<Carried>,
     copies: &mut bool,
 ) -> Ended {
     let Device { gpu, surface } = device;
@@ -209,7 +275,8 @@ fn draw_until_lost(
     let info = gpu.adapter.get_info();
     let made = Instant::now();
     let mut told_no_frame = false;
-    let mut renderer: Option<Renderer> = None;
+    // (a renderer kept with the device from its last window draws on at once)
+    let (mut renderer, mut checked) = carried.map_or((None, false), |(r, checked)| (Some(r), checked));
     let mut config: Option<Shape> = None;
     // the frames drawn off the screen and copied into the window, while `copies`
     let mut copied: Option<CopiedFrames> = None;
@@ -221,8 +288,8 @@ fn draw_until_lost(
     let mut trims = shared.state.lock().gpu_trims;
     // tries at the first frame the window's surface refused (see canvas_trouble::never_draws)
     let mut refused = 0u32;
-    // whether its display was checked before its first frame (see canvas_trouble::first_frame_check)
-    let mut checked = false;
+    // (and whether its display was checked before its first frame: see
+    // canvas_trouble::first_frame_check)
     loop {
         if gpu.watch.is_lost() {
             return Ended::Lost { drew };
@@ -272,7 +339,7 @@ fn draw_until_lost(
                 }
             }
             if turn_over(&st, turn) {
-                return Ended::Stopped;
+                return Ended::Stopped(renderer.map(|r| Box::new((r, checked))), drew);
             }
             reconfigure |= std::mem::replace(&mut st.reconfigure, false);
             let trim = std::mem::replace(&mut trims, st.gpu_trims) != st.gpu_trims;
@@ -306,6 +373,7 @@ fn draw_until_lost(
                 && renderer.as_ref().is_none_or(|r| r.format() != c.format)
             {
                 renderer = Some(Renderer::new(&gpu.device, c.format));
+                checked = false;
             }
         }
         let (Some(c), Some(r)) = (config.as_ref(), renderer.as_mut()) else {

@@ -272,3 +272,62 @@ const SOFTWARE_SLOWER: f64 = 10.0;
 
 /// The longest a GPU here may take from asking for its device to the first frame drawn.
 const FIRST_AT_MOST: Duration = Duration::from_millis(4000);
+
+/// A renderer kept for the canvas's next window (the core keeps its device between windows) lets go
+/// of every picture of the project it drew, keeping only its pipelines, and draws the next project
+/// right: its layer of the same id and a first frame of the same revision show none of the first
+/// project's pictures.
+#[test]
+fn a_renderer_kept_for_another_window_holds_no_pictures_and_draws_the_next_project_right() {
+    let Ok(gpu) = Gpu::headless() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let (w, h) = (64, 64);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("window"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut r = Renderer::new(&gpu.device, format);
+    let middle = |r: &mut Renderer, ink: &Raster| {
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers: vec![Layered::One(FrameLayer {
+                nested: None,
+                id: 1,
+                pixels: ink,
+                opacity: 1.0,
+                tint: None,
+                transform: UNMOVED,
+                nearest: false,
+                blend: BlendMode::Normal,
+            })],
+            selection: None,
+            revision: 1,
+        };
+        let commands = r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), UNMOVED, [0.2, 0.2, 0.2, 1.0]);
+        gpu.queue.submit([commands]);
+        let px = read_texture_rect(&gpu, &target, (w / 2, h / 2), (1, 1)).unwrap();
+        [px[0], px[1], px[2], px[3]]
+    };
+    let mut red = Raster::new(w, h);
+    red.paste(0, 0, w, h, &[255, 0, 0, 255].repeat((w * h) as usize));
+    assert_eq!(middle(&mut r, &red), [255, 0, 0, 255], "the first project's red layer");
+    assert!(r.texture_bytes().total() > 0);
+    let freed = r.let_go_of_pictures();
+    assert!(freed > 0, "its pictures let go of");
+    assert_eq!(r.texture_bytes().total(), 0, "nothing of the first project held");
+    // the next project: its layer 1 holds nothing, its first frame is revision 1 too
+    let blank = Raster::new(w, h);
+    assert_eq!(middle(&mut r, &blank), [255, 255, 255, 255], "the paper alone, none of the red");
+}

@@ -2342,6 +2342,28 @@ impl Renderer {
         before.saturating_sub(self.texture_bytes().total())
     }
 
+    /// Lets go of every picture it holds: the layers' and the symbols' textures, the composite and
+    /// its passes', the grid's and the sharp pictures' (each made again as it is next drawn),
+    /// keeping its pipelines and small buffers. For a renderer kept while no window shows (see the
+    /// core's kept device): it holds nothing of the project it drew. The bytes let go of.
+    pub fn let_go_of_pictures(&mut self) -> u64 {
+        let before = self.texture_bytes().total();
+        self.trim();
+        self.layers.clear();
+        self.nested.clear();
+        self.canvas = None;
+        self.composed = None;
+        self.grid = None;
+        self.sharp = None;
+        self.sharp_next = None;
+        self.sharp_sent.clear();
+        self.sharp_spread = false;
+        self.sharp_tiles = 0;
+        self.tile_allowance = None;
+        self.in_sharp_plane = false;
+        before.saturating_sub(self.texture_bytes().total())
+    }
+
     /// The bytes of GPU memory its textures take now.
     pub fn texture_bytes(&self) -> TextureBytes {
         let layers = self.layers.values().chain(&self.sharp_spare).map(|t| t.placement.bytes()).sum();
