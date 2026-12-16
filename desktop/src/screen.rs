@@ -37,45 +37,63 @@ pub struct Screen {
 
 impl Screen {
     /// The window's device on the first backend of `plan`'s order, from `first` on, that can make
-    /// one; why each failed if none can.
+    /// one on a GPU; on the system's software renderer only when none can (see
+    /// `desktop_start::start_window`); why each failed if none can.
     pub fn new(
         window: Arc<Window>,
         display: &OwnedDisplayHandle,
         plan: &crate::gpu_start::Plan,
         first: usize,
     ) -> Result<Screen, String> {
-        let mut failed = Vec::new();
-        for (index, backend) in plan.order.iter().copied().enumerate().skip(first) {
+        applog::desktop_start::start_window(&plan.order, first, |index, backend, software_too| {
             // (watched for a hang while it keeps the window's thread)
             let _step = crate::gpu_start::Step::begin();
-            match Screen::on(Arc::clone(&window), display, index, backend) {
-                Ok(screen) => return Ok(screen),
-                Err(e) => {
+            Screen::on(Arc::clone(&window), display, index, backend, software_too).inspect_err(|e| {
+                if let applog::desktop_start::Refused::Failed(e) = e {
                     log::error!("graphics backend {backend:?} couldn't start: {e}");
-                    failed.push(format!("{backend:?}: {e}"));
                 }
-            }
-        }
-        Err(failed.join("; "))
+            })
+        })
+        .map_err(|failed| failed.join("; "))
     }
 
-    /// The window's device on `backend` (`index` of the start's order).
+    /// The window's device on `backend` (`index` of the start's order): refused when the GPU it
+    /// would draw with is the system's software renderer, unless `software_too`.
     fn on(
         window: Arc<Window>,
         display: &OwnedDisplayHandle,
         index: usize,
         backend: wgpu::Backend,
-    ) -> Result<Screen, String> {
+        software_too: bool,
+    ) -> Result<Screen, applog::desktop_start::Refused> {
+        use applog::desktop_start::Refused;
         // the GPU start record says how far it got, for a driver that takes the app down or hangs
         // (from before the instance loads the backend's driver)
         let instance = crate::gpu_start::instance_for(index, backend, || {
             let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()));
             desc.backends = wgpu::Backends::from(backend);
             wgpu::Instance::new(desc)
-        })?;
+        })
+        .map_err(Refused::Failed)?;
         // (its errors logged, never a panic: wgpu's own handler panics at the first)
-        let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
-        let gpu = Gpu::for_surface(instance, &surface)?;
+        let surface = instance
+            .create_surface(Arc::clone(&window))
+            .map_err(|e| Refused::Failed(format!("the window's surface: {e}")))?;
+        // the GPU it would draw with, before its device is made: the software renderer waits for
+        // the other backends (an old GPU its own backend leaves out may draw on the next)
+        if let Some(picked) = Gpu::picked_for(&instance, &surface)
+            && !applog::desktop_start::takes_gpu(picked.device_type, software_too)
+        {
+            return Err(Refused::Software(picked.name));
+        }
+        let gpu = Gpu::for_surface(instance, &surface).map_err(Refused::Failed)?;
+        if gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            log::warn!(
+                "the window draws on the software renderer ({}): every frame on the processor, many times slower \
+                 than a GPU",
+                gpu.adapter.get_info().name
+            );
+        }
         crate::gpu_start::made(index, &gpu.adapter.get_info());
         // the effects' blurs and large batches of brush stamps on it too
         tooncraft_core::effects_gpu::blur_effects_on(&gpu);

@@ -223,6 +223,62 @@ pub fn start_at(record: &str, key: &str, order: &[Backend], tried: Option<usize>
     }
 }
 
+/// Why a backend didn't start the window (see [`start_window`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The GPU it would draw with is the system's software renderer, named (Direct3D 12's WARP,
+    /// Mesa's llvmpipe or lavapipe, SwiftShader): it draws on the processor, many times slower than
+    /// any GPU. A GPU its backend leaves out (wgpu's Direct3D 12 leaves out Intel's 4th-generation
+    /// HD Graphics) leaves the software renderer alone on it.
+    Software(String),
+    /// It couldn't start, and why.
+    Failed(String),
+}
+
+/// Whether a window's device is made on a GPU of `kind`: a software renderer only when
+/// `software_too` (no backend in the order had a GPU).
+pub fn takes_gpu(kind: DeviceType, software_too: bool) -> bool {
+    software_too || kind != DeviceType::Cpu
+}
+
+/// The window started on the first backend of `order` (from `first` on) that `start` starts it
+/// with: `start` is given each one's index and whether it may draw on a software renderer. A
+/// backend that offers only the software renderer is passed over while the backends after it are
+/// tried for a GPU, and started on the software renderer only once none has one. Why each failed,
+/// if none started.
+pub fn start_window<T>(
+    order: &[Backend],
+    first: usize,
+    mut start: impl FnMut(usize, Backend, bool) -> Result<T, Refused>,
+) -> Result<T, Vec<String>> {
+    let mut failed = Vec::new();
+    let mut software = Vec::new();
+    for (index, backend) in order.iter().copied().enumerate().skip(first) {
+        match start(index, backend, false) {
+            Ok(started) => return Ok(started),
+            Err(Refused::Software(name)) => {
+                log::warn!(
+                    "graphics backend {backend:?} has only the software renderer ({name}): a GPU looked for on the \
+                     next backends first"
+                );
+                software.push((index, backend, name));
+            }
+            Err(Refused::Failed(why)) => failed.push(format!("{backend:?}: {why}")),
+        }
+    }
+    for (index, backend, name) in software {
+        log::warn!(
+            "no graphics backend has a GPU it can draw with: the window drawn on the software renderer ({name}, \
+             {backend:?}), many times slower"
+        );
+        match start(index, backend, true) {
+            Ok(started) => return Ok(started),
+            Err(Refused::Software(why) | Refused::Failed(why)) => failed.push(format!("{backend:?}: {why}")),
+        }
+    }
+    Err(failed)
+}
+
 /// The message shown when no backend could start the window, with why (`why`) and the full path of
 /// the log to send (`log`); it ends asking whether to open the log's folder (its box's Yes or No).
 pub fn no_gpu_text(why: &str, log: &str) -> String {
@@ -409,5 +465,79 @@ mod tests {
              on the next graphics backend"
         );
         assert!(hang_words(Backend::Dx12, true, 21).contains("Dx12 for 21 s (drawing its first frame)"));
+    }
+
+    /// What a start drew with (the backend and the GPU's name), or why each failed; and the tries.
+    type Started = (Result<(Backend, String), Vec<String>>, Vec<(usize, bool)>);
+
+    /// A PC whose backends offer these GPUs (none: the backend can't start), started as the
+    /// window's start does: the backend it drew with and the software renderer's name if it drew on
+    /// it, and the tries in order (index, whether software was taken).
+    fn started_on(order: &[Backend], offers: &[(Backend, Option<(&str, DeviceType)>)]) -> Started {
+        let mut tries = Vec::new();
+        let started = start_window(order, 0, |index, backend, software_too| {
+            tries.push((index, software_too));
+            let offered = offers.iter().find(|(b, _)| *b == backend).and_then(|(_, gpu)| *gpu);
+            let Some((name, kind)) = offered else { return Err(Refused::Failed("no GPU".to_owned())) };
+            if !takes_gpu(kind, software_too) {
+                return Err(Refused::Software(name.to_owned()));
+            }
+            Ok((backend, name.to_owned()))
+        });
+        (started, tries)
+    }
+
+    /// An Intel HD Graphics 4400 PC (GitHub #86): wgpu's Direct3D 12 leaves the 4th-generation HD
+    /// Graphics out, so the GPU listing finds none (the order for an unknown GPU), Vulkan has no
+    /// driver for it, and Direct3D 12 offers only WARP, the software renderer: the window starts on
+    /// OpenGL, its GPU. It drew on WARP before, every frame on the processor.
+    #[test]
+    fn a_pc_whose_gpu_direct3d_leaves_out_draws_on_opengl_not_the_software_renderer() {
+        use DeviceType::{Cpu, IntegratedGpu};
+        let order = backend_order(System::Windows, picked_gpu(&[(0x1414, Cpu)]));
+        assert_eq!(order, [Backend::Vulkan, Backend::Dx12, Backend::Gl]);
+        let haswell = [
+            (Backend::Vulkan, None),
+            (Backend::Dx12, Some(("Microsoft Basic Render Driver", Cpu))),
+            (Backend::Gl, Some(("Intel(R) HD Graphics 4400", IntegratedGpu))),
+        ];
+        let (started, tries) = started_on(&order, &haswell);
+        assert_eq!(started, Ok((Backend::Gl, "Intel(R) HD Graphics 4400".to_owned())));
+        assert_eq!(tries, [(0, false), (1, false), (2, false)]);
+    }
+
+    /// With no GPU on any backend (a virtual machine, a remote desktop) the software renderer still
+    /// draws: tried last, after every backend was asked for a GPU. A GPU first in the order is taken
+    /// at once, as before.
+    #[test]
+    fn the_software_renderer_draws_only_when_no_backend_has_a_gpu() {
+        use DeviceType::{Cpu, DiscreteGpu, IntegratedGpu};
+        let order = [Backend::Vulkan, Backend::Dx12, Backend::Gl];
+        let no_gpu = [
+            (Backend::Vulkan, None),
+            (Backend::Dx12, Some(("Microsoft Basic Render Driver", Cpu))),
+            (Backend::Gl, None),
+        ];
+        let (started, tries) = started_on(&order, &no_gpu);
+        assert_eq!(started, Ok((Backend::Dx12, "Microsoft Basic Render Driver".to_owned())));
+        assert_eq!(tries, [(0, false), (1, false), (2, false), (1, true)]);
+        // Linux with Mesa's lavapipe on Vulkan and its GPU on OpenGL: the GPU
+        let linux = [
+            (Backend::Vulkan, Some(("llvmpipe (LLVM 17.0.6, 256 bits)", Cpu))),
+            (Backend::Gl, Some(("AMD", IntegratedGpu))),
+        ];
+        let (started, _) = started_on(&[Backend::Vulkan, Backend::Gl], &linux);
+        assert_eq!(started, Ok((Backend::Gl, "AMD".to_owned())));
+        let nvidia = [(Backend::Vulkan, Some(("NVIDIA GeForce RTX 5060", DiscreteGpu)))];
+        let (started, tries) = started_on(&order, &nvidia);
+        assert_eq!(started, Ok((Backend::Vulkan, "NVIDIA GeForce RTX 5060".to_owned())));
+        assert_eq!(tries, [(0, false)]);
+        // none at all: why each failed, the software renderer's own failure among them
+        let (started, _) = started_on(&order, &[]);
+        assert_eq!(
+            started.map(|_| ()),
+            Err(vec!["Vulkan: no GPU".to_owned(), "Dx12: no GPU".to_owned(), "Gl: no GPU".to_owned()])
+        );
+        assert!(takes_gpu(Cpu, true) && !takes_gpu(Cpu, false) && takes_gpu(IntegratedGpu, false));
     }
 }
