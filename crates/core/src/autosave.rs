@@ -14,8 +14,10 @@
 //! finger left resting on the screen) can't keep the work unsaved until the app is ended. Every
 //! save is whole: the file is written beside the project's and then moved over it, so a save cut
 //! short (the app killed mid-write) leaves the last one as it was. Saves never overlap: one waits
-//! for the one before it to end. The interfaces call [`crate::Session::autosave`] off their own
-//! threads, so packing a big project never holds up the screen.
+//! for the one before it to end. A save is due at once, too, whenever another clip opens (an
+//! animation clip entered or left) and after an import put something in, as the project is saved
+//! then. The interfaces call [`crate::Session::autosave`] off their own threads, so packing a big
+//! project never holds up the screen.
 
 use crate::{FileError, Session};
 
@@ -66,6 +68,8 @@ pub(crate) struct Autosave {
     /// When the last save began, and how long the last that wrote the file took (seconds).
     began: Option<f64>,
     took: f64,
+    /// The clip open as last looked at: the scene, and the animation clip entered in it if any.
+    clip: Option<(usize, Option<tooncraft_engine::project::Id>)>,
 }
 
 impl Autosave {
@@ -96,6 +100,20 @@ impl Autosave {
         }
         self.seen = Some(revision);
         self.changed.get_or_insert(now);
+    }
+
+    /// The clip open in the editor as looked at, at `now` (the scene `clip.0`, the animation clip
+    /// `clip.1` entered in it): another than at the last look makes a save due at once, as the
+    /// project is saved whenever another clip opens (a symbol entered or left, the breadcrumb, a
+    /// clip of the Library edited or made).
+    pub(crate) fn look_at_clip(&mut self, now: f64, clip: (usize, Option<tooncraft_engine::project::Id>)) {
+        if self.next.is_none() {
+            return;
+        }
+        if self.clip.is_some_and(|was| was != clip) {
+            self.next = Some(now);
+        }
+        self.clip = Some(clip);
     }
 
     /// The last save that wrote the file took `seconds`: the next is spaced by it.
@@ -156,6 +174,8 @@ impl Session {
         let mut st = self.shared.state.lock();
         let revision = st.editor.heard_revision();
         st.autosave.look(now, revision);
+        let clip = (st.editor.scene_index(), st.editor.open_symbol());
+        st.autosave.look_at_clip(now, clip);
         st.autosave.due(now)
     }
 
@@ -169,6 +189,8 @@ impl Session {
             let mut st = self.shared.state.lock();
             let revision = st.editor.heard_revision();
             st.autosave.look(now, revision);
+            let clip = (st.editor.scene_index(), st.editor.open_symbol());
+            st.autosave.look_at_clip(now, clip);
             let busy = st.touches.any_down() || st.editor.playing();
             st.autosave.take(now, busy)
         };

@@ -202,3 +202,47 @@ fn a_project_left_in_an_animation_clip_opens_in_it_from_the_projects_screen() {
     assert_eq!((back_clip, back_shown), (clip, 1));
     assert_eq!((open_clip(&scene), shown(&scene)), (None, 1));
 }
+
+/// The project is saved whenever another clip opens (an animation clip made or entered, left by
+/// its breadcrumb) and after an import put something in: a save is due at once then, not five
+/// seconds after the change is seen (or half a minute later).
+#[test]
+fn a_save_is_due_at_once_when_a_clip_opens_or_is_left_and_after_an_import() {
+    let dir = folder("due");
+    let (library, path, s) = started(&dir, "Due");
+    std::mem::forget(library);
+    s.add_drawing();
+    stroke(&s, 50.0);
+    assert!(s.save().unwrap());
+    let quiet = s.autosave_due();
+    // a new animation clip opened to edit
+    s.open_clip_library();
+    assert!(s.create_animation_clip(s.animation_clip_config()));
+    let entered = s.autosave_due();
+    let wrote_entered = s.autosave().unwrap();
+    s.add_drawing();
+    stroke(&s, 60.0);
+    assert!(s.save().unwrap());
+    // left by its breadcrumb
+    assert!(s.leave_symbol());
+    let left = s.autosave_due();
+    let wrote_left = s.autosave().unwrap();
+    // a photo taken in
+    assert!(s.start_import(ImportFor::Library, vec![picture(&dir, "Photo.png")]));
+    assert_eq!(imported(&s).clips, 1);
+    let after_import = s.autosave_due();
+    let wrote_import = s.autosave().unwrap();
+    // nothing more: half a minute
+    let then = s.autosave_due();
+    let back = opened(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    println!(
+        "due: quiet {quiet:?}, entered {entered:?}, left {left:?}, after an import {after_import:?}, then {then:?}"
+    );
+    assert!(quiet.is_some_and(|d| d > 4.0), "{quiet:?}");
+    assert_eq!((entered, left, after_import), (Some(0.0), Some(0.0), Some(0.0)));
+    assert!(wrote_entered && wrote_left && wrote_import);
+    assert!(then.is_some_and(|d| d > 25.0), "{then:?}");
+    // the file holds the photo
+    assert_eq!(rows(&back).first().map(String::as_str), Some("Photo"));
+}

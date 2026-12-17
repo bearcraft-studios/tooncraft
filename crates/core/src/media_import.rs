@@ -526,6 +526,11 @@ impl Session {
         self.with(|st| st.import = None);
         let mut report = ImportReport::default();
         let projects = self.put_in(job.target, job.files, gathered.taken, &mut report);
+        // what went in is saved at once, as after every import
+        if report.clips + report.videos + report.sounds + report.others > 0 {
+            let now = self.shared.now();
+            self.with(|st| st.autosave.due_now(now));
+        }
         // one alert: the first file that wasn't taken (none when that was Cancel's)
         let stopped = job.cancelled() && gathered.failed.is_none();
         crate::applog::work::told(
