@@ -1000,9 +1000,9 @@ pub(crate) fn import_brushes_into(
     let theirs = !ours && tooncraft_engine::brush::imports::is_brush_file(&bytes, file_name);
     // the brush engines of the plugins on that read such files make their brushes of it too
     let plugins = shared.state.lock().plugins.clone();
-    // a picture an engine on reads brushes' QR codes in
+    // a picture an engine on reads brushes' QR codes in (any picture kind it takes)
     let ending = tooncraft_engine::brush::imports::ending(file_name);
-    let picture = matches!(ending.as_str(), "png" | "jpg" | "jpeg")
+    let picture = matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
         && plugins.as_ref().is_some_and(|p| p.brush_endings().contains(&ending));
     let made = if ours { Vec::new() } else { plugins.map(|p| p.engines.import(file_name, &bytes)).unwrap_or_default() };
     let (held, at_top) = match (!theirs).then(|| pack::read(&bytes)).flatten() {

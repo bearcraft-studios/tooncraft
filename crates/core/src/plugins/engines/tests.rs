@@ -904,12 +904,19 @@ fn ibis_stroke(session: &Session) -> Vec<u8> {
 #[test]
 fn a_qr_code_brush_comes_in_and_draws_through_the_bundled_plugin() {
     let (plugins, session, dir) = ibis_on("ibis", include_bytes!("ibis-double.png"), "double.png");
-    // a picture with no code in it says so, not that it holds no brushes
-    let mut white = Vec::new();
-    image::RgbImage::from_pixel(64, 64, image::Rgb([255, 255, 255]))
-        .write_to(&mut std::io::Cursor::new(&mut white), image::ImageFormat::Png)
-        .unwrap();
-    assert_eq!(session.import_brushes(white, "white.png".into()), Err(crate::BrushImportError::NoCodes));
+    // a picture with no code in it says so, not that it holds no brushes: in each kind of picture
+    // the plugin reads codes in
+    for (format, file) in [
+        (image::ImageFormat::Png, "white.png"),
+        (image::ImageFormat::Bmp, "white.bmp"),
+        (image::ImageFormat::Gif, "white.gif"),
+    ] {
+        let mut white = Vec::new();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut white), format)
+            .unwrap();
+        assert_eq!(session.import_brushes(white, file.into()), Err(crate::BrushImportError::NoCodes), "{file}");
+    }
     let binding = pick_engine_brush(&session, "Untitled Brush");
     assert!(plugins.engines.look_settled(&binding));
     let pixels = ibis_stroke(&session);
