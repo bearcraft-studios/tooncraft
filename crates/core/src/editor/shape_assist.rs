@@ -259,7 +259,7 @@ impl Editor {
             return false;
         }
         let mode = if self.tool == Tool::Eraser { PaintMode::Erase } else { PaintMode::Paint };
-        if !self.begin_paint_stroke(mode) {
+        if !self.begin_paint_stroke(mode, None) {
             return false;
         }
         kept.grab = Some(k);

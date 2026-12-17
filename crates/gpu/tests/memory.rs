@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tooncraft_engine::brush::BlendMode;
+use tooncraft_engine::geom::IRect;
 use tooncraft_engine::layered::Layered;
-use tooncraft_engine::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
+use tooncraft_engine::raster::{MOST_REACH_PIXELS, MOST_REACH_SIDE, Raster, TILE, TILE_BYTES, Tile, next_version};
 use tooncraft_gpu::{
     Budgets, COMPOSITE_BUDGET, Frame, FrameLayer, Gpu, LAYER_BUDGET, Renderer, TextureBytes, UNMOVED, budgets_for, wgpu,
 };
@@ -460,4 +461,100 @@ fn a_layer_texture_covers_its_painted_tiles() {
     let drawn = draw(&gpu, &mut r, side, &layers, 3);
     assert_eq!(drawn.bytes.layers, u64::from(TILE * TILE) * 4);
     assert_eq!(px(&drawn, 20 * TILE + 1, 12 * TILE + 1), [255, 255, 255, 255]);
+}
+
+/// A picture painted all over as far as it may reach, on a layer scaled to a quarter about the
+/// page's middle (the page's own pixels four times over each way: on the largest page more than
+/// the caps let a picture reach), on 1920 × 1080 and on the largest page (4096²): its texture takes
+/// no more than the caps (6144² pixels, 144 MiB, 8192 a side, within what the GPU takes) and it
+/// shows where it reaches, the whole page on 1920 × 1080.
+#[test]
+fn a_picture_painted_as_far_as_it_may_reach_takes_one_texture_within_the_caps() {
+    let Some(gpu) = gpu() else { return };
+    let most_side = gpu.device.limits().max_texture_dimension_2d;
+    let blue = [20u8, 60, 200, 255];
+    for (w, h) in [(1920u32, 1080u32), (4096, 4096)] {
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        let at = |v: u32, c: f32| ((v as f32 - c) * 4.0 + c) as i32;
+        let mut pixels = Raster::new(w, h);
+        pixels.reach_toward(IRect::new(at(0, cx), at(0, cy), at(w, cx), at(h, cy)));
+        let reach = pixels.reach();
+        let t = TILE as i32;
+        let tile = tile_of(blue);
+        for ty in reach.y0.div_euclid(t)..(reach.y1 - 1).div_euclid(t) + 1 {
+            for tx in reach.x0.div_euclid(t)..(reach.x1 - 1).div_euclid(t) + 1 {
+                pixels.set_tile_at(tx, ty, Some(Arc::clone(&tile)));
+            }
+        }
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers: vec![Layered::One(FrameLayer {
+                nested: None,
+                id: 1,
+                pixels: &pixels,
+                opacity: 1.0,
+                tint: None,
+                transform: [0.25, 0.0, 0.0, 0.25, 0.75 * cx, 0.75 * cy],
+                nearest: false,
+                blend: BlendMode::Normal,
+            })],
+            selection: None,
+            revision: 1,
+        };
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let out = target(&gpu, 256, 256);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        let fit = 256.0 / w.max(h) as f32;
+        let _ = r.take_peak_layer_bytes();
+        let started = Instant::now();
+        let cmds = r.render(
+            &gpu.device,
+            &gpu.queue,
+            &frame,
+            &view,
+            (256, 256),
+            [fit, 0.0, 0.0, fit, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        gpu.queue.submit([cmds]);
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let took = started.elapsed();
+        let peak = r.take_peak_layer_bytes();
+        let canvas = r.read_canvas(&gpu).unwrap();
+        let px = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            <[u8; 4]>::try_from(&canvas[i..i + 4]).unwrap()
+        };
+        // where the picture's reach shows on the page
+        let shown = |v: i32, c: f32| ((v as f32 - c) / 4.0 + c).clamp(0.0, 1.0e5) as u32;
+        let (sx0, sy0) = (shown(reach.x0, cx), shown(reach.y0, cy));
+        let (sx1, sy1) = (shown(reach.x1, cx).min(w), shown(reach.y1, cy).min(h));
+        println!(
+            "{w} x {h}, a layer scaled to a quarter painted as far as it reaches ({} x {} of its pixels): its \
+             texture {} MiB at most, the GPU's textures {} MiB, drawn in {} ms; it shows on the page from \
+             ({sx0}, {sy0}) to ({sx1}, {sy1}); the GPU takes {most_side} a side",
+            reach.width(),
+            reach.height(),
+            peak >> 20,
+            r.texture_bytes().total() >> 20,
+            took.as_millis(),
+        );
+        assert!(reach.width() <= MOST_REACH_SIDE && reach.height() <= MOST_REACH_SIDE, "{reach:?}");
+        assert!(reach.width() <= most_side && reach.height() <= most_side, "{reach:?}");
+        assert!(peak <= MOST_REACH_PIXELS * 4, "{} MiB", peak >> 20);
+        assert!(peak >= MOST_REACH_PIXELS * 4 / 2, "{} MiB: the picture's texture", peak >> 20);
+        assert_eq!(px(w / 2, h / 2), blue);
+        assert_eq!(px(sx0 + 2, sy0 + 2), blue);
+        assert_eq!(px(sx1 - 3, sy1 - 3), blue);
+        if (w, h) == (1920, 1080) {
+            assert_eq!((sx0, sy0, sx1, sy1), (0, 0, w, h), "the whole page");
+            assert_eq!(px(0, 0), blue);
+            assert_eq!(px(w - 1, h - 1), blue);
+        } else {
+            assert!(sx0 > 0 && sx1 < w, "past the caps: not the whole page");
+            assert_eq!(px(1, h / 2), [255, 255, 255, 255]);
+        }
+    }
 }

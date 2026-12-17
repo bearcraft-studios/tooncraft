@@ -15,10 +15,11 @@
 //! removed when the last copy of the picture goes.
 //!
 //! Most of a picture's tiles lie on the canvas, but some may lie past it (a moved selection
-//! dropped past the page, a file's picture reaching past it): those are kept apart, by their
-//! column and row (see [`Beyond`]), within [`Raster::reach`]. What only works on the canvas (a
-//! stroke, a fill, an export) never sees them; what moves the picture (its layer's transform, an
-//! effect, a save) does.
+//! dropped past the page, a file's picture reaching past it, a stroke on a layer moved away from
+//! the page): those are kept apart, by their column and row (see [`Beyond`]), within
+//! [`Raster::reach`], which grows as pixels are laid farther, within caps (see
+//! [`Raster::reach_over`]). What only works on the canvas (a fill, an export) never sees them;
+//! what moves the picture (its layer's transform, an effect, a save) does.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -129,8 +130,8 @@ impl Reader {
 /// The tiles painted past the canvas's grid, by their column and row (either may be negative).
 pub type Beyond = Arc<std::collections::BTreeMap<(i32, i32), Arc<Tile>>>;
 
-/// The most pixels a picture's painted part may take, past the canvas included: what a saved
-/// picture may hold and still be read back.
+/// The most pixels a picture's reach takes from its size alone, past the canvas included (see
+/// [`reach_of`]): what builds before [`MOST_REACH_PIXELS`] read back of a saved picture.
 pub const MOST_CONTENT_PIXELS: u64 = 4096 * 4096;
 
 /// How far past a canvas of `width` × `height` a picture's pixels may lie (see [`Raster::reach`]):
@@ -143,6 +144,72 @@ pub fn reach_of(width: u32, height: u32) -> IRect {
     let m = (m.floor().max(0.0) as i32).min(1 << 20);
     let (x1, y1) = (i32::try_from(width).unwrap_or(i32::MAX), i32::try_from(height).unwrap_or(i32::MAX));
     IRect::new(-m, -m, x1.saturating_add(m), y1.saturating_add(m))
+}
+
+/// The most pixels a picture's reach may take once pixels laid farther than its canvas gives (a
+/// stroke on a layer moved, turned or scaled away from the page, a picture dropped or read past
+/// it) have made it reach farther (see [`Raster::reach_over`]): 6144², 144 MiB painted whole, on
+/// the processor and in the GPU's texture alike.
+pub const MOST_REACH_PIXELS: u64 = 6144 * 6144;
+
+/// The longest side a picture's reach may take (see [`Raster::reach_over`]): what the GPUs the app
+/// runs on take as one texture, so that a picture painted all over its reach still shows whole.
+pub const MOST_REACH_SIDE: u32 = 8192;
+
+/// The farthest any reach of a picture of `width` × `height` may go (see [`Raster::reach_over`]):
+/// a reach holds the canvas's tiles and is at most [`MOST_REACH_SIDE`] a side.
+pub fn farthest_reach(width: u32, height: u32) -> IRect {
+    let side = MOST_REACH_SIDE as i32;
+    let grid = |v: u32| i32::try_from(v.max(1).div_ceil(TILE) * TILE).unwrap_or(i32::MAX);
+    let (gw, gh) = (grid(width), grid(height));
+    IRect::new(gw.min(side) - side, gh.min(side) - side, gw.max(side), gh.max(side)).union(reach_of(width, height))
+}
+
+/// `r` grown out to whole tiles (its corners kept within ±2^28).
+fn whole_tiles(r: IRect) -> IRect {
+    if r.is_empty() {
+        return r;
+    }
+    let t = TILE as i32;
+    let far = 1 << 28;
+    let down = |v: i32| v.clamp(-far, far).div_euclid(t) * t;
+    let up = |v: i32| {
+        let v = v.clamp(-far, far);
+        (v.div_euclid(t) + i32::from(v.rem_euclid(t) != 0)) * t
+    };
+    IRect::new(down(r.x0), down(r.y0), up(r.x1), up(r.y1))
+}
+
+/// Whether a reach of `r` keeps within [`MOST_REACH_SIDE`] and [`MOST_REACH_PIXELS`].
+fn within_caps(r: IRect) -> bool {
+    let (w, h) = (u64::from(r.width()), u64::from(r.height()));
+    w <= u64::from(MOST_REACH_SIDE) && h <= u64::from(MOST_REACH_SIDE) && w * h <= MOST_REACH_PIXELS
+}
+
+/// The reach of whole tiles holding `keep` that goes farthest toward `goal` (whole tiles holding
+/// `keep`) within the caps: all of it when that fits, else each side moved the same share of its
+/// way there, as far as fits (`keep` itself when that doesn't).
+fn grown_toward(keep: IRect, goal: IRect) -> IRect {
+    if within_caps(goal) {
+        return goal;
+    }
+    let t = i64::from(TILE);
+    let tiles = |a: i32, b: i32| (i64::from(b) - i64::from(a)) / t;
+    let gaps = [tiles(goal.x0, keep.x0), tiles(goal.y0, keep.y0), tiles(keep.x1, goal.x1), tiles(keep.y1, goal.y1)];
+    let at = |share: f64| {
+        let [l, u, r, d] = gaps.map(|g| ((g.max(0) as f64 * share).floor() as i64 * t) as i32);
+        IRect::new(keep.x0 - l, keep.y0 - u, keep.x1 + r, keep.y1 + d)
+    };
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if within_caps(at(mid)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(lo)
 }
 
 /// Where a stroke on a canvas of `width` × `height` may paint: the canvas grown by a quarter of its
@@ -308,6 +375,9 @@ pub struct Packed {
     size: (u32, u32),
     /// Whether its pixels reach past the canvas (known without unpacking it).
     reaches_past: bool,
+    /// How far its pixels may lie when that is farther than its size gives (the reach of the
+    /// picture it stands for: see [`Raster::reach_over`]): what it unpacks is laid within it.
+    window: Option<IRect>,
     /// Drawn only when its pixels are read for themselves (a symbol's frame: see
     /// [`Raster::drawn_when_read`]), never to be compared or looked over.
     aside: bool,
@@ -335,6 +405,10 @@ mod per_thread {
         #[allow(clippy::type_complexity)]
         pub(super) static LAST_READ: std::cell::RefCell<(Vec<(u64, Tiles, Option<Beyond>)>, usize)> =
             const { std::cell::RefCell::new((Vec::new(), 0)) };
+
+        /// How often this thread was refused room for pixels past the most a picture may reach
+        /// (see [`super::cut_here`]).
+        pub(super) static CUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
     #[cfg(test)]
@@ -353,6 +427,18 @@ pub(crate) fn found_again_here() -> u64 {
 }
 
 use per_thread::LAST_READ;
+
+/// How often this thread has been refused room for pixels past the most a picture may reach (see
+/// [`Raster::reach_over`]): what was to lie there was left out. A stroke compares it before and
+/// after it lays its stamps, to say so.
+pub fn cut_here() -> u64 {
+    per_thread::CUT.with(std::cell::Cell::get)
+}
+
+/// Counts pixels left out past the most a picture may reach (see [`cut_here`]).
+pub fn note_cut() {
+    per_thread::CUT.with(|n| n.set(n.get() + 1));
+}
 
 /// `read` given packed picture `p`'s tiles and those past the canvas (unpacked if they weren't).
 fn with_packed_tiles<T>(p: &Arc<Packed>, read: impl FnOnce(&[Option<Arc<Tile>>], Option<&Beyond>) -> T) -> T {
@@ -405,8 +491,22 @@ impl Packed {
             source,
             size,
             reaches_past,
+            window: None,
             aside: false,
         }
+    }
+
+    /// The same, what it unpacks laid within `window` (see [`Packed::window`]).
+    fn within(mut self, window: Option<IRect>) -> Packed {
+        self.window = window;
+        self
+    }
+
+    /// A clear picture of its size, reaching as far as the picture it stands for.
+    fn blank(&self) -> Raster {
+        let mut r = Raster::new(self.size.0, self.size.1);
+        r.wider = self.window;
+        r
     }
 
     /// Its tiles, unpacked now if they weren't (see [`Packed::unpacked`]).
@@ -462,7 +562,7 @@ impl Packed {
             Source::Drawn(draw) => {
                 let mut r = draw(self.size.0, self.size.1);
                 if (r.width, r.height) != self.size {
-                    let mut fitted = Raster::new(self.size.0, self.size.1);
+                    let mut fitted = self.blank();
                     if let Some((at, bytes)) = r.cropped() {
                         fitted.paste_any(at.x0, at.y0, at.width(), at.height(), &bytes);
                     }
@@ -472,7 +572,9 @@ impl Packed {
                 return Some((r.tiles, r.beyond));
             }
         };
-        let mut r = Raster::new(self.size.0, self.size.1);
+        // (within the reach of the picture it stands for: one that reached farther than its size
+        // gives when it was saved or moved out of memory keeps all it held)
+        let mut r = self.blank();
         let (x, y) = at;
         let t = match crate::texture::decode_checked(bytes) {
             Ok(t) => t,
@@ -693,7 +795,13 @@ impl Raster {
     /// is painted, so it counts as painted without being unpacked.
     pub fn packed(width: u32, height: u32, source: PackedSource) -> Raster {
         let mut r = Raster::new(width, height);
-        r.packed = Some(Arc::new(Packed::new(Source::File(source), (r.width, r.height))));
+        // reaching as far as the file's picture lies (within the caps: see `Raster::reach_over`)
+        let (x, y) = (i64::from(source.at.0), i64::from(source.at.1));
+        let side = |v: i64| v.clamp(-(1 << 28), 1 << 28) as i32;
+        let area = IRect::new(side(x), side(y), side(x + i64::from(source.area.0)), side(y + i64::from(source.area.1)));
+        r.reach_over(area);
+        let window = r.wider;
+        r.packed = Some(Arc::new(Packed::new(Source::File(source), (r.width, r.height)).within(window)));
         r.stamp = next_version();
         r.clear = Arc::new(OnceLock::from(false));
         r
@@ -703,10 +811,13 @@ impl Raster {
     /// (and again whenever it was let go of to keep within the memory's budget: see
     /// [`crate::unpack`]): a vector layer's art, drawn only when it is shown. It counts as painted
     /// without being drawn. `reaches_past`: what it draws may lie past the canvas (it is then
-    /// placed as far as it reaches, as one painted there is).
-    pub fn drawn(width: u32, height: u32, reaches_past: bool, draw: Draw) -> Raster {
+    /// placed as far as it reaches, as one painted there is); `reach`: how far it reaches when
+    /// that is farther than its size gives (the reach of what `draw` makes: see
+    /// [`Raster::reach_over`]).
+    pub fn drawn(width: u32, height: u32, reaches_past: bool, reach: Option<IRect>, draw: Draw) -> Raster {
         let mut r = Raster::new(width, height);
-        let mut p = Packed::new(Source::Drawn(draw), (r.width, r.height));
+        r.wider = reach.filter(|_| reaches_past);
+        let mut p = Packed::new(Source::Drawn(draw), (r.width, r.height)).within(r.wider);
         p.reaches_past = reaches_past;
         r.packed = Some(Arc::new(p));
         r.stamp = next_version();
@@ -756,7 +867,7 @@ impl Raster {
         STORED.fetch_add(bytes, Ordering::Relaxed);
         let stored = Stored { path: path.to_owned(), bytes, at: (at.x0, at.y0), area: (at.width(), at.height()) };
         let mut r = self.clone();
-        r.packed = Some(Arc::new(Packed::new(Source::Stored(stored), (r.width, r.height))));
+        r.packed = Some(Arc::new(Packed::new(Source::Stored(stored), (r.width, r.height)).within(self.wider)));
         r.tiles = clear_tiles(r.cols, r.rows);
         r.beyond = None;
         r.clear = Arc::new(OnceLock::from(false));
@@ -773,7 +884,7 @@ impl Raster {
             return self.clone();
         }
         let count = self.tiles.iter().flatten().count() + self.beyond.as_ref().map_or(0, |b| b.len());
-        let mut p = Packed::new(Source::File(source), (self.width, self.height));
+        let mut p = Packed::new(Source::File(source), (self.width, self.height)).within(self.wider);
         p.tiles = Mutex::new(Some((Arc::clone(&self.tiles), self.beyond.clone())));
         p.held = AtomicU64::new(count as u64 * TILE_BYTES as u64);
         p.unpacked = AtomicBool::new(true);
@@ -854,11 +965,69 @@ impl Raster {
         }
     }
 
-    /// How far past the canvas its pixels may lie: the canvas grown by as much on every side as
+    /// How far past the canvas its pixels may lie now: the canvas grown by as much on every side as
     /// keeps the whole within [`MOST_CONTENT_PIXELS`] (a canvas that large keeps nothing past it),
-    /// or as far as it was let reach (see [`Raster::reaching`]).
+    /// or as far as pixels laid farther have made it reach (see [`Raster::reach_over`]) or it was
+    /// let reach (see [`Raster::reaching`]).
     pub fn reach(&self) -> IRect {
         self.wider.unwrap_or_else(|| reach_of(self.width, self.height))
+    }
+
+    /// Lets its reach take in `area` too, so that pixels may lie there: a stroke on a layer moved,
+    /// turned or scaled so that the page lies past where its picture reached, a picture dropped or
+    /// read back past it. Its reach grows to hold `area` as long as it stays within
+    /// [`MOST_REACH_SIDE`] a side and [`MOST_REACH_PIXELS`] in all; past that it moves, holding its
+    /// canvas's tiles and all it holds past them besides `area` (and as much of where it reached
+    /// before as fits); and where even that doesn't fit, it goes as far toward `area` as it may,
+    /// the rest of `area` left out (counted: see [`cut_here`]). Nothing it holds is ever left out
+    /// of it. Whether all of `area` lies within its reach now.
+    pub fn reach_over(&mut self, area: IRect) -> bool {
+        let all = self.reach_toward(area);
+        if !all {
+            note_cut();
+        }
+        all
+    }
+
+    /// As [`Raster::reach_over`], nothing counted as left out where it can't take all of `area`
+    /// in: room made ready for pixels that may come there (a stroke's, before it lays any).
+    pub fn reach_toward(&mut self, area: IRect) -> bool {
+        let reach = self.reach();
+        if area.is_empty() || area.intersect(reach) == area {
+            return true;
+        }
+        let area = whole_tiles(area);
+        let wide = whole_tiles(reach).union(area);
+        if within_caps(wide) {
+            self.wider = Some(wide);
+            return true;
+        }
+        // (past the caps: round what it holds, which is all within its reach)
+        let held = whole_tiles(self.held_bounds()).union(whole_tiles(IRect::from_size(self.width, self.height)));
+        let core = held.union(area);
+        if within_caps(core) {
+            self.wider = Some(grown_toward(core, wide));
+            return true;
+        }
+        if within_caps(held) {
+            let toward = grown_toward(held, core);
+            // (no nearer to `area` than it was: left as it is)
+            if toward.intersect(area).width() as u64 * toward.intersect(area).height() as u64
+                > reach.intersect(area).width() as u64 * reach.intersect(area).height() as u64
+            {
+                self.wider = Some(toward);
+            }
+        }
+        area.intersect(self.reach()) == area
+    }
+
+    /// The box round its canvas's grid and the tiles it holds (told without unpacking it: a packed
+    /// picture's, where its pixels may lie; looked for once while nothing changes).
+    fn held_bounds(&self) -> IRect {
+        let (cols, rows) = (self.cols as i32, self.rows as i32);
+        let t = TILE as i32;
+        let grid = IRect::new(0, 0, cols.saturating_mul(t), rows.saturating_mul(t));
+        grid.union(self.known_bounds())
     }
 
     /// The same picture with its pixels let lie anywhere in `area` too, besides its reach (see
@@ -894,7 +1063,8 @@ impl Raster {
         self.tile_at(tx, ty).map_or(0, |t| t.version)
     }
 
-    /// As [`Raster::tile_mut`] for any tile within [`Raster::reach`]; none outside it.
+    /// As [`Raster::tile_mut`] for any tile within [`Raster::reach`], which grows to take it in
+    /// as far as it may (see [`Raster::reach_over`]); none past that.
     pub fn tile_mut_at(&mut self, tx: i32, ty: i32) -> Option<&mut Tile> {
         if let (Ok(x), Ok(y)) = (u32::try_from(tx), u32::try_from(ty))
             && x < self.cols
@@ -902,7 +1072,7 @@ impl Raster {
         {
             return self.tile_mut(x, y);
         }
-        if tile_rect(tx, ty).intersect(self.reach()).is_empty() {
+        if !self.room_for(tx, ty) {
             return None;
         }
         self.changing();
@@ -915,7 +1085,8 @@ impl Raster {
     }
 
     /// As [`Raster::set_tile`] for any tile within [`Raster::reach`] (either may be negative or past
-    /// the canvas); nothing outside it.
+    /// the canvas), which grows to take a tile in as far as it may (see [`Raster::reach_over`]);
+    /// nothing past that.
     pub fn set_tile_at(&mut self, tx: i32, ty: i32, tile: Option<Arc<Tile>>) {
         if let (Ok(x), Ok(y)) = (u32::try_from(tx), u32::try_from(ty))
             && x < self.cols
@@ -924,10 +1095,10 @@ impl Raster {
             self.set_tile(x, y, tile);
             return;
         }
-        if tile_rect(tx, ty).intersect(self.reach()).is_empty() {
+        if tile.is_none() && !self.beyond_tiles().is_some_and(|b| b.contains_key(&(tx, ty))) {
             return;
         }
-        if tile.is_none() && !self.beyond_tiles().is_some_and(|b| b.contains_key(&(tx, ty))) {
+        if tile.is_some() && !self.room_for(tx, ty) {
             return;
         }
         self.own();
@@ -942,6 +1113,17 @@ impl Raster {
         }
         self.stamp = next_version();
         self.changing();
+    }
+
+    /// Whether tile (`tx`, `ty`) past the canvas's grid lies within its reach, grown to take it in
+    /// where it doesn't yet (see [`Raster::reach_over`]).
+    fn room_for(&mut self, tx: i32, ty: i32) -> bool {
+        let rect = tile_rect(tx, ty);
+        if !rect.intersect(self.reach()).is_empty() {
+            return true;
+        }
+        self.reach_over(rect);
+        !rect.intersect(self.reach()).is_empty()
     }
 
     /// Pixels may have landed past the canvas's edge in its last tiles (told once: nothing
@@ -1902,6 +2084,7 @@ mod tests {
             200,
             100,
             false,
+            None,
             Arc::new(move |w, h| {
                 counted.fetch_add(1, Ordering::Relaxed);
                 let mut out = Raster::new(w, h);
@@ -2043,10 +2226,11 @@ mod tests {
         let mut cut = Raster::new(1984, 1080);
         cut.paste(-30, -50, 10, 10, &red);
         assert!(!cut.has_beyond() && cut.is_clear());
-        // past the reach, nothing is kept
+        // past the reach, a paste keeps nothing; a tile laid past it makes it reach farther, but
+        // never past the farthest a reach may go (see the tests of `reach_over` below)
         let mut far = Raster::new(1984, 1080);
         far.paste_any(-1400, 0, 10, 10, &red);
-        assert!(far.is_clear() && far.tile_mut_at(-30, 0).is_none());
+        assert!(far.is_clear() && far.tile_mut_at(-200, 0).is_none());
         // copies share it until one changes; they compare with it
         let copy = r.clone();
         assert!(copy.shares_all(&r) && copy == r && copy.stamp() == r.stamp());
@@ -2135,5 +2319,134 @@ mod tests {
         // a picture of the canvas alone isn't past it
         let inside = Raster::packed(100, 80, PackedSource { bytes: Arc::new(vec![]), at: (5, 5), area: (10, 10) });
         assert!(!inside.has_beyond());
+    }
+
+    /// Every tile `r` holds lies within its reach, and that within the caps.
+    fn holds_within_reach(r: &Raster) {
+        let reach = r.reach();
+        assert!(within_caps(whole_tiles(reach)), "{reach:?}");
+        assert_eq!(reach.intersect(IRect::from_size(r.width(), r.height())), IRect::from_size(r.width(), r.height()));
+        for &(tx, ty) in r.beyond_tiles().iter().flat_map(|b| b.keys()) {
+            assert_eq!(tile_rect(tx, ty).intersect(reach), tile_rect(tx, ty), "({tx}, {ty}) past {reach:?}");
+        }
+    }
+
+    /// A tile laid farther than a picture's reach (a stroke on a layer moved, turned or scaled
+    /// away from the page) makes it reach that far, within 8192 a side and 6144² in all: on
+    /// 1920 × 1080, 2560 below the canvas's top (the canvas moved 1600 up), then 5000 left of it.
+    /// Past what fits, the reach moves, keeping all the picture holds and its canvas; a tile that
+    /// fits no reach holding those is left out, the picture as it was, and counted.
+    #[test]
+    fn a_reach_grows_and_moves_within_the_caps_keeping_all_it_holds() {
+        let mut r = Raster::new(1920, 1080);
+        assert_eq!(r.reach(), reach_of(1920, 1080));
+        assert!(r.tile_mut_at(10, 40).is_some(), "2560 down");
+        assert!(r.reach().y1 >= 41 * 64);
+        holds_within_reach(&r);
+        // 5000 left: the reach reaching both is past the caps' 6144² (6976 × 3712 holds them)
+        assert!(r.tile_mut_at(-79, 5).is_some(), "5000 left");
+        holds_within_reach(&r);
+        assert!(r.reach().x0 <= -79 * 64 && r.reach().y1 >= 41 * 64);
+        // 6000 right of the canvas's left: 11 056 wide with the tile 5000 left, past 8192 a side
+        let cut = cut_here();
+        let kept = r.clone();
+        assert!(r.tile_mut_at(94, 5).is_none(), "6000 right");
+        assert!(cut_here() > cut);
+        assert!(r == kept);
+        holds_within_reach(&r);
+        // with the tile on the left gone, it fits: the reach moves right, the tile below kept
+        r.set_tile_at(-79, 5, None);
+        assert!(r.tile_mut_at(94, 5).is_some(), "6000 right, once nothing is left");
+        assert!(r.reach().x1 >= 95 * 64 && r.reach().x0 > -79 * 64);
+        assert!(r.tile_at(10, 40).is_some());
+        holds_within_reach(&r);
+        // set as another picture had it, as an undo puts a tile back: the same
+        let mut back = Raster::new(1920, 1080);
+        back.set_tile_at(10, 40, r.tile_at(10, 40));
+        assert!(back.tile_at(10, 40).is_some() && back.reach().y1 >= 41 * 64);
+        // asked for as an area: true when all of it fits
+        let mut a = Raster::new(1920, 1080);
+        assert!(a.reach_over(IRect::new(0, 2000, 1920, 3000)));
+        assert!(a.reach().y1 >= 3000);
+        let cut = cut_here();
+        assert!(!a.reach_over(IRect::new(-20_000, 0, 20_000, 10)));
+        assert!(cut_here() > cut);
+        holds_within_reach(&a);
+        // a canvas as large as any (4096²) reaches past its own size too
+        let mut big = Raster::new(4096, 4096);
+        assert_eq!(big.reach(), IRect::from_size(4096, 4096));
+        assert!(big.tile_mut_at(64 + 15, 10).is_some(), "1000 right of the largest canvas");
+        holds_within_reach(&big);
+    }
+
+    /// However far and wide a picture is painted (every tile as far as any reach of a 1920 × 1080
+    /// one may go, and of a 4096² one), it holds no more than the caps: 6144² pixels, 144 MiB,
+    /// each side 8192 at most. What it was refused is counted.
+    #[test]
+    fn a_picture_painted_everywhere_holds_no_more_than_the_caps() {
+        for (w, h) in [(1920, 1080), (4096, 4096)] {
+            let mut r = Raster::new(w, h);
+            let farthest = farthest_reach(w, h);
+            let cut = cut_here();
+            let t = TILE as i32;
+            for ty in farthest.y0 / t..farthest.y1 / t {
+                for tx in farthest.x0 / t..farthest.x1 / t {
+                    if let Some(tile) = r.tile_mut_at(tx, ty) {
+                        tile.px.fill(255);
+                    }
+                }
+            }
+            holds_within_reach(&r);
+            let held = r.painted_bytes();
+            let content = r.content_bounds();
+            eprintln!(
+                "{w} x {h}: holds {} MiB, {} x {} pixels, the reach {:?}; refused {} times",
+                held >> 20,
+                content.width(),
+                content.height(),
+                r.reach(),
+                cut_here() - cut
+            );
+            assert!(held <= MOST_REACH_PIXELS * 4, "{w} x {h}: {held}");
+            assert!(held >= MOST_REACH_PIXELS * 4 * 9 / 10, "{w} x {h}: filled up to the caps: {held}");
+            assert!(content.width() <= MOST_REACH_SIDE && content.height() <= MOST_REACH_SIDE);
+            assert!(u64::from(content.width()) * u64::from(content.height()) <= MOST_REACH_PIXELS);
+            assert!(cut_here() > cut);
+        }
+    }
+
+    /// A picture reaching farther than its size gives keeps all of it moved out of memory (an undo
+    /// step's) and read back, saved as a file's picture and read back, and in its copies.
+    #[test]
+    fn a_picture_reaching_farther_comes_back_whole_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-reach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut r = Raster::new(1920, 1080);
+        let band: Vec<u8> = (0..100 * 40).flat_map(|i| [(i % 251) as u8, 40, 90, 255]).collect();
+        // 2600 below the top and 3000 left: past the reach of 1920 × 1080 (1308 each way)
+        r.reach_over(IRect::new(-3000, 0, 1920, 2700));
+        r.paste_any(-3000, 2600, 100, 40, &band);
+        r.paste_any(500, 500, 100, 40, &band);
+        let whole = r.content_bounds();
+        assert_eq!(whole, IRect::new(-3000, 500, 600, 2640));
+        let pixels = r.read_rect_any(whole);
+        // moved out of memory and read back
+        let s = r.stored(&dir.join("1.dvtx")).unwrap();
+        assert!(s.is_stored());
+        assert_eq!((s.content_bounds(), s.read_rect_any(whole)), (whole, pixels.clone()));
+        // packed as a file's picture is, and read back
+        let (at, mut px) = r.cropped().unwrap();
+        for p in px.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+        let (tw, th) = (u16::try_from(at.width()).unwrap(), u16::try_from(at.height()).unwrap());
+        let bytes = crate::texture::encode(&crate::texture::Texture { width: tw, height: th, pixels: px }).unwrap();
+        let source = PackedSource { bytes: Arc::new(bytes), at: (at.x0, at.y0), area: (at.width(), at.height()) };
+        let read = Raster::packed(1920, 1080, source);
+        assert!(read.reach().x0 <= -3000 && read.reach().y1 >= 2640, "{:?}", read.reach());
+        assert_eq!(read.known_bounds().intersect(whole), whole);
+        assert_eq!((read.content_bounds(), read.read_rect_any(whole)), (whole, pixels));
+        holds_within_reach(&read);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

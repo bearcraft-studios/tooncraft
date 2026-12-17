@@ -68,8 +68,9 @@ pub const MOST_FRAMES: i64 = 100_000;
 const MOST_LAYERS: usize = 100_000;
 /// The most selected path points read.
 const MOST_POINTS: usize = 100_000;
-/// The largest picture read, in pixels.
-const MOST_PIXELS: usize = 4096 * 4096;
+/// The largest picture read, in pixels: the most a picture's reach may take (a layer's picture
+/// grown past its canvas by strokes on it moved, turned or scaled away from the page).
+const MOST_PIXELS: usize = crate::raster::MOST_REACH_PIXELS as usize;
 /// How deep groups may nest.
 const MOST_NESTING: usize = 16;
 /// How deep a kept part's own parts are followed; deeper ones stay with the scene.
@@ -1661,8 +1662,9 @@ impl Reader {
         let shared = l.vector.clone().map(std::sync::Arc::new);
         if let Some(art) = shared.clone() {
             let past = art.reaches_past(self.canvas.0, self.canvas.1);
+            let reach = if past { art.reach(self.canvas.0, self.canvas.1) } else { None };
             let draw = std::sync::Arc::new(move |w, h| art.render_reaching(w, h));
-            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, past, draw);
+            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, past, reach, draw);
         }
         if named {
             let snap = Snap::Pixel {
@@ -1741,8 +1743,9 @@ impl Reader {
             p.drawn = crate::vector::VectorArt { shapes: vec![p.shape_at(&l.keyframes, p.drawn_at)] };
             let shown = std::sync::Arc::new(p.drawn.clone());
             let past = shown.reaches_past(self.canvas.0, self.canvas.1);
+            let reach = if past { shown.reach(self.canvas.0, self.canvas.1) } else { None };
             let draw = std::sync::Arc::new(move |w, h| shown.render_reaching(w, h));
-            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, past, draw);
+            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, past, reach, draw);
         }
         if named {
             let snap = Snap::Path {
@@ -1987,7 +1990,10 @@ impl Reader {
                 .flat_map(|row| row.get(..aw as usize * 4).unwrap_or_default().iter().copied())
                 .collect();
         }
-        // (what reaches past the canvas kept: see `Raster::reach`)
+        // (what reaches past the canvas kept: see `Raster::reach_over`)
+        let side = |v: i64| v.clamp(-(1 << 28), 1 << 28) as i32;
+        let (x, y) = (i64::from(shared.x), i64::from(shared.y));
+        pixels.reach_over(crate::geom::IRect::new(side(x), side(y), side(x + i64::from(aw)), side(y + i64::from(ah))));
         pixels.paste_any(shared.x, shared.y, aw, ah, &px);
     }
 

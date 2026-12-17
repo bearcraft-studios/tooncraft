@@ -8,7 +8,7 @@ use tooncraft_engine::fill::VectorFillMode;
 use tooncraft_engine::geom::{IRect, Vec2};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::project::Project;
-use tooncraft_engine::raster::{Raster, TILE, quarter_round};
+use tooncraft_engine::raster::{Raster, TILE, farthest_reach, quarter_round};
 use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::live::LiveLine;
 use tooncraft_engine::vector::path::Subpath;
@@ -123,10 +123,10 @@ impl VectorStroke {
         shape
     }
 
-    /// The whole tiles (canvas pixels, within the layer's reach) the line can change in once the
-    /// points from `had` on join it: round its piece from the point before its last (its end's cap
-    /// made a join) and with a fill, round its first point too (the fill's closing edge moves
-    /// from the old last point to the new). None for its first points.
+    /// The whole tiles (canvas pixels, as far as the layer's picture may ever reach) the line can
+    /// change in once the points from `had` on join it: round its piece from the point before its
+    /// last (its end's cap made a join) and with a fill, round its first point too (the fill's
+    /// closing edge moves from the old last point to the new). None for its first points.
     fn changed_tiles(&self, had: usize) -> Option<IRect> {
         if had == 0 {
             return None;
@@ -142,7 +142,12 @@ impl VectorStroke {
                 y.ceil() as i32 + 1,
             ));
         }
-        let r = r.intersect(self.base.reach());
+        // (a piece past the farthest the picture may reach shows only as far as that: told)
+        let wanted = r;
+        let r = r.intersect(farthest_reach(self.base.width(), self.base.height()));
+        if r != wanted {
+            tooncraft_engine::raster::note_cut();
+        }
         if r.is_empty() {
             return Some(IRect::EMPTY);
         }
@@ -178,7 +183,6 @@ impl VectorStroke {
                     return;
                 }
                 self.live.extend(self.points.get(had..).unwrap_or_default());
-                let reach = self.base.reach();
                 let fill = self.fill.map(|f| (f, self.points.as_slice()));
                 match self.changed_tiles(had).filter(|_| self.shown == Some(layer.stamp())) {
                     // only the tiles the new piece reaches, put back as they were and the whole
@@ -187,6 +191,10 @@ impl VectorStroke {
                     // from the runs of its outline near them (outlining it all again at each batch
                     // cost as much, 5 ms a pen sample on a PC)
                     Some(tiles) => {
+                        // (the picture reaching as far as the new piece goes, as far as it may: a
+                        // layer moved, turned or scaled away from the page takes it there too)
+                        layer.reach_over(tiles);
+                        let reach = layer.reach();
                         let t = TILE as i32;
                         for ty in tiles.y0 / t..tiles.y1 / t {
                             for tx in tiles.x0 / t..tiles.x1 / t {
@@ -197,6 +205,8 @@ impl VectorStroke {
                     }
                     None => {
                         let mut shown = self.base.clone();
+                        shown.reach_over(self.line(&self.points).bounds());
+                        let reach = shown.reach();
                         self.live.draw_within(&mut shown, reach, self.colour, fill);
                         *layer = shown;
                     }
@@ -536,6 +546,10 @@ mod edge_tests;
 #[cfg(test)]
 #[path = "erase_layers_tests.rs"]
 mod erase_layers_tests;
+
+#[cfg(test)]
+#[path = "reach_tests.rs"]
+mod reach_tests;
 
 #[cfg(test)]
 mod tests {

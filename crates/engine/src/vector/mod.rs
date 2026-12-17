@@ -562,10 +562,12 @@ impl VectorArt {
     }
 
     /// The shapes drawn as a layer's picture `width` × `height`: whole, past its canvas too as far
-    /// as the picture reaches (see [`Raster::reach`]), so that a corner, a point or a stroke past
-    /// the canvas's edge in the layer's own space still shows where its transform puts it.
+    /// as the picture reaches, which goes as far as the shapes do within the caps (see
+    /// [`VectorArt::reach`]), so that a corner, a point or a stroke past the canvas's edge in the
+    /// layer's own space still shows where its transform puts it, however far it lies.
     pub fn render_reaching(&self, width: u32, height: u32) -> Raster {
         let mut r = Raster::new(width, height);
+        r.reach_over(self.bounds());
         let clip = r.reach();
         for s in &self.shapes {
             s.draw_within(&mut r, clip);
@@ -578,6 +580,8 @@ impl VectorArt {
     /// drawn there, the same pixels as [`VectorArt::render_reaching`] (a stroke's end changes a
     /// part of a layer: drawing all its shapes again took longer the more it held).
     pub fn render_within(&self, target: &mut Raster, area: IRect) {
+        // (the picture reaching as far as the shapes there go, within the caps)
+        target.reach_over(area.intersect(self.bounds()));
         let reach = target.reach();
         let area = area.intersect(reach);
         if area.is_empty() {
@@ -595,6 +599,17 @@ impl VectorArt {
         for s in self.shapes.iter().filter(|s| !s.bounds().intersect(clip).is_empty()) {
             s.draw_within(target, clip);
         }
+    }
+
+    /// How far a picture of the shapes `width` × `height` reaches (see
+    /// [`VectorArt::render_reaching`]): as far as the shapes go, within the caps of
+    /// [`Raster::reach_over`]; none when that is no farther than the canvas's size gives.
+    pub fn reach(&self, width: u32, height: u32) -> Option<IRect> {
+        let mut r = Raster::new(width, height);
+        let before = r.reach();
+        r.reach_over(self.bounds());
+        let reach = r.reach();
+        (reach != before).then_some(reach)
     }
 
     /// Whether the shapes reach past a canvas `width` × `height`.

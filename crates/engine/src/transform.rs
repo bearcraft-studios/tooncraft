@@ -414,9 +414,11 @@ pub fn place_exact(src: &Raster, m: Affine, width: u32, height: u32, nearest: bo
 }
 
 /// As [`place_exact`], what lands past the canvas kept as far as the picture's reach (see
-/// [`Raster::reach`]): a selection's lifted pixels dropped past the page.
+/// [`Raster::reach`]), which grows to take it in as far as it may (see [`Raster::reach_over`]):
+/// a selection's lifted pixels dropped past the page, a layer's pixels moved there.
 pub fn place_keeping(src: &Raster, m: Affine, width: u32, height: u32, nearest: bool) -> Raster {
     let mut out = Raster::new(width, height);
+    out.reach_over(mapped_bounds(m, src.content_tile_bounds()));
     let area = out.reach();
     place_into(src, m, &mut out, area, nearest);
     out

@@ -316,6 +316,30 @@ pub fn budget_memory(total: Option<u64>, pointer_bits: u32) -> Option<u64> {
 pub const MEMORY_SHORT: &str = "Not enough memory to show every picture";
 /// The notice of a stroke wholly past its layer's area.
 pub const OUTSIDE_LAYER: &str = "Outside the layer's area";
+/// The notice of a stroke laid only in part, its layer's picture reaching as far as a picture may
+/// (see [`tooncraft_engine::raster::MOST_REACH_PIXELS`]): on a layer moved, turned or scaled far
+/// from the page.
+pub const PAST_REACH: &str = "This layer can't grow any farther";
+
+/// `pixels` (a layer's picture) made to reach over `page` (the page's stroke area in its own
+/// pixels) before a stroke on it, as far as a picture may (see
+/// [`tooncraft_engine::raster::Raster::reach_toward`]): all of it, or as much of it round the
+/// canvas as fits; where the stroke begins on the page past that (`start`, in its own pixels), as
+/// much of it round there as fits.
+fn reach_for_stroke(pixels: &mut Raster, page: tooncraft_engine::geom::IRect, start: Option<Vec2>) {
+    let mut round = pixels.clone();
+    let all = round.reach_toward(page);
+    let past = |r: tooncraft_engine::geom::IRect, s: Vec2| {
+        s.x < r.x0 as f32 || s.y < r.y0 as f32 || s.x >= r.x1 as f32 || s.y >= r.y1 as f32
+    };
+    match start.filter(|s| !all && s.is_finite() && past(round.reach(), *s)) {
+        Some(s) => {
+            let half = (tooncraft_engine::raster::MOST_REACH_PIXELS as f64).sqrt() as f32 / 2.0;
+            pixels.reach_toward(page.intersect(tooncraft_engine::geom::IRect::around(s, half)));
+        }
+        None => *pixels = round,
+    }
+}
 
 /// The device's memory, bytes, where the system says (Android and Linux).
 pub(crate) fn memory_total() -> Option<u64> {
@@ -449,6 +473,12 @@ struct Stroke {
     /// (see [`WET_FRAME`]), and that frame (counted from the stroke's first sample's time).
     wet_frame: Option<(i64, f64)>,
     wet_pending: Vec<tooncraft_engine::brush::Dab>,
+    /// How often pixels had been left out past the most a picture may reach when it began (see
+    /// [`tooncraft_engine::raster::cut_here`]), and whether it has said that it left some out.
+    cut_at: u64,
+    told_cut: bool,
+    /// Where it began (canvas pixels), where known.
+    first: Option<Vec2>,
 }
 
 /// A wet brush's and a smudge's stamps go down a frame's at a time: those of every sample within
@@ -3187,7 +3217,8 @@ impl Editor {
             Tool::Bone => return self.bone_begin(at),
             Tool::Mesh => return self.mesh_begin(at),
         };
-        if !self.begin_paint_stroke(mode) {
+        let first = self.view.screen_to_canvas(at);
+        if !self.begin_paint_stroke(mode, first) {
             return false;
         }
         // Shape Assist watches the stroke for the pen to rest
@@ -3218,8 +3249,9 @@ impl Editor {
     }
 
     /// A brush, eraser or smudge stroke is set up on the selected layer (making the drawing or
-    /// layer it needs). False when the layer can't be painted (hidden or locked).
-    fn begin_paint_stroke(&mut self, mode: PaintMode) -> bool {
+    /// layer it needs), beginning at canvas point `first` where known. False when the layer can't
+    /// be painted (hidden or locked).
+    fn begin_paint_stroke(&mut self, mode: PaintMode, first: Option<Vec2>) -> bool {
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         // nothing is painted on a sound row
         if !row.visible || row.locked || !row.holds_drawings() || row.sound {
@@ -3314,15 +3346,31 @@ impl Editor {
             d.layers.insert(k.min(d.layers.len()), layer);
             self.drawing_layer = k;
         }
-        let Some(target) = self.current_drawing().and_then(|d| d.layers.get(k)) else {
+        if self.current_drawing().and_then(|d| d.layers.get(k)).is_none() {
             self.project = before.project;
             self.drawing_layer = chosen_before;
             return false;
-        };
+        }
         // the stroke lands in the layer's own pixels: through its transform undone, the brush as
         // large there as it shows on the canvas
         let world = self.drawing_layer_world(k).unwrap_or(Affine::IDENTITY);
         let Some(back) = world.inverse() else {
+            self.project = before.project;
+            self.drawing_layer = chosen_before;
+            return false;
+        };
+        // what is drawn on the page and a quarter page round it is kept wherever the layer lies
+        // (its own canvas moved, turned or scaled away from the page): its picture made to reach
+        // over that first, as far as a picture may (past that, over the part round where the
+        // stroke begins)
+        let page_area = self.page_stroke_area(back);
+        let (w, h) = self.canvas_size();
+        let on_page = |p: &Vec2| p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32;
+        let start = first.filter(on_page).map(|p| back.apply(p));
+        if let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.get_mut(k)) {
+            reach_for_stroke(&mut l.pixels, page_area, start);
+        }
+        let Some(target) = self.current_drawing().and_then(|d| d.layers.get(k)) else {
             self.project = before.project;
             self.drawing_layer = chosen_before;
             return false;
@@ -3350,9 +3398,6 @@ impl Editor {
         // an engine's brush whose stamps move paint smudges with the brush too
         let smudging =
             self.tool == Tool::Smudge || engine.as_ref().is_some_and(|e| e.smudges && mode != PaintMode::Erase);
-        // what is drawn on the page and a quarter page round it is kept wherever the layer lies
-        // (its own canvas moved, turned or scaled away from the page)
-        let page_area = self.page_stroke_area(back);
         let mut held = None;
         let paint = if smudging {
             held = clip.map(|m| (m, target.pixels.clone()));
@@ -3420,6 +3465,9 @@ impl Editor {
             tail_at: None,
             wet_frame: None,
             wet_pending: Vec::new(),
+            cut_at: tooncraft_engine::raster::cut_here(),
+            told_cut: false,
+            first,
         });
         true
     }
@@ -3468,7 +3516,7 @@ impl Editor {
         sound::carry_decoded(&decoded, &mut self.project.sounds);
         self.drawing_layer = old.chosen_before;
         self.strokes = self.strokes.wrapping_sub(1);
-        let begun = self.begin_paint_stroke(mode);
+        let begun = self.begin_paint_stroke(mode, old.first);
         self.ge.assist = None;
         self.changed();
         begun
@@ -3704,6 +3752,7 @@ impl Editor {
                     p.apply_changed(raster, rect);
                 }
             }
+            self.tell_if_cut();
             self.changed();
             return;
         }
@@ -3739,7 +3788,20 @@ impl Editor {
                 }
             }
         }
+        self.tell_if_cut();
         self.changed();
+    }
+
+    /// The stroke under way has had pixels left out past the most its layer's picture may reach
+    /// (a layer moved, turned or scaled far from the page): the notice says so, once a stroke.
+    fn tell_if_cut(&mut self) {
+        let Some(stroke) = self.stroke.as_mut() else { return };
+        if stroke.told_cut || tooncraft_engine::raster::cut_here() == stroke.cut_at {
+            return;
+        }
+        stroke.told_cut = true;
+        self.notice = Some(Cow::Borrowed(PAST_REACH));
+        self.notice_fade = Some(crate::chrome::OUTSIDE_NOTICE_FADE);
     }
 
     /// The stroke ends: it becomes an undo step. A pipette pick ends here: its colour joins the
@@ -3867,6 +3929,11 @@ impl Editor {
                 && let Some(i) = d.layers.iter().position(|l| l.id == stroke.drawing_layer)
             {
                 changed = paths::finish_vector_stroke(v, d, i, merge, only);
+            }
+            // (its shapes drawn past the most the picture may reach: said once a stroke)
+            if changed && !stroke.told_cut && tooncraft_engine::raster::cut_here() != stroke.cut_at {
+                self.notice = Some(Cow::Borrowed(PAST_REACH));
+                self.notice_fade = Some(crate::chrome::OUTSIDE_NOTICE_FADE);
             }
             if !changed {
                 // nothing made or cut: as if the stroke never was

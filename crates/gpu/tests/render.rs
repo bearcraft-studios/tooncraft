@@ -1484,7 +1484,7 @@ fn a_picture_standing_in_for_one_being_unpacked_leaves_its_layer_showing_what_it
     // a picture drawn when first wanted: until then a clear one of its size stands in for it
     let mut later = Raster::new(w, h);
     fill(&mut later, 120, 10, 190, 90, [0, 0, 255, 255]);
-    let drawn = Raster::drawn(w, h, false, std::sync::Arc::new(move |_: u32, _: u32| later.clone()));
+    let drawn = Raster::drawn(w, h, false, None, std::sync::Arc::new(move |_: u32, _: u32| later.clone()));
     let standing_in = tooncraft_engine::unpack::ready_or_placeholder(&drawn);
     assert!(standing_in.is_placeholder());
     let mut dot = Raster::new(w, h);

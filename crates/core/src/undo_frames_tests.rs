@@ -381,7 +381,7 @@ fn slow_drawn(art: VectorArt, draws: Arc<std::sync::atomic::AtomicUsize>) -> Ras
         std::thread::sleep(SLOW_DRAW);
         art.render_reaching(w, h)
     });
-    Raster::drawn(PAGE, PAGE, false, draw)
+    Raster::drawn(PAGE, PAGE, false, None, draw)
 }
 
 /// What the frames after an undo bringing back a picture still to draw showed.

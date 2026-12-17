@@ -385,6 +385,10 @@ pub struct StrokePaint {
     behind: bool,
     gamma: bool,
     touched: IRect,
+    /// Where it was asked to lay besides its own area (see [`StrokePaint::also_within`]), past its
+    /// picture's reach too: a stamp there that it can't lay counts as left out (see
+    /// [`crate::raster::cut_here`]), not as one off the layer's area.
+    wanted: IRect,
     /// A selection's mask the stroke stays inside (the layer's size, coverage in its alpha): no
     /// pixel takes more of the stroke than the mask covers it.
     clip: Option<Raster>,
@@ -441,6 +445,7 @@ impl StrokePaint {
             behind: brush.draw_behind,
             gamma: brush.gamma_correct,
             touched: IRect::EMPTY,
+            wanted: IRect::EMPTY,
             clip: None,
             keep_alpha: false,
             wet,
@@ -476,8 +481,12 @@ impl StrokePaint {
     /// The same stroke, before any stamp, laying within `area` too (in the layer's own pixels,
     /// within its reach, see [`Raster::reach`]) besides what it lays within already: the page's
     /// stroke area where the layer's map puts it, so that a layer moved, turned or scaled keeps
-    /// what is drawn on the page and a quarter page round it wherever its own canvas lies.
+    /// what is drawn on the page and a quarter page round it wherever its own canvas lies (its
+    /// picture made to reach over it first, as far as a picture may: see [`Raster::reach_toward`]).
+    /// What it is asked to lay there past its reach is left out (counted: see
+    /// [`crate::raster::cut_here`]).
     pub fn also_within(mut self, area: IRect) -> StrokePaint {
+        self.wanted = self.wanted.union(area);
         let area = self.grid.area.union(area.intersect(self.before.reach()));
         if area == self.grid.area {
             return self;
@@ -604,6 +613,7 @@ impl StrokePaint {
     /// them lays anything.
     pub fn outside(&self, dabs: &[Dab]) -> bool {
         let bounds = self.grid.area;
+        let wanted = self.wanted;
         let mut any = false;
         for dab in dabs {
             if !(dab.x.is_finite()
@@ -620,16 +630,38 @@ impl StrokePaint {
                 _ => self.look,
             };
             any = true;
-            if !IRect::around(Vec2::new(dab.x, dab.y), look.reach(dab.radius).max(0.5)).intersect(bounds).is_empty() {
+            let rect = IRect::around(Vec2::new(dab.x, dab.y), look.reach(dab.radius).max(0.5));
+            if !rect.intersect(bounds).is_empty() || !rect.intersect(wanted).is_empty() {
                 return false;
             }
         }
         any
     }
 
+    /// Counts it as left out (see [`crate::raster::cut_here`]) when any of `dabs` reaches where it
+    /// was asked to lay but past its picture's reach (an eraser, or a stroke keeping the
+    /// picture's alpha, has nothing to change there).
+    fn note_left_out(&self, dabs: &[Dab]) {
+        if self.wanted.is_empty() || self.mode == PaintMode::Erase || self.keep_alpha {
+            return;
+        }
+        let left_out = dabs.iter().any(|dab| {
+            if !(dab.x.is_finite() && dab.y.is_finite() && dab.radius.is_finite() && dab.flow > 0.0) {
+                return false;
+            }
+            let look = if dab.second { self.second.as_ref().map_or(self.look, |(_, l, _)| *l) } else { self.look };
+            let wanted = IRect::around(Vec2::new(dab.x, dab.y), look.reach(dab.radius).max(0.5)).intersect(self.wanted);
+            !wanted.is_empty() && wanted.intersect(self.grid.area) != wanted
+        });
+        if left_out {
+            crate::raster::note_cut();
+        }
+    }
+
     /// Adds `dabs` to the mask and returns the pixels whose coverage changed. A wet brush's stamps
     /// (those of one pen sample) are laid through the wet mix on the stroke's own picture.
     pub fn add_dabs(&mut self, dabs: &[Dab]) -> IRect {
+        self.note_left_out(dabs);
         if let Some((work, mix)) = self.wet.as_deref_mut() {
             let changed = mix.lay(work, &self.look, dabs, self.strength, self.keep_alpha);
             self.touched = self.touched.union(changed);
