@@ -10,6 +10,8 @@ use tooncraft_core::gpu::{Gpu, Renderer};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
+use crate::interface::Interface;
+
 pub struct Screen {
     pub window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -24,8 +26,8 @@ pub struct Screen {
     /// Its backend, as an index of the start's order (see `gpu_start`).
     backend: usize,
     pub egui: egui_winit::State,
-    /// Made for the surface's format.
-    renderer: egui_wgpu::Renderer,
+    /// What draws the interface, made for the surface's format.
+    interface: Interface,
     /// The canvas's, made for the surface's format.
     canvas: Renderer,
     format: wgpu::TextureFormat,
@@ -98,7 +100,7 @@ impl Screen {
         let size = window.inner_size();
         let config = configure(&gpu, &surface, size.width, size.height);
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
-        let renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
+        let interface = Interface::new(&gpu, format);
         let canvas = Renderer::new(&gpu.device, format);
         let ctx = egui::Context::default();
         crate::ui::prepare(&ctx);
@@ -125,7 +127,7 @@ impl Screen {
             drew: false,
             backend: index,
             egui,
-            renderer,
+            interface,
             canvas,
             format,
             repaint_after: None,
@@ -138,7 +140,7 @@ impl Screen {
         self.config = configure(&self.gpu, &self.surface, width, height);
         if let Some(format) = self.config.as_ref().map(|c| c.format).filter(|f| *f != self.format) {
             self.format = format;
-            self.renderer = egui_wgpu::Renderer::new(&self.gpu.device, format, egui_wgpu::RendererOptions::default());
+            self.interface = Interface::new(&self.gpu, format);
             self.canvas = Renderer::new(&self.gpu.device, format);
         }
     }
@@ -162,11 +164,11 @@ impl Screen {
         let size = self.window.inner_size();
         self.config = configure(&self.gpu, &self.surface, size.width, size.height);
         self.format = self.config.as_ref().map_or(self.format, |c| c.format);
-        self.renderer = egui_wgpu::Renderer::new(&self.gpu.device, self.format, egui_wgpu::RendererOptions::default());
+        self.interface = Interface::new(&self.gpu, self.format);
         self.canvas = Renderer::new(&self.gpu.device, self.format);
         let atlas = self.egui.egui_ctx().fonts(|f| f.image());
         let delta = egui::epaint::ImageDelta::full(atlas, egui::epaint::TextureAtlas::texture_options());
-        self.renderer.update_texture(&self.gpu.device, &self.gpu.queue, egui::TextureId::default(), &delta);
+        self.interface.upload(&self.gpu, egui::TextureId::default(), &delta);
         true
     }
 
@@ -223,8 +225,7 @@ impl Screen {
     }
 
     fn draw(&mut self, output: egui::FullOutput, session: &Session, canvas: bool) {
-        let egui::FullOutput { platform_output, mut textures_delta, shapes, pixels_per_point, viewport_output } =
-            output;
+        let egui::FullOutput { platform_output, textures_delta, shapes, pixels_per_point, viewport_output } = output;
         let delay = viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
         self.repaint_after = delay.filter(|d| !d.is_zero() && *d < Duration::from_secs(3600));
         // a pen read by the app itself (on Wayland) shows the cursor the mouse would
@@ -234,15 +235,8 @@ impl Screen {
             self.window.request_redraw();
             return;
         }
-        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
-        for (id, deltas) in std::mem::take(&mut textures_delta.set) {
-            for delta in &deltas {
-                self.renderer.update_texture(device, queue, id, delta);
-            }
-        }
-        for id in std::mem::take(&mut textures_delta.free) {
-            self.renderer.free_texture(&id);
-        }
+        // (textures change even when nothing is shown, so none is missed)
+        self.interface.take(&self.gpu, textures_delta);
         let Some(config) = self.config.as_ref() else { return };
         let size = (config.width, config.height);
         let frame = match self.surface.get_current_texture() {
@@ -274,28 +268,11 @@ impl Screen {
         let jobs = self.egui.egui_ctx().tessellate(shapes, pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.0, size.1], pixels_per_point };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("interface") });
-        let uploads = self.renderer.update_buffers(device, queue, &mut encoder, &jobs, &screen);
-        {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("interface"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    // over the canvas, or a cleared screen
-                    ops: wgpu::Operations {
-                        load: if canvas.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(clear) },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            self.renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
-        }
+        // over the canvas, or a cleared screen
+        let load = if canvas.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(clear) };
+        let uploads = self.interface.draw(&self.gpu, &mut encoder, (&view, load), &jobs, &screen);
         queue.submit(canvas.into_iter().chain(uploads).chain([encoder.finish()]));
+        self.interface.sent();
         // (lost as the frame was sent: its image let go of unpresented, as a lost device refuses a
         // present and keeps the image held; the next frame makes a new device)
         if self.gpu.watch.is_lost() {

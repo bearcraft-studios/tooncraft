@@ -138,17 +138,17 @@ fn composite_at(gpu: &Gpu, p: &Project, on_gpu: bool, cap: u32) -> (Vec<u8>, usi
 /// As [`composite_at`], with how long the render took (from the renderer made to the canvas read
 /// back).
 fn composite_timed(gpu: &Gpu, p: &Project, on_gpu: bool, cap: u32) -> (Vec<u8>, usize, std::time::Duration) {
-    let (shown, carried, took, _) = composite_with(gpu, p, (on_gpu, cap), false);
+    let (shown, carried, took, _) = composite_with(gpu, p, (on_gpu, cap), |_| {});
     (shown, carried, took)
 }
 
-/// As [`composite_timed`], every effect's pipeline made before the render when `ahead`, with the
-/// shader modules and pipelines the renderer made.
+/// As [`composite_timed`], the renderer put through `ready` before the render, with the shader
+/// modules and pipelines it made.
 fn composite_with(
     gpu: &Gpu,
     p: &Project,
     (on_gpu, cap): (bool, u32),
-    ahead: bool,
+    ready: impl Fn(&mut Renderer),
 ) -> (Vec<u8>, usize, std::time::Duration, ShadersMade) {
     let mut p = p.clone();
     let mut pictures = SymbolPictures::of(&p.file).with_gpu(on_gpu);
@@ -189,9 +189,7 @@ fn composite_with(
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-    if ahead {
-        r.ready_effects(&gpu.device);
-    }
+    ready(&mut r);
     let started = std::time::Instant::now();
     let commands = r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0.0; 4]);
     gpu.queue.submit([commands]);
@@ -256,6 +254,26 @@ fn adjustments_and_pixelate_on_the_gpu_are_the_processors_within_a_level() {
         eprintln!("{name}: the largest difference {most}, {differing} of {} channels differ", want.len());
         assert!(most <= 1, "{name}: a channel differs by {most}");
         assert!(differing * 100 <= want.len(), "{name}: {differing} channels differ");
+    }
+}
+
+/// On a GPU whose new textures start out holding what their memory held and whose copies leave out
+/// the blocks they would write all zero (see `stale.rs`), effects show what they show anywhere:
+/// their textures too are cleared as they are made. Without that they work on the memory's colour.
+#[test]
+fn effects_show_the_same_where_new_textures_start_stale() {
+    let Some(gpu) = gpu() else { return };
+    let cap = render::cap(render::DEFAULT_QUALITY);
+    // (one pass starts from a copy of the frame; the second works at a lower quality)
+    for (name, cap) in [("at full size", cap), ("made smaller", 160)] {
+        let p = one_picture_under(|p| vec![adjustments(p, 0.37, 0.0, 0.2, 0.0)]);
+        let plain = composite_with(&gpu, &p, (true, cap), |_| {}).0;
+        let cleared = composite_with(&gpu, &p, (true, cap), |r| r.emulate_stale_textures(&gpu.device, true)).0;
+        let stale = composite_with(&gpu, &p, (true, cap), |r| r.emulate_stale_textures(&gpu.device, false)).0;
+        let ((_, off), (_, left)) = (differences(&cleared, &plain), differences(&stale, &plain));
+        eprintln!("{name}: {off} channels off cleared, {left} left stale of {}", plain.len());
+        assert_eq!(off, 0, "{name}");
+        assert!(left > 1000, "{name}: the test shows nothing");
     }
 }
 
@@ -513,7 +531,7 @@ fn the_effects_pipelines_made_as_first_drawn_draw_as_those_made_ahead() {
 fn made_as_first_drawn_on(gpu: &Gpu) {
     eprintln!("on {:?}", gpu.adapter.get_info().backend);
     let cap = render::cap(render::DEFAULT_QUALITY);
-    let none = composite_with(gpu, &one_picture_under(|_| Vec::new()), (true, cap), false).3;
+    let none = composite_with(gpu, &one_picture_under(|_| Vec::new()), (true, cap), |_| {}).3;
     assert_eq!(none, CANVAS_SHADERS, "no effect drawn");
     type Chain = fn(&mut Project) -> Vec<Effect>;
     const LEANING: [(f32, f32); 4] = [(0.05, 0.1), (-0.1, 0.02), (0.08, -0.06), (-0.03, -0.12)];
@@ -533,8 +551,8 @@ fn made_as_first_drawn_on(gpu: &Gpu) {
     };
     for (name, chain, cap) in chains {
         let p = one_picture_under(chain);
-        let (first, carried, _, made) = composite_with(gpu, &p, (true, cap), false);
-        let (ahead, _, _, all) = composite_with(gpu, &p, (true, cap), true);
+        let (first, carried, _, made) = composite_with(gpu, &p, (true, cap), |_| {});
+        let (ahead, _, _, all) = composite_with(gpu, &p, (true, cap), |r| r.ready_effects(&gpu.device));
         eprintln!("{name}: {made:?} made as drawn, {all:?} made ahead");
         assert_eq!(carried, 1, "{name}");
         assert!(some(made), "{name}: {made:?}");

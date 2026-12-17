@@ -28,6 +28,7 @@ mod guides_card;
 mod help_pages;
 mod hierarchy;
 mod icons;
+mod interface;
 mod layers;
 mod liquify;
 mod logfile;

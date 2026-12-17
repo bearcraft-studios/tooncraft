@@ -20,6 +20,7 @@ use tooncraft_engine::effects::bend::{self, Tri};
 use tooncraft_engine::effects::render::{self, FullWork};
 use tooncraft_engine::geom::IRect;
 
+use crate::stale::NewTextures;
 use crate::{CANVAS_FORMAT, PARAMS_STRIDE, ShadersMade, extent, texture_entry, uniform_entry};
 
 /// A pass's numbers, as the shader reads them.
@@ -110,11 +111,8 @@ struct Tex {
     view: wgpu::TextureView,
 }
 
-fn tex(device: &wgpu::Device, label: &str, (w, h): (u32, u32), copied_into: bool) -> Tex {
-    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-    if copied_into {
-        usage |= wgpu::TextureUsages::COPY_DST;
-    }
+fn tex(device: &wgpu::Device, label: &str, (w, h): (u32, u32)) -> Tex {
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
     tex_of(device, label, (w, h), CANVAS_FORMAT, usage)
 }
 
@@ -129,7 +127,16 @@ fn tex_of(
     format: wgpu::TextureFormat,
     usage: wgpu::TextureUsages,
 ) -> Tex {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    shown(device.create_texture(&desc_of(label, (w, h), format, usage)))
+}
+
+fn desc_of(
+    label: &str,
+    (w, h): (u32, u32),
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureDescriptor<'_> {
+    wgpu::TextureDescriptor {
         label: Some(label),
         size: extent(w.max(1), h.max(1)),
         mip_level_count: 1,
@@ -138,7 +145,10 @@ fn tex_of(
         format,
         usage,
         view_formats: &[],
-    });
+    }
+}
+
+fn shown(texture: wgpu::Texture) -> Tex {
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Tex { texture, view }
 }
@@ -238,6 +248,8 @@ pub(crate) struct EffectPasses {
     /// Each pass's pipeline, in the order of [`Pass::ALL`], once made.
     pipelines: [Option<wgpu::RenderPipeline>; 12],
     made: ShadersMade,
+    /// How the textures copied into are made (see `stale.rs`).
+    pub(crate) new: NewTextures,
     /// What a group worked on at full size lays, drawn that large, and the two textures its
     /// passes go between.
     full: Option<Tex>,
@@ -273,6 +285,7 @@ impl EffectPasses {
             pipelines: Default::default(),
             made: ShadersMade::default(),
             full: None,
+            new: NewTextures::on(device),
             work: [None, None],
             layout,
             params: params(device, 16),
@@ -454,7 +467,7 @@ impl EffectPasses {
         self.used = renders;
         self.room(device, 2);
         if self.spans.as_ref().is_none_or(|t| t.texture.height() < h) {
-            self.spans = Some(tex(device, "effect rows", (1, h.div_ceil(GROW) * GROW), false));
+            self.spans = Some(tex(device, "effect rows", (1, h.div_ceil(GROW) * GROW)));
         }
         let (Some(spans), corners) = (self.spans.as_ref().map(|t| t.view.clone()), self.corners.view.clone()) else {
             return Err("no texture for the rows".into());
@@ -696,12 +709,7 @@ impl EffectPasses {
 
     /// A texture of the pixels each column (`cols`, its first row) and each row (`rows`, its
     /// second) shows under a pixelate, each a whole number in two bytes.
-    fn maps(
-        &self,
-        (device, queue): (&wgpu::Device, &wgpu::Queue),
-        cols: &[usize],
-        rows: &[usize],
-    ) -> wgpu::TextureView {
+    fn maps(&self, ends: (&wgpu::Device, &wgpu::Queue), cols: &[usize], rows: &[usize]) -> wgpu::TextureView {
         let n = cols.len().max(rows.len()).max(1);
         let mut bytes = vec![0u8; n * 2 * 4];
         for (line, map) in bytes.chunks_mut(n * 4).zip([cols, rows]) {
@@ -712,27 +720,28 @@ impl EffectPasses {
             }
         }
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        let t = tex_of(device, "pixelate maps", (n as u32, 2), CANVAS_FORMAT, usage);
-        queue.write_texture(
-            t.texture.as_image_copy(),
-            &bytes,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n as u32 * 4), rows_per_image: Some(2) },
-            extent(n as u32, 2),
-        );
+        let desc = desc_of("pixelate maps", (n as u32, 2), CANVAS_FORMAT, usage);
+        let t = shown(self.new.texture(ends, &desc));
+        self.new.write(ends.1, t.texture.as_image_copy(), &bytes, n as u32 * 4, extent(n as u32, 2));
         t.view
     }
 
     /// The shared textures made large enough for a frame `w` × `h`, and room for `slots` more
     /// passes' numbers.
-    fn ready(&mut self, device: &wgpu::Device, (w, h): (u32, u32), slots: u64) {
+    fn ready(&mut self, (device, queue): (&wgpu::Device, &wgpu::Queue), (w, h): (u32, u32), slots: u64) {
         let most = device.limits().max_texture_dimension_2d;
         let grown = |v: u32| (v.div_ceil(GROW) * GROW).min(most).max(v);
         let (sw, sh) = self.scratch.as_ref().map_or((0, 0), |t| (t.texture.width(), t.texture.height()));
         if sw < w || sh < h {
-            self.scratch = Some(tex(device, "effect scratch", (grown(w).max(sw), grown(h).max(sh)), true));
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST;
+            let size = (grown(w).max(sw), grown(h).max(sh));
+            let desc = desc_of("effect scratch", size, CANVAS_FORMAT, usage);
+            self.scratch = Some(shown(self.new.texture((device, queue), &desc)));
         }
         if self.spans.as_ref().is_none_or(|t| t.texture.height() < h) {
-            self.spans = Some(tex(device, "effect rows", (1, grown(h)), false));
+            self.spans = Some(tex(device, "effect rows", (1, grown(h))));
         }
         if self.next + slots > self.capacity {
             // (the passes drawn so far keep the buffer they were given)
@@ -773,7 +782,7 @@ impl EffectPasses {
                 self.pipeline(device, pass)
             })
             .collect();
-        self.ready(device, (w, h), steps.len() as u64 + 2);
+        self.ready((device, queue), (w, h), steps.len() as u64 + 2);
         let (Some(scratch), Some(spans)) = (self.scratch.as_ref(), self.spans.as_ref()) else { return };
         let size = [w as f32, h as f32, 0.0, 0.0];
         let mut next = self.next;
@@ -837,7 +846,7 @@ impl EffectPasses {
         // count starts from a copy of it
         let mut from_scratch = steps.len() % 2 == 1;
         if from_scratch {
-            encoder.copy_texture_to_texture(texture.as_image_copy(), scratch.texture.as_image_copy(), extent(w, h));
+            self.new.copy(encoder, texture.as_image_copy(), scratch.texture.as_image_copy(), extent(w, h));
         }
         for (step, pipeline) in steps.iter().zip(&pipelines) {
             let (src, dst) = if from_scratch { (&scratch.view, view) } else { (view, &scratch.view) };

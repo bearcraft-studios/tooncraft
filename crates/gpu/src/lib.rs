@@ -66,6 +66,7 @@ mod effects;
 mod lost;
 mod sharp;
 mod smooth;
+mod stale;
 pub use copied::{COPIED_FORMAT, CopiedFrames, WindowByte, copy_rows};
 pub use display_check::DisplayCheck;
 pub use lost::{
@@ -77,6 +78,8 @@ pub use sharp::{
     plane_for, resized,
 };
 pub use smooth::Smoother;
+use stale::NewTextures;
+pub use stale::{STALE, clears_new_textures, starts_stale};
 pub mod blur;
 pub mod stamps;
 
@@ -1202,26 +1205,32 @@ struct PassTextures {
 impl PassTextures {
     /// Made ready for `planned` laid in a target of `size`: as many scratch textures as its groups
     /// need, the copy under a blend mode if anything has one.
-    fn ready(&mut self, device: &wgpu::Device, planned: &[Planned], size: (u32, u32)) {
+    fn ready(&mut self, new: &NewTextures, ends: (&wgpu::Device, &wgpu::Queue), planned: &[Planned], size: (u32, u32)) {
         let wanted = 2 * depth_of(planned);
         if self.scratch.first().is_some_and(|s| (s.texture.width(), s.texture.height()) != size) {
             self.scratch.clear();
         }
         while self.scratch.len() < wanted {
-            self.scratch.push(scratch_texture(device, size, false));
+            self.scratch.push(scratch_texture(ends.0, size));
         }
         let blending = blends(planned);
         if self.backdrop.as_ref().is_some_and(|b| (b.texture.width(), b.texture.height()) != size) {
             self.backdrop = None;
         }
         if blending && self.backdrop.is_none() {
-            self.backdrop = Some(scratch_texture(device, size, true));
+            self.backdrop = Some(backdrop_texture(new, ends, size));
         }
     }
 
     /// As [`PassTextures::ready`] for a pass drawing `size` in their top left: kept while as large
     /// as that, else made again as large as the largest asked (rounded up to whole tiles).
-    fn ready_within(&mut self, device: &wgpu::Device, planned: &[Planned], size: (u32, u32)) {
+    fn ready_within(
+        &mut self,
+        new: &NewTextures,
+        ends: (&wgpu::Device, &wgpu::Queue),
+        planned: &[Planned],
+        size: (u32, u32),
+    ) {
         let have = self.scratch.first().or(self.backdrop.as_ref()).map(|s| (s.texture.width(), s.texture.height()));
         let round = |v: u32| v.div_ceil(TILE).max(1) * TILE;
         let want = match have {
@@ -1229,7 +1238,7 @@ impl PassTextures {
             Some((w, h)) => (round(w.max(size.0)), round(h.max(size.1))),
             None => (round(size.0), round(size.1)),
         };
-        self.ready(device, planned, want);
+        self.ready(new, ends, planned, want);
     }
 
     fn bytes(&self) -> u64 {
@@ -1714,6 +1723,8 @@ struct CanvasTex {
 /// Draws frames of one canvas into targets of one format.
 pub struct Renderer {
     format: wgpu::TextureFormat,
+    /// How the textures pictures are copied into are made (see `stale.rs`).
+    new: NewTextures,
     layer_pipeline: wgpu::RenderPipeline,
     layer_blend_pipeline: wgpu::RenderPipeline,
     group_pipeline: wgpu::RenderPipeline,
@@ -2184,12 +2195,14 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: CANVAS_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                // (never written: wgpu clears it, by drawing as it can be drawn into)
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
         Renderer {
             format,
+            new: NewTextures::on(device),
             layer_pipeline,
             layer_blend_pipeline,
             group_pipeline,
@@ -2593,7 +2606,7 @@ impl Renderer {
                 && c.size.1 <= wanted.1 + 512
         };
         if self.canvas.as_ref().is_none_or(|c| !fits(c)) {
-            self.canvas = Some(canvas_texture(device, wanted, area, page));
+            self.canvas = Some(canvas_texture(&self.new, (device, queue), wanted, area, page));
             self.composed = None;
             self.shown = None;
         }
@@ -2859,7 +2872,8 @@ impl Renderer {
             let (texture, view) = frame_texture(device, size);
             self.nested.insert(n.key, NestedTex { texture, view, used: renders, made: i, painted: None });
             // (one set of scratch textures for every frame's pass, as large as the largest)
-            self.nested_pass.ready_within(device, &planned, full.map_or(size, |work| work.drawn));
+            let drawn = full.map_or(size, |work| work.drawn);
+            self.nested_pass.ready_within(&self.new, (device, queue), &planned, drawn);
             self.nested_pass.used = renders;
             if let Some(work) = full {
                 self.effects.full_target(device, work.drawn);
@@ -3062,7 +3076,7 @@ impl Renderer {
                     // (no tile's version: every one sent, those clear too, over what it held)
                     Some(t) => (t.texture, t.view, vec![u64::MAX; tiles]),
                     None => {
-                        let texture = device.create_texture(&wgpu::TextureDescriptor {
+                        let desc = wgpu::TextureDescriptor {
                             label: Some("layer"),
                             size: extent(size.0, size.1),
                             mip_level_count: 1,
@@ -3071,7 +3085,8 @@ impl Renderer {
                             format: CANVAS_FORMAT,
                             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                             view_formats: &[],
-                        });
+                        };
+                        let texture = self.new.texture((device, queue), &desc);
                         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                         self.made += 1;
                         // (cleared whole by the GPU before its first tiles are written)
@@ -3155,7 +3170,8 @@ impl Renderer {
                     &self.strip
                 };
                 let x = (start - ox) as u32 * TILE;
-                queue.write_texture(
+                self.new.write(
+                    queue,
                     wgpu::TexelCopyTextureInfo {
                         texture: &tex.texture,
                         mip_level: 0,
@@ -3163,11 +3179,7 @@ impl Renderer {
                         aspect: wgpu::TextureAspect::All,
                     },
                     data,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(TILE * 4 * run as u32),
-                        rows_per_image: Some(TILE),
-                    },
+                    TILE * 4 * run as u32,
                     extent((TILE * run as u32).min(size.0 - x), TILE.min(size.1 - y)),
                 );
                 self.writes += 1;
@@ -3203,6 +3215,21 @@ impl Renderer {
     /// How many texture writes the last render sent (each run of changed tiles along a row is one).
     pub fn writes(&self) -> usize {
         self.writes
+    }
+
+    /// Whether the textures pictures are copied into are cleared by drawing as they are made (see
+    /// `stale.rs`).
+    pub fn clears_new_textures(&self) -> bool {
+        self.new.cleared()
+    }
+
+    /// Makes textures from now on as a GPU does whose new ones start out holding [`STALE`] and
+    /// whose copies leave out the blocks they would write all zero (see `stale.rs`), each cleared
+    /// as it is made or not: for tests.
+    #[doc(hidden)]
+    pub fn emulate_stale_textures(&mut self, device: &wgpu::Device, cleared: bool) {
+        self.new = NewTextures::emulated(device, cleared);
+        self.effects.new = self.new.clone();
     }
 
     /// The shader modules and pipelines it has made since it was: the canvas's as it is made, the
@@ -3316,7 +3343,7 @@ impl Renderer {
         queue.write_buffer(&self.layer_params, 0, &bytes);
         // two scratch textures a level of groups, the canvas's size; the copy under a blend mode
         let wanted = 2 * depth_of(&planned);
-        self.pass.ready(device, &planned, size);
+        self.pass.ready(&self.new, (device, queue), &planned, size);
         self.pass.scratch.truncate(wanted);
         if !blends(&planned) {
             self.pass.backdrop = None;
@@ -3446,6 +3473,7 @@ impl Renderer {
         // the others go now (each is sent in its turn), so that every turn has room
         let selection = frame.selection.map(|s| s.id);
         self.layers.retain(|id, _| keep.contains(id) || Some(*id) == selection);
+        let new = self.new.clone();
         let copy = |encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, to: &wgpu::Texture| {
             let at = |texture| wgpu::TexelCopyTextureInfo {
                 texture,
@@ -3453,7 +3481,7 @@ impl Renderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             };
-            encoder.copy_texture_to_texture(at(from), at(to), extent(size.0, size.1));
+            new.copy(encoder, at(from), at(to), extent(size.0, size.1));
         };
         if kept > 0
             && let Some(b) = self.below.as_ref()
@@ -3514,7 +3542,7 @@ impl Renderer {
             if end == live && live > kept {
                 if self.below.as_ref().is_none_or(|b| b.size != size) {
                     self.below = Some(Below {
-                        scratch: below_texture(device, size),
+                        scratch: below_texture(&self.new, (device, queue), size),
                         sigs: Vec::new(),
                         paper,
                         at,
@@ -3641,6 +3669,7 @@ impl Renderer {
         let changed =
             sigs.iter().zip(&self.last_sigs).position(|(a, b)| a != b).unwrap_or(sigs.len().min(self.last_sigs.len()));
         let live = self.first_live(&sigs, changed).max(kept).min(n);
+        let new = self.new.clone();
         let copy = |encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, to: &wgpu::Texture| {
             let at = |texture| wgpu::TexelCopyTextureInfo {
                 texture,
@@ -3648,7 +3677,7 @@ impl Renderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             };
-            encoder.copy_texture_to_texture(at(from), at(to), extent(size.0, size.1));
+            new.copy(encoder, at(from), at(to), extent(size.0, size.1));
         };
         let layings = layings_of(frame, &sigs);
         let reach: Vec<Option<[i32; 4]>> = planned.iter().map(item_reach).collect();
@@ -3674,7 +3703,7 @@ impl Renderer {
                     if !ready {
                         let scratch = match self.below.take() {
                             Some(b) if b.size == size => b.scratch,
-                            _ => below_texture(device, size),
+                            _ => below_texture(&self.new, (device, queue), size),
                         };
                         let alone = Target::whole(&scratch.texture, &scratch.view);
                         self.draw_list(encoder, &[], &binds, alone, true, paper, &self.pass, None);
@@ -3690,7 +3719,8 @@ impl Renderer {
                         origin: wgpu::Origin3d { x, y, z: 0 },
                         aspect: wgpu::TextureAspect::All,
                     };
-                    encoder.copy_texture_to_texture(side(&b.scratch.texture), side(&texture), extent(wide, high));
+                    let part = extent(wide, high);
+                    self.new.copy(encoder, side(&b.scratch.texture), side(&texture), part);
                     note_copy(&self.moved, extent(wide, high));
                 }
                 let over = planned.get(kept..).unwrap_or_default();
@@ -3715,7 +3745,8 @@ impl Renderer {
                             origin,
                             aspect: wgpu::TextureAspect::All,
                         };
-                        encoder.copy_texture_to_texture(side(&b.scratch.texture, origin), side(&texture, to), part);
+                        let (from, into) = (side(&b.scratch.texture, origin), side(&texture, to));
+                        self.new.copy(encoder, from, into, part);
                         note_copy(&self.moved, part);
                     }
                 }
@@ -3728,7 +3759,7 @@ impl Renderer {
                 self.draw_list(encoder, under, &binds, target, first, paper.filter(|_| first), &self.pass, None);
                 if self.below.as_ref().is_none_or(|b| b.size != size) {
                     self.below = Some(Below {
-                        scratch: below_texture(device, size),
+                        scratch: below_texture(&self.new, (device, queue), size),
                         sigs: Vec::new(),
                         paper: paper_sig,
                         at,
@@ -3901,7 +3932,7 @@ impl Renderer {
             origin: wgpu::Origin3d { x, y, z: 0 },
             aspect: wgpu::TextureAspect::All,
         };
-        encoder.copy_texture_to_texture(at(target.texture), at(&backdrop.texture), extent(pw, ph));
+        self.new.copy(encoder, at(target.texture), at(&backdrop.texture), extent(pw, ph));
         note_copy(&self.moved, extent(pw, ph));
     }
 
@@ -4136,30 +4167,44 @@ fn params_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     })
 }
 
-/// A texture the canvas's size: to draw a group into (and copy from), or (`backdrop`) to copy into.
-fn scratch_texture(device: &wgpu::Device, size: (u32, u32), backdrop: bool) -> Scratch {
-    let usage = if backdrop {
-        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
-    } else {
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC
-    };
+/// A texture the canvas's size to draw a group into (and copy from).
+fn scratch_texture(device: &wgpu::Device, size: (u32, u32)) -> Scratch {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(if backdrop { "backdrop" } else { "group" }),
+        label: Some("group"),
         size: extent(size.0, size.1),
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: CANVAS_FORMAT,
-        usage,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Scratch { texture, view }
 }
 
+/// A texture the canvas's size to copy what is under a blend mode into.
+fn backdrop_texture(new: &NewTextures, ends: (&wgpu::Device, &wgpu::Queue), size: (u32, u32)) -> Scratch {
+    let desc = wgpu::TextureDescriptor {
+        label: Some("backdrop"),
+        size: extent(size.0, size.1),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: CANVAS_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    };
+    let texture = new.texture(ends, &desc);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    Scratch { texture, view }
+}
+
 /// A texture the canvas's size to keep a copy of the composite in (see [`Below`]).
-fn below_texture(device: &wgpu::Device, size: (u32, u32)) -> Scratch {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+fn below_texture(new: &NewTextures, ends: (&wgpu::Device, &wgpu::Queue), size: (u32, u32)) -> Scratch {
+    let desc = wgpu::TextureDescriptor {
         label: Some("below"),
         size: extent(size.0, size.1),
         mip_level_count: 1,
@@ -4172,14 +4217,21 @@ fn below_texture(device: &wgpu::Device, size: (u32, u32)) -> Scratch {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
-    });
+    };
+    let texture = new.texture(ends, &desc);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Scratch { texture, view }
 }
 
-fn canvas_texture(device: &wgpu::Device, size: (u32, u32), area: Area, page: (u32, u32)) -> CanvasTex {
+fn canvas_texture(
+    new: &NewTextures,
+    ends: (&wgpu::Device, &wgpu::Queue),
+    size: (u32, u32),
+    area: Area,
+    page: (u32, u32),
+) -> CanvasTex {
     let mips = size.0.max(size.1).max(1).ilog2() + 1;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let desc = wgpu::TextureDescriptor {
         label: Some("canvas"),
         size: extent(size.0, size.1),
         mip_level_count: mips,
@@ -4191,7 +4243,8 @@ fn canvas_texture(device: &wgpu::Device, size: (u32, u32), area: Area, page: (u3
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    });
+    };
+    let texture = new.texture(ends, &desc);
     let levels = (0..mips)
         .map(|level| {
             texture.create_view(&wgpu::TextureViewDescriptor {

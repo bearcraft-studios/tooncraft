@@ -2603,7 +2603,7 @@ fn write(
     gpu: &Gpu,
     ctx: &egui::Context,
     output: egui::FullOutput,
-    mut textures: egui::TexturesDelta,
+    textures: egui::TexturesDelta,
     session: Option<&Session>,
     (pw, ph): (u32, u32),
     path: &str,
@@ -2622,40 +2622,13 @@ fn write(
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut canvas = Renderer::new(&gpu.device, format);
     let canvas_cmds = session.map(|s| s.render(&mut canvas, &gpu.device, &gpu.queue, &view, (pw, ph)));
-    let mut renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
-    for (id, deltas) in &textures.set {
-        for delta in deltas {
-            renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
-        }
-    }
-    textures.clear();
+    let mut interface = crate::interface::Interface::new(gpu, format);
+    interface.take(gpu, textures);
     let jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
     let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [pw, ph], pixels_per_point: output.pixels_per_point };
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("snapshot") });
-    let uploads = renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen);
-    {
-        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("snapshot"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: if canvas_cmds.is_some() {
-                        wgpu::LoadOp::Load
-                    } else {
-                        wgpu::LoadOp::Clear(wgpu::Color::BLACK)
-                    },
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
-    }
+    let load = if canvas_cmds.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) };
+    let uploads = interface.draw(gpu, &mut encoder, (&view, load), &jobs, &screen);
     gpu.queue.submit(canvas_cmds.into_iter().chain(uploads).chain([encoder.finish()]));
     let pixels = read_texture(gpu, &target, pw, ph)?;
     let file = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
