@@ -365,7 +365,7 @@ impl Editor {
     /// The open clip changed (a symbol entered or left): its picture behind is made again; the
     /// symbols' frames stay kept (inside a symbol those of it and of its holders are neither taken
     /// nor kept: see `SymbolPictures::fresh_for`).
-    fn open_clip_changed(&mut self) {
+    pub(super) fn open_clip_changed(&mut self) {
         self.context_picture = None;
         self.let_go_context();
         // (pictures made away from the editor for the clip open before aren't taken in)

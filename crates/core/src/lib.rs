@@ -3990,6 +3990,8 @@ mod fx_paused_tests;
 #[cfg(test)]
 mod layers_timing_tests;
 #[cfg(test)]
+mod leave_and_return_tests;
+#[cfg(test)]
 mod long_session_tests;
 #[cfg(test)]
 mod memory_fit_tests;

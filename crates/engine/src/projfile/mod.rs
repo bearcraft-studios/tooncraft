@@ -72,6 +72,10 @@ impl std::error::Error for Error {}
 pub struct EditState {
     /// The open scene.
     pub scene: usize,
+    /// The animation clip of the Library open in the editor, when the clip open isn't a scene (the
+    /// file's selected clip names it): the project opens in it again, alone, and the frame, row and
+    /// layer below are its own. None: the scene `scene` is open.
+    pub clip: Option<crate::project::Id>,
     /// The current frame, from 1.
     pub frame: u32,
     /// The selected row, counted from the top.
@@ -238,6 +242,7 @@ impl Default for EditState {
     fn default() -> EditState {
         EditState {
             scene: 0,
+            clip: None,
             frame: 1,
             layer: 0,
             drawing_layer: 0,

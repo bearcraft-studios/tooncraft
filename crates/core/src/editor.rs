@@ -5485,6 +5485,31 @@ impl Editor {
         self.take_kept_key_picks(&state.key_rows, &state.key_picks);
         // the selected path layer's selected points as the file keeps them
         self.take_kept_points(&state.selected_points);
+        // the animation clip the editor was in when the project was left opens again, alone (its
+        // breadcrumb leads to the first scene), at its own frame, row and layer
+        if let Some(clip) = state.clip.filter(|id| self.project.symbol(*id).is_some()) {
+            self.entered.push(symbols::Entered {
+                clip,
+                parent_frame: 1,
+                parent_view: self.view,
+                parent_fitted: true,
+                parent_layer: 0,
+                parent_drawing_layer: 0,
+                through: None,
+                alone: true,
+            });
+            self.sync_view();
+            self.layer = state.layer;
+            self.drawing_layer = state.drawing_layer;
+            self.clamp_place();
+            self.frame = state.frame.clamp(1, self.reach());
+            self.secondary_rows = state.secondary_rows.clone();
+            self.secondary_layers = state.secondary_layers.clone();
+            self.secondary_drawings = state.secondary_drawings.clone();
+            self.tidy_secondary();
+            self.take_kept_points(&state.selected_points);
+            self.open_clip_changed();
+        }
         // the flips are settings, not the project's: the next project shows flipped as this one
         // did (a drawing made upright on a flipped canvas comes back upright)
         self.ge = guides::GuideEdit::default();
@@ -5494,7 +5519,13 @@ impl Editor {
 
     /// Where the editor is in its project, as the project file keeps it.
     pub fn edit_state(&self) -> EditState {
-        let (frame, layer, drawing_layer) = self.scene_place();
+        // the clip open is the one kept: an animation clip's own place, else the scene's (where
+        // the editor is in it, a symbol entered from it or not)
+        let clip = self.open_symbol();
+        let (frame, layer, drawing_layer) = match clip {
+            Some(_) => (self.frame, self.layer, self.selected_drawing_layer()),
+            None => self.scene_place(),
+        };
         // each clip's own: what the editor shows for the clip open, what was kept for the others
         let own = |of: ViewOf| if of == self.viewing { self.live_view() } else { self.kept_view(of) };
         let scene = own(self.scene_view_of(self.scene));
@@ -5511,6 +5542,7 @@ impl Editor {
         let (key_rows, key_picks) = if in_scene { self.kept_key_picks() } else { Default::default() };
         EditState {
             scene: self.scene,
+            clip,
             frame,
             layer,
             drawing_layer,

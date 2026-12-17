@@ -542,6 +542,37 @@ fn symbol_clips_keep_their_own_loop_onion_skin_timeline_mode_and_frame_width() {
     let _ = other;
 }
 
+/// The animation clip open in the editor is the file's selected clip, the frame its own (the app
+/// opens a project in that clip again); the scene stays the export's default clip; the scene open
+/// again is written back in its place.
+#[test]
+fn the_animation_clip_open_is_the_files_selected_clip_and_is_read_back() {
+    let (mut p, state) = sample();
+    let clip = p.new_clip("Walk", (100, 50), 12);
+    let uuid = p.file.uuid(Kind::Object, clip);
+    let open = EditState { clip: Some(clip), frame: 4, layer: 0, drawing_layer: 0, ..state.clone() };
+    let bytes = write(&p, &open, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!((&es["sC"], &es["cF"]), (&json!(uuid), &json!(4)));
+    assert_ne!(es["exS"]["cI"], json!(uuid));
+    let back = read(&bytes).unwrap();
+    let walk = back.project.symbols.iter().find(|s| s.clip.name == "Walk").map(|s| s.clip.id);
+    assert!(walk.is_some());
+    assert_eq!((back.state.clip, back.state.scene, back.state.frame), (walk, 0, 4));
+    // written again as read: still the clip
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    assert_eq!(meta(&tables(&unpack(&again).1["data"]), "eS")["sC"], json!(uuid));
+    // the scene open again: the scene's in its place, read back as the scene
+    let scene = EditState { clip: None, ..back.state.clone() };
+    let third = write(&back.project, &scene, NOW + 120).unwrap();
+    let sc = meta(&tables(&unpack(&third).1["data"]), "eS")["sC"].clone();
+    assert!(sc.is_string() && sc != json!(uuid), "{sc}");
+    assert_eq!(read(&third).unwrap().state.clip, None);
+    // a selected clip that names nothing of the project: the first scene
+    let gone = EditState { clip: Some(u64::MAX - 7), ..state };
+    assert_eq!(read(&write(&p, &gone, NOW).unwrap()).unwrap().state.clip, None);
+}
+
 #[test]
 fn the_export_settings_are_kept_with_the_project() {
     let (p, mut state) = sample();

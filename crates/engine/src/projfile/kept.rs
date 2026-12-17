@@ -553,6 +553,9 @@ pub fn pairs_without(list: &[Value], gone: &HashSet<String>, inner: bool) -> Vec
 pub struct EditView {
     pub frame: u32,
     pub scene: Option<String>,
+    /// The animation clip open in the editor when it isn't a scene (written as the selected clip in
+    /// the scene's place).
+    pub clip: Option<String>,
     pub row: Option<String>,
     pub layer: Option<String>,
     pub drawing: Option<String>,
@@ -584,7 +587,9 @@ pub struct EditView {
 pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView {
     let ids = &p.file;
     let open = state.scene.min(p.scenes.len().saturating_sub(1));
-    let clip = p.scenes.get(open);
+    // the animation clip open (its own selections), else the scene
+    let symbol = state.clip.and_then(|id| p.symbols.iter().find(|s| s.clip.id == id)).map(|s| &*s.clip);
+    let clip = symbol.or_else(|| p.scenes.get(open));
     let row = clip.and_then(|c| c.layers.get(state.layer.min(c.layers.len().saturating_sub(1))));
     let drawing = row.and_then(|r| r.drawings.iter().find(|d| d.covers(state.frame)));
     let layer = drawing.and_then(|d| d.layers.get(state.drawing_layer.min(d.layers.len().saturating_sub(1))));
@@ -610,6 +615,7 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
     EditView {
         frame: state.frame.max(1),
         scene: scenes.get(open).cloned(),
+        clip: symbol.map(|c| ids.uuid(Kind::Object, c.id)),
         row: uuid(row.map(|r| r.id)),
         layer: uuid(layer.map(|l| l.id)),
         drawing: uuid(drawing.map(|d| d.id)),

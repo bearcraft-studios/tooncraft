@@ -2360,7 +2360,15 @@ impl Reader {
         st.frame = i64_at(e, "cF").unwrap_or(1).clamp(1, MOST_FRAMES) as u32;
         let open = str_at(e, "sC");
         st.scene = open.and_then(|s| scenes.iter().position(|x| x == s)).unwrap_or(0);
-        if let Some(clip) = self.project.scenes.get(st.scene) {
+        // an animation clip of the Library open in the editor (not a scene): it opens again, and
+        // the selections below are its own
+        let symbol = open
+            .filter(|s| !scenes.iter().any(|x| x == s))
+            .and_then(|u| by_uuid.get(u))
+            .and_then(|id| self.project.symbols.iter().find(|s| s.clip.id == *id))
+            .map(|s| &*s.clip);
+        st.clip = symbol.map(|c| c.id);
+        if let Some(clip) = symbol.or_else(|| self.project.scenes.get(st.scene)) {
             let row = str_at(e, "sAL")
                 .and_then(|u| by_uuid.get(u))
                 .and_then(|id| clip.layers.iter().position(|r| r.id == *id));

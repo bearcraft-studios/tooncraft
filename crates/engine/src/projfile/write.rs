@@ -2760,6 +2760,8 @@ impl<'a> Writer<'a> {
     fn fresh_edit(&self, view: &EditView) -> Value {
         let p = self.p;
         let scene = view.scene.as_ref().map_or(Value::Null, |s| json!(s));
+        // the clip open: an animation clip's in the scene's place
+        let open = view.clip.as_ref().map_or_else(|| scene.clone(), |c| json!(c));
         let mut per = Vec::new();
         for (uuid, v) in &view.scene_views {
             per.push(json!(uuid));
@@ -2778,7 +2780,7 @@ impl<'a> Writer<'a> {
         let mut m = json!({
             "v": 6,
             "cF": view.frame,
-            "sC": scene,
+            "sC": open,
             "sAL": self.selection(&view.row),
             "sCL": self.selection(&view.layer),
             "sD": self.selection(&view.drawing),
@@ -2829,8 +2831,10 @@ impl<'a> Writer<'a> {
         if view.frame != then.frame {
             m.insert("cF".into(), json!(view.frame));
         }
-        if view.scene != then.scene {
-            m.insert("sC".into(), view.scene.as_ref().map_or(Value::Null, |s| json!(s)));
+        if view.scene != then.scene || view.clip != then.clip {
+            // the clip open: an animation clip's in the scene's place
+            let open = view.clip.as_ref().or(view.scene.as_ref());
+            m.insert("sC".into(), open.map_or(Value::Null, |s| json!(s)));
         }
         if view.row != then.row {
             m.insert("sAL".into(), self.selection(&view.row));

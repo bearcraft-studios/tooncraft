@@ -1,0 +1,204 @@
+//! Leaving the app and coming back as a phone short of memory makes it: the app goes out of sight
+//! (Home, the recent apps, or a picker another app shows), Android saves as the activity is paused
+//! and stopped, the system trims the app's memory and then ends it, and the next run opens the
+//! project again. Work done in an animation clip of the Library is where the project opens again,
+//! whatever the system did meanwhile.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::library::ProjectConfig;
+use crate::library_import::ImportReport;
+use crate::media_import::{ImportFor, ImportPath};
+use crate::{Phase, PointerEvent, PointerKind, ProjectLibrary, Session};
+
+fn pen(s: &Session, phase: Phase, x: f32, y: f32) {
+    s.pointer(PointerEvent {
+        id: 1,
+        phase,
+        kind: PointerKind::Pen,
+        x,
+        y,
+        pressure: 0.5,
+        radius: 0.0,
+        tilt: 0.0,
+        orientation: 0.0,
+        time: 0.0,
+    });
+}
+
+fn stroke(s: &Session, y: f32) {
+    pen(s, Phase::Down, 100.0, y);
+    pen(s, Phase::Move, 150.0, y);
+    pen(s, Phase::Up, 200.0, y);
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("tooncraft-leave-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Drawn layers in the whole project (scenes and clips).
+fn painted(s: &Session) -> usize {
+    s.with(|st| crate::save_guard::Counts::of(&st.editor.project).painted)
+}
+
+/// Drawn cells the open clip's timeline shows.
+fn shown(s: &Session) -> usize {
+    s.timeline().rows.iter().flat_map(|r| &r.cells).filter(|c| !c.clear).count()
+}
+
+fn rows(s: &Session) -> Vec<String> {
+    s.timeline().rows.iter().map(|r| r.name.clone()).collect()
+}
+
+/// The animation clip open, by the UUID its project file knows it by (ids are a session's own).
+fn open_clip(s: &Session) -> Option<String> {
+    s.with(|st| {
+        let id = st.editor.open_symbol()?;
+        Some(st.editor.project.file.uuid(tooncraft_engine::projfile::Kind::Object, id))
+    })
+}
+
+fn config(name: &str) -> ProjectConfig {
+    ProjectConfig { name: name.into(), width: 200, height: 100, fps: 12, keyframing: false }
+}
+
+/// The project at `path` opened as the app opens it (its screen set up first).
+fn opened(path: &str) -> Arc<Session> {
+    let s = Session::new();
+    s.set_viewport(300.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+    s.open_project(path.to_owned()).unwrap();
+    s
+}
+
+/// The app going out of sight as Android tells it: paused (a save), stopped (a save, waited for),
+/// then the system's trim once it is out of sight (the project saved, all that can be made again
+/// let go of).
+fn out_of_sight(s: &Session) {
+    s.save().unwrap();
+    s.save().unwrap();
+    s.save().unwrap();
+    s.trim_memory(20);
+}
+
+/// A new project of `name` in a library at `dir`, opened and shown.
+fn started(dir: &Path, name: &str) -> (Arc<ProjectLibrary>, String, Arc<Session>) {
+    let library = ProjectLibrary::new(dir.join("projects").to_string_lossy().into_owned());
+    let path = library.create(config(name)).unwrap();
+    let s = opened(&path);
+    library.settled();
+    (library, path, s)
+}
+
+/// The system ends the app (no close, no save of its own); the next run's library finds the
+/// project it left and opens it.
+fn ended_and_opened_again(dir: &Path, s: Arc<Session>, library: Arc<ProjectLibrary>) -> (Option<String>, Arc<Session>) {
+    std::mem::forget(s);
+    std::mem::forget(library);
+    let next = ProjectLibrary::new(dir.join("projects").to_string_lossy().into_owned());
+    let found = next.reopen();
+    let back = opened(found.as_deref().unwrap_or_default());
+    next.settled();
+    (found, back)
+}
+
+/// A small red picture `name` in `dir`, as a picker hands it over.
+fn picture(dir: &Path, name: &str) -> ImportPath {
+    let path = dir.join(name);
+    std::fs::write(&path, tooncraft_engine::projfile::png::encode(8, 8, &[255, 0, 0, 255].repeat(64)).unwrap())
+        .unwrap();
+    ImportPath { name: name.into(), path: path.to_string_lossy().into_owned() }
+}
+
+/// What an import did, waited for (ten seconds at most).
+fn imported(s: &Session) -> ImportReport {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(r) = s.import_done() {
+            return r;
+        }
+        assert!(Instant::now() < until, "the import didn't end");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Drawing in a new animation clip of the Library, then its "+" › Import from Photos: the picker
+/// covers the app and a phone short of memory ends it behind the picker. The project opened in the
+/// scene again, which doesn't show the clip: the work looked gone, and the photo picked went into
+/// the scene. It opens in the clip again (as the project file's selected clip says), at its frame,
+/// with every drawing, and the photo goes into it.
+#[test]
+fn work_in_an_animation_clip_is_where_the_project_opens_after_the_system_ends_the_app() {
+    let dir = folder("clip");
+    let (library, path, s) = started(&dir, "Walk");
+    s.open_clip_library();
+    assert!(s.create_animation_clip(s.animation_clip_config()));
+    let clip = open_clip(&s);
+    assert!(clip.is_some());
+    let name = s.symbol_path().map(|p| p.current);
+    for (frame, y) in [(1, 40.0), (2, 60.0), (3, 80.0)] {
+        s.go_to_frame(frame);
+        s.add_drawing();
+        stroke(&s, y);
+    }
+    let drawn = painted(&s);
+    assert_eq!((drawn, shown(&s)), (3, 3));
+    // the picker up, the app ended behind it
+    out_of_sight(&s);
+    let (found, back) = ended_and_opened_again(&dir, s, library);
+    let (back_painted, back_clip, back_shown, frame) =
+        (painted(&back), open_clip(&back), shown(&back), back.with(|st| st.editor.frame()));
+    println!(
+        "opened again: {back_painted} of {drawn} drawings in the project, the clip open {back_clip:?} (left in \
+         {clip:?}), {back_shown} shown, at frame {frame}"
+    );
+    // the photo picked comes in as the editor shows again
+    assert!(back.start_import(ImportFor::Library, vec![picture(&dir, "Photo.png")]));
+    let report = imported(&back);
+    let (in_clip, after) = (open_clip(&back), rows(&back));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(found.as_deref(), Some(path.as_str()));
+    // nothing drawn was lost, and it is where the user left it
+    assert_eq!(back_painted, drawn);
+    assert_eq!(back_clip, clip, "the project opened in the scene, not in the clip left");
+    assert_eq!((back_shown, frame), (3, 3));
+    assert_eq!(back.symbol_path().map(|p| p.current), name);
+    // the photo went into the clip
+    assert_eq!((report.clips, report.failed.len()), (1, 0));
+    assert_eq!(in_clip, clip);
+    assert_eq!(after.first().map(String::as_str), Some("Photo"), "{after:?}");
+    // its breadcrumb leads to the first scene
+    assert!(back.leave_symbol());
+    assert_eq!(open_clip(&back), None);
+}
+
+/// The project as left by Projects (saved and let go of): opened again from the projects screen,
+/// it is in the clip it was left in.
+#[test]
+fn a_project_left_in_an_animation_clip_opens_in_it_from_the_projects_screen() {
+    let dir = folder("projects");
+    let (library, path, s) = started(&dir, "Clip");
+    s.add_drawing();
+    stroke(&s, 50.0);
+    s.open_clip_library();
+    assert!(s.create_animation_clip(s.animation_clip_config()));
+    let clip = open_clip(&s);
+    s.add_drawing();
+    stroke(&s, 70.0);
+    s.close_project().unwrap();
+    library.closed();
+    let back = opened(&path);
+    let (back_clip, back_shown) = (open_clip(&back), shown(&back));
+    // a scene left open stays the scene
+    assert!(back.leave_symbol());
+    back.close_project().unwrap();
+    let scene = opened(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(clip.is_some());
+    assert_eq!((back_clip, back_shown), (clip, 1));
+    assert_eq!((open_clip(&scene), shown(&scene)), (None, 1));
+}
