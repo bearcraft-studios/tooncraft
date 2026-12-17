@@ -80,11 +80,41 @@ pub(crate) fn keep_previous(path: &Path, file_painted: bool) {
         return;
     }
     let _ = std::fs::remove_file(&previous);
-    if let Err(e) = std::fs::hard_link(path, &previous)
+    // a link costs nothing; where the system refuses one (Android doesn't let apps make them), a
+    // copy of the file
+    if let Err(e) = link(path, &previous).or_else(|_| copy_beside(path, &previous))
         && !TOLD.swap(true, Ordering::Relaxed)
     {
         log::warn!("the project's last save couldn't be kept beside it as a copy: {e} (told once)");
     }
+}
+
+/// A hard link of the file at `path` made at `to`.
+fn link(path: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if NO_LINKS.with(std::cell::Cell::get) {
+        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    }
+    std::fs::hard_link(path, to)
+}
+
+/// The file at `path` copied to `to`, through a file beside it (`to.saving`, gone if the copy
+/// fails): `to` is whole or as it was.
+fn copy_beside(path: &Path, to: &Path) -> std::io::Result<()> {
+    let mut beside = to.as_os_str().to_owned();
+    beside.push(".saving");
+    let beside = PathBuf::from(beside);
+    let copied = std::fs::copy(path, &beside).and_then(|_| std::fs::rename(&beside, to));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    copied
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Hard links refused on this thread, as Android refuses an app's (a test's own).
+    pub(crate) static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The project file at `path` couldn't be read (`why`): the copy kept from the save before, read

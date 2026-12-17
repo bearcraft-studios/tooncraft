@@ -169,3 +169,42 @@ fn an_emptied_project_never_takes_the_place_of_the_copy_with_drawings() {
     assert_eq!(stayed, b"the copy with drawings");
     assert_eq!(replaced, file);
 }
+
+/// Android doesn't let an app make hard links (every save on a phone said "the project's last save
+/// couldn't be kept beside it as a copy: Permission denied"): the copy of the save before was never
+/// kept there, and a file a save left unreadable had nothing to open from. Where a link is refused
+/// the file is copied: kept at each save, and the project opens from it.
+#[test]
+fn where_hard_links_are_refused_the_save_before_is_kept_as_a_copy_all_the_same() {
+    NO_LINKS.with(|n| n.set(true));
+    let dir = folder("no-links");
+    let path = dir.join("Phone.tsproj");
+    let previous = previous_of(&path);
+    let s = drawn_file(&path, 2);
+    let kept = previous.is_file();
+    let kept_painted = if kept { painted(&opened(&previous)) } else { 0 };
+    // a third drawing: the copy follows, one save behind
+    s.add_drawing();
+    stroke(&s, 70.0);
+    assert!(s.save_timed().unwrap().is_some());
+    let followed = if previous.is_file() { painted(&opened(&previous)) } else { 0 };
+    // the file left unreadable: the project opens from the copy
+    std::fs::write(dir.join("broken"), b"PK\x03\x04 not a whole project").unwrap();
+    std::fs::rename(dir.join("broken"), &path).unwrap();
+    let back = Session::new();
+    back.set_viewport(300.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+    let opened_back = back.open_project(path.to_string_lossy().into_owned());
+    let got = painted(&back);
+    let left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".saving"))
+        .collect();
+    NO_LINKS.with(|n| n.set(false));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(kept, "no copy of the save before");
+    assert_eq!((kept_painted, followed), (1, 2));
+    assert!(opened_back.is_ok(), "{opened_back:?}");
+    assert_eq!(got, 2);
+    assert!(left.is_empty(), "{left:?}");
+}
