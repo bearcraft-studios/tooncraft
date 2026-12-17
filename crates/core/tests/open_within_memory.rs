@@ -474,6 +474,91 @@ mod open_within_memory {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Every project file listed (one path a line) in the file `TC_IMPORT_LIST` names (testers' own
+    /// and ours, kept outside the repository) taken into an animation clip open in a new project's
+    /// Library, on a phone short of memory (3.6 GB, 667 MB free, the app meant to take 512 MB), the
+    /// interface asking every 16 ms, then the project saved: none takes the app down, each is taken
+    /// in or refused with a reason, the interface never waits long, and the memory taken stays
+    /// within what was free. `TC_IMPORT_LIST=… cargo test --release -p tooncraft-core --test
+    /// open_within_memory -- --ignored --nocapture every_listed`.
+    #[test]
+    #[ignore]
+    fn every_listed_project_file_goes_into_an_open_clip_within_a_phones_memory() {
+        let _alone = alone();
+        use tooncraft_core::{ImportFor, ImportPath};
+        let Ok(list) = std::env::var("TC_IMPORT_LIST") else { return };
+        const PHONE: (u64, u64, u64) = (3642 * MB, 667 * MB, 512 * MB);
+        let paths: Vec<String> = std::fs::read_to_string(&list)
+            .unwrap()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect();
+        let dir = std::env::temp_dir().join(format!("tc-import-every-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut worst: Vec<String> = Vec::new();
+        for (k, path) in paths.iter().enumerate() {
+            let len = std::fs::metadata(path).map_or(0, |m| m.len());
+            let own = dir.join(format!("p{k}.tsproj"));
+            let s = Session::with_canvas(1920, 1080, 24);
+            s.save_project(own.to_string_lossy().into_owned()).unwrap();
+            drop(s);
+            let s = Session::new();
+            s.set_memory(PHONE.0, PHONE.1, PHONE.2);
+            s.set_viewport(900.0, 400.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+            s.open_project(own.to_string_lossy().into_owned()).unwrap();
+            s.open_clip_library();
+            assert!(s.create_animation_clip(s.animation_clip_config()));
+            let base = peak_from_here();
+            let started = Instant::now();
+            let name = format!("file{k}.tsproj");
+            let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                assert!(s.start_import(ImportFor::Library, vec![ImportPath { name, path: path.clone() }]));
+                let (mut longest, mut report) = (Duration::ZERO, None);
+                while report.is_none() && started.elapsed() < Duration::from_secs(900) {
+                    let asked = Instant::now();
+                    report = s.import_done();
+                    longest = longest.max(asked.elapsed());
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+                let report = report.expect("the import ended");
+                let imported_peak = PEAK.load(Ordering::Relaxed).saturating_sub(base);
+                let saving = Instant::now();
+                let saved = s.save();
+                (report, longest, imported_peak, saving.elapsed(), saved.map_err(|e| e.to_string()))
+            }));
+            let peak = PEAK.load(Ordering::Relaxed).saturating_sub(base);
+            let line = match &taken {
+                Ok((report, longest, imported_peak, save_took, saved)) => format!(
+                    "{:>6.1} MB file: {} clips, failed {:?}; {:.1} s, the longest ask {} ms, {:.0} MB more at most \
+                     while imported, {:.0} MB with the save ({} ms, {:?})",
+                    len as f64 / f64::from(1 << 20),
+                    report.clips,
+                    report.failed,
+                    started.elapsed().as_secs_f64(),
+                    longest.as_millis(),
+                    mb(*imported_peak),
+                    mb(peak),
+                    save_took.as_millis(),
+                    saved.as_ref().map(|_| "saved")
+                ),
+                Err(_) => format!("{:>6.1} MB file: the import panicked", len as f64 / f64::from(1 << 20)),
+            };
+            println!("{k:>2} {line}");
+            match &taken {
+                Ok((_, longest, _, _, saved)) if saved.is_ok() && *longest < Duration::from_secs(2) => {}
+                _ => worst.push(format!("{k} {line}")),
+            }
+            if mb(peak) > mb(PHONE.1 as usize) {
+                worst.push(format!("{k} over the memory free: {line}"));
+            }
+            drop(s);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(worst.is_empty(), "{worst:#?}");
+    }
+
     /// The project file `TC_LIBRARY_PACK` (else `TC_BIG_PROJECT`) names (a tester's own, kept
     /// outside the repository) imported into the Library of a new project, as the tester's tablet would, the interface
     /// asking for what is done every 16 ms as it does: none of its asks waits long (the file is
