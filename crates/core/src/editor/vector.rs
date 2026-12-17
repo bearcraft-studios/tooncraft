@@ -534,6 +534,10 @@ mod tap_tests;
 mod edge_tests;
 
 #[cfg(test)]
+#[path = "erase_layers_tests.rs"]
+mod erase_layers_tests;
+
+#[cfg(test)]
 mod tests {
     use tooncraft_engine::brush::BrushMode;
     use tooncraft_engine::colour::Rgba;
