@@ -14,6 +14,12 @@
 //! and is cleared by drawing as it is made ([`NewTextures::texture`]): a block left out of a copy
 //! is then clear. Tablets and phones keep wgpu's own clear, but for Adreno GPUs on OpenGL ES.
 //!
+//! The clear is wgpu's own: a write that covers part of a texture first has wgpu clear all of it,
+//! by drawing where it can be drawn into, in the commands it sends ahead of the next ones; so one
+//! clear texel is written as each is made. (A clear sent on its own made the first frame that
+//! makes many textures 10 ms longer: 10.5 to 17.9 ms where it took 3.3 to 4.6, twenty vector
+//! layers zoomed in on a GeForce; the texel's took 3.3 to 8.3.)
+//!
 //! Tests on other GPUs have textures start so, and copies made as that driver makes them
 //! ([`NewTextures::emulated`]).
 
@@ -82,8 +88,14 @@ impl NewTextures {
             let [r, g, b, a] = STALE.map(|v| f64::from(v) / 255.0);
             fill(device, queue, &texture, wgpu::Color { r, g, b, a });
         }
-        if self.cleared {
-            fill(device, queue, &texture, wgpu::Color::TRANSPARENT);
+        match (self.cleared, &self.emulated) {
+            (true, Some(_)) => fill(device, queue, &texture, wgpu::Color::TRANSPARENT),
+            (true, None) => {
+                let one = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+                let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: None, rows_per_image: None };
+                queue.write_texture(texture.as_image_copy(), &[0; 4], layout, one);
+            }
+            (false, _) => {}
         }
         texture
     }
