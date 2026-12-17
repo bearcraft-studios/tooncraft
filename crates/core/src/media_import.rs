@@ -151,6 +151,15 @@ impl Job {
     }
 }
 
+/// The import under way in `st`, if any, called off and let go of: the project it was for is left
+/// (or another opens), so what it reads goes nowhere, never into the project open next.
+pub(crate) fn call_off(st: &mut crate::State) {
+    if let Some(job) = st.import.take() {
+        job.cancelled.store(true, Ordering::SeqCst);
+        crate::applog::work::told("import", false, "an import under way was called off: its project was left");
+    }
+}
+
 /// What a file gave.
 #[derive(Debug)]
 pub(crate) enum Taken {

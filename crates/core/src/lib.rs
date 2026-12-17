@@ -1675,6 +1675,8 @@ impl Session {
         let now = self.shared.now();
         self.with(|st| {
             st.opens += 1;
+            // an import still under way was for the project left
+            media_import::call_off(st);
             st.editor.open(opened.project, &opened.state);
             st.saved = file.is_some().then(|| (st.editor.project.clone(), st.editor.edit_state()));
             // the pictures likeliest wanted unpacked ahead, on worker threads, within the budget
@@ -1731,6 +1733,7 @@ fn let_go_of_file(st: &mut State) {
     st.saved = None;
     st.backup.close();
     st.autosave.close();
+    media_import::call_off(st);
 }
 
 /// Saves failing, and whether that has been told.

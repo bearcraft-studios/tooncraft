@@ -246,3 +246,29 @@ fn a_save_is_due_at_once_when_a_clip_opens_or_is_left_and_after_an_import() {
     // the file holds the photo
     assert_eq!(rows(&back).first().map(String::as_str), Some("Photo"));
 }
+
+/// An import still reading its files when its project is left (the system's Back while it runs, a
+/// file shared to the app) is called off: it was taken into whatever project opened next.
+#[test]
+fn an_import_under_way_when_its_project_is_left_never_goes_into_the_next() {
+    let dir = folder("left");
+    let (library, _path, s) = started(&dir, "Left");
+    let before = rows(&s);
+    assert!(s.start_import(ImportFor::Library, vec![picture(&dir, "Photo.png")]));
+    s.close_project().unwrap();
+    library.closed();
+    let importing_after_leaving = s.importing();
+    let other = library.create(config("Other")).unwrap();
+    s.open_project(other).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let taken = s.import_done();
+    let next = rows(&s);
+    // and a new import works there
+    assert!(s.start_import(ImportFor::Library, vec![picture(&dir, "Second.png")]));
+    let second = imported(&s);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!importing_after_leaving);
+    assert!(taken.is_none(), "{taken:?}");
+    assert_eq!(next, before);
+    assert_eq!(second.clips, 1);
+}
