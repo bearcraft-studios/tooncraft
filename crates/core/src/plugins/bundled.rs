@@ -153,7 +153,7 @@ mod tests {
             ("keyboard-shortcuts", "8 keys"),
             ("colour-tools", "3 filters"),
             ("krita-brushes", "a brush engine for .kpp, .bundle, .myb files"),
-            ("ibis-brushes", "a brush engine for .png, .jpg, .jpeg files"),
+            ("ibis-brushes", "a brush engine for .png, .jpg, .jpeg, .webp, .gif, .bmp files"),
             ("brush-engine", "a brush engine for .brush, .brushset, .brushlibrary files"),
         ] {
             assert!(crate::plugins::tests::wait_for(Duration::from_secs(20), || has(end, adds)), "{end}: {adds}");

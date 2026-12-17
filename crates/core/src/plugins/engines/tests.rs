@@ -962,6 +962,84 @@ fn a_qr_code_brush_without_anti_aliasing_draws_hard_pixel_edges() {
     assert_eq!(hard_soft, 0, "without anti-aliasing every pixel is whole or clear: {seen:?}");
 }
 
+/// Strokes of the brush picked, each through its points at full pressure, 8 ms apart, in black at
+/// `size` px on a new layer: how opaque each pixel of the canvas (`w` × `h`) comes out.
+fn ibis_strokes(session: &Session, size: f32, strokes: &[Vec<(f32, f32)>], w: usize, h: usize) -> Vec<u8> {
+    let mut st = session.shared.state.lock();
+    let e = &mut st.editor;
+    e.set_colour(Rgba::BLACK);
+    e.pick_tool(Tool::Brush);
+    e.set_brush_strength(1.0);
+    e.set_brush_size_px(size);
+    assert_eq!(e.brush_size_px(), size);
+    assert!(e.add_drawing_layer() || e.current_drawing().is_none());
+    let to = e.view().to_screen();
+    let mut time = 0.0;
+    for points in strokes {
+        for (k, &(x, y)) in points.iter().enumerate() {
+            e.set_pen_time(time);
+            time += 0.008;
+            let p = to.apply(Vec2::new(x, y));
+            if k == 0 {
+                assert!(e.stroke_begin(p, 1.0));
+            } else {
+                e.stroke_to(p, 1.0);
+            }
+        }
+        e.stroke_end();
+        time += 1.0;
+    }
+    let layer = e.current_drawing().and_then(|d| d.layers.get(e.selected_drawing_layer())).unwrap();
+    let pixels = layer.pixels.read_rect(layer.pixels.bounds());
+    assert_eq!(pixels.len(), w * h * 4);
+    pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect()
+}
+
+/// A QR code pen whose pattern is one white pixel (one of our own, `ibis-square.png`: no
+/// anti-aliasing, its ends 40 % thick) draws with an upright square through the bundled plugin: a tap
+/// is a whole square, inked to its corners; a line straight across is as thick as the tap is wide and
+/// cut square at its end; a row of one on a 45 degree slant is about twice that. The app the brushes
+/// come from draws such a pen so. (A hard dab here lays a pixel less each side than it is across, a
+/// round one as a square: 21 px for this 23 px pen.)
+#[test]
+fn a_qr_code_pen_of_one_white_pixel_draws_with_an_upright_square() {
+    let (plugins, session, dir) = ibis_on("ibis-square", include_bytes!("ibis-square.png"), "square.png");
+    let binding = pick_engine_brush(&session, "Corners");
+    assert!(plugins.engines.look_settled(&binding));
+    let across: Vec<(f32, f32)> = (0..=50).map(|k| (20.0 + 2.0 * k as f32, 20.5)).collect();
+    let slant: Vec<(f32, f32)> = (0..=30).map(|k| (30.0 + 2.0 * k as f32, 50.0 + 2.0 * k as f32)).collect();
+    let alpha = ibis_strokes(&session, 23.0, &[across, slant, vec![(165.5, 80.5)]], 200, 120);
+    let on = |x: usize, y: usize| alpha[y * 200 + x] > 127;
+    // the tap, clear of both lines
+    let tap: Vec<(usize, usize)> =
+        (50..120).flat_map(|y| (140..200).map(move |x| (x, y))).filter(|&(x, y)| on(x, y)).collect();
+    let ends = |of: fn(&(usize, usize)) -> usize| {
+        (tap.iter().map(of).min().unwrap_or(0), tap.iter().map(of).max().unwrap_or(0))
+    };
+    let ((x0, x1), (y0, y1)) = (ends(|p| p.0), ends(|p| p.1));
+    let line = (0..40).filter(|&y| on(70, y)).count();
+    let row = (0..140).filter(|&x| on(x, 80)).count();
+    let last = (0..140).rev().find(|&x| (0..40).any(|y| on(x, y))).unwrap_or(0);
+    let end = (0..40).filter(|&y| on(last, y)).count();
+    let soft = alpha.iter().filter(|&&a| a != 0 && a != 255).count();
+    println!(
+        "tap {} x {}, {} inked; across {line}, a row of the slant {row}, the end's last column {end}; {soft} soft",
+        x1 + 1 - x0,
+        y1 + 1 - y0,
+        tap.len()
+    );
+    plugins.stop_all();
+    drop(plugins);
+    let _ = std::fs::remove_dir_all(&dir);
+    let side = x1 + 1 - x0;
+    assert!((21..=23).contains(&side), "about the pen's size: {side}");
+    assert_eq!((y1 + 1 - y0, tap.len()), (side, side * side), "the tap a whole square");
+    assert_eq!(line, side, "as thick as the tap straight across");
+    assert!((2 * side - 1..=2 * side + 1).contains(&row), "twice the tap along a row of the slant: {row}");
+    assert!(end >= 9, "its end cut square: {end}");
+    assert_eq!(soft, 0, "without anti-aliasing every pixel whole or clear");
+}
+
 /// A brush whose code an app version before 14.1 wrote (one of our own, `ibis-older.png`: a fresh
 /// pen's code as 13.1 writes it, with no place for its ends' durations), in the plugin's own studio:
 /// its End duration dragged to 1.43 changes the brush and stays 1.43, there again when the studio
