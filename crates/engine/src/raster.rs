@@ -1279,6 +1279,16 @@ impl Raster {
         self.packed.clone()
     }
 
+    /// The file's picture container it still is, unchanged since it was read (from this project's
+    /// file or another's, as a project taken into another): written again as it is, it needs no
+    /// unpacking.
+    pub fn file_container(&self) -> Option<PackedSource> {
+        match &self.packed.as_ref()?.source {
+            Source::File(s) => Some(s.clone()),
+            Source::Drawn(_) | Source::Stored(_) => None,
+        }
+    }
+
     /// The number of the packed picture it still is (none once it is its own): a packed picture
     /// never changes, so a copy sent once under that number needs no looking at again.
     pub fn packed_id(&self) -> Option<u64> {

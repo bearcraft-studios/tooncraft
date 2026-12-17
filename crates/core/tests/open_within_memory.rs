@@ -77,6 +77,13 @@ mod open_within_memory {
     #[global_allocator]
     static COUNTING: Counting = Counting;
 
+    /// The tests here measure what every thread holds: they run one at a time.
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The bytes held now, made the peak from here on.
     fn peak_from_here() -> usize {
         let now = HELD.load(Ordering::Relaxed);
@@ -183,6 +190,7 @@ mod open_within_memory {
     #[test]
     #[ignore]
     fn the_named_project_opens_within_the_tablets_memory() {
+        let _alone = alone();
         let Ok(path) = std::env::var("TC_BIG_PROJECT") else { return };
         let len = std::fs::metadata(&path).unwrap().len();
         println!("the file: {:.0} MB", len as f64 / f64::from(1 << 20));
@@ -267,8 +275,98 @@ mod open_within_memory {
         assert!(mb(after) < f64::from(1638 * 3 / 5) + 200.0, "{:.0} MB", mb(after));
     }
 
+    /// A project of painted 1920 × 1080 pictures taken into an animation clip open in another
+    /// project (the Library's Import from Files), then that project saved, as it is at once after
+    /// an import: the save took every picture taken in out of its container to pack it again, eight
+    /// at a time, and held them (a 44 MB project taken in: 590 MB at a save; a 197 MB pack: 1.1 GB,
+    /// past what a phone had free). Those still as their file held them are written as they are:
+    /// the save takes little more than the file it writes, and every picture reads back the same.
+    #[test]
+    fn a_save_after_a_project_is_taken_in_writes_its_pictures_without_unpacking_them() {
+        let _alone = alone();
+        use tooncraft_core::{ImportFor, ImportPath};
+        let dir = std::env::temp_dir().join(format!("tc-save-after-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // the project taken in: 2 rows of 8 one-frame drawings, each a part of its own
+        let source = dir.join("Parts.tsproj");
+        let mut p = Project::new("Parts", SIZE.0, SIZE.1, 24);
+        p.scenes[0].layers = (0..2u32)
+            .map(|row| {
+                let mut layer = p.new_animation_layer(&format!("Part {row}"));
+                layer.drawings = (1..=8u32)
+                    .map(|frame| {
+                        let mut d: Drawing = p.new_drawing(frame, 1);
+                        d.layers[0].pixels = part(row * 8 + frame - 1);
+                        d
+                    })
+                    .collect();
+                layer
+            })
+            .collect();
+        let bytes = projfile::write(&p, &EditState::default(), 1_700_000_000).unwrap();
+        std::fs::write(&source, &bytes).unwrap();
+        drop(p);
+        // the project it goes into, open in an animation clip on the tester's tablet
+        let path = dir.join("Into.tsproj");
+        Session::with_canvas(SIZE.0, SIZE.1, 24).save_project(path.to_string_lossy().into_owned()).unwrap();
+        let s = Session::new();
+        s.set_memory(TOTAL, FREE, APP);
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        s.open_clip_library();
+        assert!(s.create_animation_clip(s.animation_clip_config()));
+        let file = ImportPath { name: "Parts.tsproj".into(), path: source.to_string_lossy().into_owned() };
+        assert!(s.start_import(ImportFor::Library, vec![file]));
+        let started = Instant::now();
+        let report = loop {
+            if let Some(r) = s.import_done() {
+                break r;
+            }
+            assert!(started.elapsed() < Duration::from_secs(120), "the import didn't end");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(report.failed.is_empty() && report.clips > 0, "{report:?}");
+        // the save after it
+        let base = peak_from_here();
+        let saving = Instant::now();
+        assert!(s.save().unwrap());
+        let took = saving.elapsed();
+        let peak = PEAK.load(Ordering::Relaxed) - base;
+        let saved = std::fs::metadata(&path).unwrap().len() as usize;
+        // every picture taken in reads back as it was painted
+        let pictures = |f: &std::path::Path| -> Vec<Vec<u8>> {
+            let opened = projfile::read_path(f).unwrap();
+            let p = opened.project;
+            let mut out: Vec<Vec<u8>> = p
+                .scenes
+                .iter()
+                .chain(p.symbols.iter().map(|s| &*s.clip))
+                .flat_map(|c| &c.layers)
+                .flat_map(|r| &r.drawings)
+                .flat_map(|d| &d.layers)
+                .filter_map(|l| l.pixels.cropped().map(|(_, px)| px))
+                .collect();
+            out.sort();
+            out
+        };
+        let (taken, back) = (pictures(&source), pictures(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+        println!(
+            "a project of 16 painted 1920×1080 pictures ({:.1} MB) taken into an open clip: the save after it {} ms, \
+             {:.1} MB written, {:.0} MB more held at most",
+            mb(bytes.len()),
+            took.as_millis(),
+            mb(saved),
+            mb(peak)
+        );
+        assert_eq!(taken.len(), 16);
+        assert!(taken == back, "the pictures taken in read back otherwise");
+        assert!(mb(peak) < mb(saved) + 48.0, "{:.0} MB held for a {:.1} MB file", mb(peak), mb(saved));
+    }
+
     #[test]
     fn a_big_project_opens_and_plays_within_512_mb_and_one_too_big_says_so() {
+        let _alone = alone();
         let dir = std::env::temp_dir().join(format!("tc-open-within-memory-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Big.tsproj");
@@ -386,6 +484,7 @@ mod open_within_memory {
     #[test]
     #[ignore]
     fn the_named_project_goes_into_the_library_without_holding_up_the_interface() {
+        let _alone = alone();
         use tooncraft_core::pictures::PictureKey;
         use tooncraft_core::{ImportFor, ImportPath, LibraryItemKind};
         let Ok(path) = std::env::var("TC_LIBRARY_PACK").or_else(|_| std::env::var("TC_BIG_PROJECT")) else { return };

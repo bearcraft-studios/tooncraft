@@ -898,6 +898,17 @@ impl Packs {
                 if as_read {
                     continue;
                 }
+                // still the container another file held (a project taken in), holding just the area
+                // shown: written as it is, never unpacked (a save after a big project was taken in
+                // unpacked every picture of it, past what a phone has free)
+                if let Some(c) = l.pixels.file_container()
+                    && let (Ok(w), Ok(h)) = (u16::try_from(c.area.0), u16::try_from(c.area.1))
+                    && texture::dimensions(&c.bytes) == Some((w, h))
+                {
+                    let taken = PackedPicture { at: c.at, size: c.area, bytes: std::sync::Arc::clone(&c.bytes) };
+                    out.by_stamp.insert(stamp, std::sync::Arc::new(taken));
+                    continue;
+                }
                 todo.push((stamp, &l.pixels));
             }
         }
