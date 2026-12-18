@@ -1159,6 +1159,14 @@ pub fn read_timing(file: &[u8]) -> Option<Timing> {
     (movie_scale > 0 && length > 0).then(|| Timing { seconds: length as f64 / f64::from(movie_scale), fps: None })
 }
 
+/// Whether the movie in `file` has a sound track.
+pub fn has_sound_track(file: &[u8]) -> bool {
+    let Some(moov) = child(file, b"moov") else { return false };
+    children(moov).into_iter().filter(|(k, _)| k == b"trak").any(|(_, trak)| {
+        child(trak, b"mdia").and_then(|m| child(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(b"soun")
+    })
+}
+
 /// An MP4 movie of `frames` H.264 pictures (stand-ins: a key picture, then others) at `fps`, 320 ×
 /// 240, for tests.
 #[cfg(test)]

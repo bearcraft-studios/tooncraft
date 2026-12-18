@@ -162,12 +162,16 @@ impl Editor {
     }
 
     /// Video `id` put into the open clip (the Library's Videos): its clip (the first named after
-    /// it, else a new one), as the Library puts clips in. One undo step.
+    /// it, else a new one: with a sound row when its movie has a sound track, whether or not a
+    /// row played it when the project was read), as the Library puts clips in. One undo step.
     pub fn insert_video(&mut self, id: Id) -> bool {
         let clip = match self.project.video_clip_of(id) {
             Some(c) => c,
             None => {
-                let sound = self.project.video(id).is_some_and(|v| v.sound);
+                let sound = self
+                    .project
+                    .video(id)
+                    .is_some_and(|v| v.sound || tooncraft_engine::export::movie::has_sound_track(&v.bytes));
                 match self.project.new_video_clip(id, sound) {
                     Some(c) => c,
                     None => return false,

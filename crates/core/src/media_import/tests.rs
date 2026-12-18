@@ -603,6 +603,69 @@ fn a_movie_the_system_names_no_length_for_goes_in_as_long_as_its_own_boxes_say()
 }
 
 #[test]
+fn a_movie_taken_in_opens_again_whole_and_its_clip_deleted_leaves_its_rows_showing_nothing() {
+    let s = session(Arc::new(Fake::default()));
+    let dir = folder("reopen");
+    // (the movie with a sound track, as the system says)
+    let movie = timed_movie(60, 30, true);
+    assert!(s.start_import(ImportFor::Video, vec![file(&dir, "walk movie.mp4", &movie)]));
+    assert_eq!(done(&s).videos, 1);
+    // inserted again from the Library: two rows showing its clip
+    let video = s.edit(|e| e.project.videos[0].id);
+    s.open_clip_library();
+    s.set_library_tab(LibraryTab::Videos);
+    assert!(s.library_tap(video));
+    // saved and opened: the video, its clip (picture and own sound) and both rows, nothing left out
+    let t = session(Arc::new(Fake::default()));
+    let opened = t.open_project_file(s.project_file().unwrap()).unwrap();
+    assert!(opened.skipped.is_empty(), "{:?}", opened.skipped);
+    // (scenes, symbols, rows, drawings: what the log counts at each save and open)
+    let counts = |s: &Session| {
+        s.edit(|e| {
+            let c = crate::save_guard::Counts::of(&e.project);
+            (c.scenes, c.symbols, c.layers, c.drawings)
+        })
+    };
+    assert_eq!(counts(&t), counts(&s));
+    let (scenes, symbols, rows, drawings) = counts(&t);
+    assert_eq!((scenes, symbols), (1, 1));
+    let (row, clip_rows) = top_row_and_its_clip(&t);
+    assert_eq!((row, clip_rows), ((1, 48), vec![(1, 60), (1, 60)]));
+    t.edit(|e| {
+        let clip = e.project.video_clip_of(e.project.videos[0].id).unwrap();
+        let shown: Vec<_> = e
+            .clip()
+            .unwrap()
+            .layers
+            .iter()
+            .filter_map(|r| r.drawings.first()?.layers.first()?.symbol.as_ref().map(|u| u.clip))
+            .collect();
+        assert_eq!(shown, [clip, clip]);
+        assert!(e.project.video_sound(e.project.videos[0].id).is_some());
+    });
+    // its clip deleted in the Library: the rows stay, showing nothing; saved and opened, their
+    // layers are kept as read and told as not shown (what a project whose clip was deleted says)
+    t.open_clip_library();
+    t.set_library_selecting(true);
+    let clip = t.edit(|e| e.project.symbols[0].clip.id);
+    assert!(!t.library_tap(clip));
+    t.library_action(crate::editor::ClipAction::Delete);
+    // (the counts a project whose video clip was deleted logs: no symbol, its two rows gone)
+    assert_eq!(counts(&t), (1, 0, rows - 2, drawings - 2));
+    let u = session(Arc::new(Fake::default()));
+    let opened = u.open_project_file(t.project_file().unwrap()).unwrap();
+    let skipped: Vec<(String, u32)> = opened.skipped.iter().map(|p| (p.what.clone(), p.count)).collect();
+    assert_eq!(skipped, [("symbol layer of a clip not read".to_owned(), 2)]);
+    // the video and its sound are still the project's: put in again from the Videos tab, a clip
+    // of it is made again, its picture and its own sound
+    let video = u.edit(|e| e.project.videos[0].id);
+    u.open_clip_library();
+    u.set_library_tab(LibraryTab::Videos);
+    assert!(u.library_tap(video));
+    assert_eq!(top_row_and_its_clip(&u), ((1, 48), vec![(1, 60), (1, 60)]));
+}
+
+#[test]
 fn the_log_says_what_the_system_read_of_a_movie_and_what_it_is_taken_as() {
     // 3 s at 24 fps, as its boxes say
     let movie = timed_movie(72, 24, false);
