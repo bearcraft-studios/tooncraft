@@ -4060,6 +4060,8 @@ mod bend_drag_tests;
 #[cfg(test)]
 mod drag_timing_tests;
 #[cfg(test)]
+mod every_build_tests;
+#[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
 mod fx_paused_tests;
