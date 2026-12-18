@@ -34,7 +34,10 @@ class VideoServices : VideoDecoder {
                 // a movie turned by its tags shows turned
                 val turn = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                 val (sw, sh) = if (turn % 180 != 0) h to w else w to h
-                val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                // (a length written as a decimal, or none: the tracks' own, else the core reads the
+                // movie's)
+                val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDoubleOrNull()
+                    ?.takeIf { it > 0 } ?: tracksLength(path)?.let { it / 1000.0 } ?: 0.0
                 val count = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull()
                 val sound = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
                 val seconds = ms / 1000.0
@@ -47,6 +50,22 @@ class VideoServices : VideoDecoder {
     } catch (e: Exception) {
         io.github.artcraftandroid.tooncraft.RunLog.failed("reading a movie", e, io.github.artcraftandroid.tooncraft.core.LogLevel.WARNING)
         null
+    }
+
+    /** The longest of the movie's tracks, as they name their lengths (microseconds). */
+    private fun tracksLength(path: String): Long? {
+        val x = MediaExtractor()
+        return try {
+            x.setDataSource(path)
+            (0 until x.trackCount).map { x.getTrackFormat(it) }
+                .filter { it.containsKey(MediaFormat.KEY_DURATION) }
+                .maxOfOrNull { it.getLong(MediaFormat.KEY_DURATION) }
+                ?.takeIf { it > 0 }
+        } catch (e: Exception) {
+            null
+        } finally {
+            x.release()
+        }
     }
 
     /** The rate the movie's picture track names. */
@@ -72,7 +91,12 @@ class VideoServices : VideoDecoder {
     @Synchronized
     override fun picture(path: String, seconds: Double): VideoPicture? = try {
         val r = open.getOrPut(path) { MediaMetadataRetriever().also { it.setDataSource(path) } }
-        val frame = r.getFrameAtTime((seconds.coerceAtLeast(0.0) * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+        val us = (seconds.coerceAtLeast(0.0) * 1_000_000).toLong()
+        // the picture showing then; where the system gives none (some decoders can't seek to any
+        // picture, or not to the last ones), the nearest key picture, then the one before
+        val frame = r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST)
+            ?: r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_PREVIOUS_SYNC)
         frame?.let { pixelsOf(it) }
     } catch (e: Exception) {
         io.github.artcraftandroid.tooncraft.RunLog.failed("decoding a movie's picture", e, io.github.artcraftandroid.tooncraft.core.LogLevel.WARNING)
