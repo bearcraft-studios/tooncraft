@@ -249,40 +249,77 @@ pub(super) fn sharpen(img: &mut Img, amount: f32) {
 }
 
 const WIDE: f32 = 45.0;
-const FAR: f32 = 2048.0;
+const FAR: f32 = super::stroke::FAR;
 
-/// The stroke effect, every distance found by looking at each pixel of its window.
+/// The stroke effect, every distance found by looking at each pixel of its window; anti-aliased,
+/// near the soft rim the distance to the nearest piece of edge any border pixel round it holds.
 pub(super) fn stroke(img: &mut Img, w: f32, align: StrokeAlign, colour: Rgba, anti_alias: bool) {
+    use super::stroke::{SLACK, coverage, in_ramp, pieces_of, window};
     if !super::positive(w) || img.w == 0 || img.h == 0 {
         return;
     }
     let level = |p: &[f32; 4]| (p[3] * 255.0).round();
     let covered: Vec<bool> = img.px.iter().map(|p| level(p) > 0.0).collect();
     let open: Vec<bool> = img.px.iter().map(|p| level(p) < 255.0).collect();
+    let half = if align == StrokeAlign::Center { w / 2.0 } else { w };
     let (to_covered, to_open) = if w >= WIDE {
         (exact(&covered, img.w, img.h), exact(&open, img.w, img.h))
     } else {
-        let n = (w.floor() as usize).max(1) + usize::from(anti_alias);
+        let n = window(w, half, anti_alias);
         (windowed(&covered, img.w, img.h, n), windowed(&open, img.w, img.h, n))
     };
-    let half = if align == StrokeAlign::Center { w / 2.0 } else { w };
+    let (iw, ih) = (img.w, img.h);
+    // the pieces of edge each border pixel holds
+    let edge = |seeds: &[bool]| -> Vec<Vec<super::stroke::Piece>> {
+        (0..iw * ih)
+            .map(|i| {
+                let mut held = Vec::new();
+                if anti_alias && on_border(seeds, (iw, ih), i % iw, i / iw) {
+                    pieces_of(img, seeds, i % iw, i / iw, &mut held);
+                }
+                held
+            })
+            .collect()
+    };
+    let (covered_edge, open_edge) = (edge(&covered), edge(&open));
+    // the distance from pixel `i` to the edge of `seeds` (`whole` from the nearest one's middle)
+    let near = |seeds: &[bool], edge: &[Vec<super::stroke::Piece>], whole: f32, i: usize, own: bool| -> f32 {
+        if !anti_alias || !in_ramp(whole, half) {
+            return whole;
+        }
+        let (x, y) = (i % iw, i / iw);
+        if seeds.get(i) == Some(&true) && (own || !on_border(seeds, (iw, ih), x, y)) {
+            return 0.0;
+        }
+        let r = whole + 2.0 * SLACK;
+        let reach = r.floor() as isize;
+        let mut best = FAR * FAR;
+        for yy in y as isize - reach..=y as isize + reach {
+            for xx in x as isize - reach..=x as isize + reach {
+                if xx < 0 || yy < 0 || xx as usize >= iw || yy as usize >= ih {
+                    continue;
+                }
+                for piece in edge.get(yy as usize * iw + xx as usize).map_or(&[][..], Vec::as_slice) {
+                    best = best.min(piece.squared_distance(x as f32, y as f32));
+                }
+            }
+        }
+        if best < FAR * FAR { best.sqrt() } else { whole }
+    };
     let c = colour.clamped();
     let paint = [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
     for (i, p) in img.px.iter_mut().enumerate() {
         let (dc, dopen) = (to_covered.get(i).copied().unwrap_or(FAR), to_open.get(i).copied().unwrap_or(FAR));
+        let a = p[3];
         let d = match align {
-            StrokeAlign::Outside => dc,
-            StrokeAlign::Inside => dopen,
-            StrokeAlign::Center => dc.max(dopen),
+            StrokeAlign::Outside => near(&covered, &covered_edge, dc, i, a >= 0.5),
+            StrokeAlign::Inside => near(&open, &open_edge, dopen, i, a <= 0.5),
+            StrokeAlign::Center => {
+                near(&covered, &covered_edge, dc, i, a >= 0.5).max(near(&open, &open_edge, dopen, i, a <= 0.5))
+            }
         };
-        if d > half + 1.0 {
+        let Some(mut cov) = coverage(d, half, anti_alias) else {
             continue;
-        }
-        let mut cov = if anti_alias {
-            let t = ((d - half) / 0.9).clamp(0.0, 1.0);
-            1.0 - t * t * (3.0 - 2.0 * t)
-        } else {
-            1.0
         };
         if anti_alias && align == StrokeAlign::Center {
             cov *= 1.0 - (2.0 - w).max(0.0) * 0.6 * (p[3] - 0.5).abs();
@@ -302,6 +339,17 @@ pub(super) fn stroke(img: &mut Img, w: f32, align: StrokeAlign, colour: Rgba, an
             }
         };
     }
+}
+
+/// Whether the pixel at `x`, `y` is a seed with a pixel that is not one among its eight
+/// neighbours (pixels past the picture count as neither).
+fn on_border(seeds: &[bool], (w, h): (usize, usize), x: usize, y: usize) -> bool {
+    let at = |x: isize, y: isize| -> Option<bool> {
+        (x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h)
+            .then(|| seeds.get(y as usize * w + x as usize) == Some(&true))
+    };
+    let (x, y) = (x as isize, y as isize);
+    at(x, y) == Some(true) && (-1..=1).any(|j| (-1..=1).any(|i| at(x + i, y + j) == Some(false)))
 }
 
 fn over(top: [f32; 4], under: [f32; 4]) -> [f32; 4] {

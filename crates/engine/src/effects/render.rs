@@ -481,9 +481,10 @@ pub(super) fn shadow_reach(radius: f32, offset: Vec2, global: bool, scale: f32, 
     (r, o)
 }
 
-/// The margin a stroke adds round the picture.
+/// The margin a stroke adds round the picture: anti-aliased, room too for its soft rim, which is
+/// measured from the edge within the outermost pixels (see `stroke`).
 fn stroke_pad(w: f32, align: StrokeAlign, anti_alias: bool, scale: f32) -> usize {
-    let extra = if anti_alias { scale } else { 0.0 };
+    let extra = if anti_alias { scale.max(super::stroke::RAMP + super::stroke::SLACK) } else { 0.0 };
     let p = match align {
         StrokeAlign::Inside => scale,
         StrokeAlign::Center => w / 2.0 + extra,

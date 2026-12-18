@@ -452,6 +452,182 @@ fn strokes_run_outside_inside_or_across_the_edge() {
     assert_eq!(wide.pixel(1, 40), [255, 0, 0, 255]);
 }
 
+/// A `w` × `h` layer of a shape in `rgb` with a smooth edge: each pixel's alpha the part of it the
+/// shape covers (16 × 16 samples, to the byte), the shape given by its signed distance at a point
+/// of the layer (below nought inside).
+fn shape_layer(w: u32, h: u32, sd: &dyn Fn(f32, f32) -> f32, rgb: [u8; 3]) -> Raster {
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let inside = (0..256)
+                .filter(|k| {
+                    sd(x as f32 + ((k % 16) as f32 + 0.5) / 16.0, y as f32 + ((k / 16) as f32 + 0.5) / 16.0) <= 0.0
+                })
+                .count();
+            let a = (inside as f32 / 256.0 * 255.0).round();
+            px.extend(rgb.map(|c| (f32::from(c) * a / 255.0).round() as u8));
+            px.push(a as u8);
+        }
+    }
+    let mut r = Raster::new(w, h);
+    r.paste(0, 0, w, h, &px);
+    r
+}
+
+/// A disc's signed distance (centre, radius).
+fn disc_at(cx: f32, cy: f32, r: f32) -> impl Fn(f32, f32) -> f32 {
+    move |x, y| (x - cx).hypot(y - cy) - r
+}
+
+/// A line's signed distance: round-ended, from `a` to `b`, `r` either side of its middle.
+fn line_at(a: (f32, f32), b: (f32, f32), r: f32) -> impl Fn(f32, f32) -> f32 {
+    move |x, y| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        (x - a.0 - t * dx).hypot(y - a.1 - t * dy) - r
+    }
+}
+
+/// What a black anti-aliased stroke `width` wide should make of a white pixel of alpha `a` whose
+/// middle lies `sd` from the shape's true edge (below nought inside): the stroke measured from that
+/// edge, full to its width (half of it either side, centred) and fading out over 0.9 of a pixel
+/// past it, then laid with the layer as each alignment lays it.
+fn ideal_stroke(a: f32, sd: f32, width: f32, align: StrokeAlign) -> [f32; 4] {
+    let rim = |d: f32, half: f32| {
+        let t = ((d - half) / 0.9).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    };
+    match align {
+        StrokeAlign::Outside => {
+            let c = rim(sd.max(0.0), width);
+            [a, a, a, a + c * (1.0 - a)]
+        }
+        StrokeAlign::Center => {
+            let c = rim(sd.abs(), width / 2.0) * (1.0 - (2.0 - width).max(0.0) * 0.6 * (a - 0.5).abs());
+            let v = a * (1.0 - c);
+            [v, v, v, c + v]
+        }
+        StrokeAlign::Inside => {
+            let v = (1.0 - rim((-sd).max(0.0), width)) * a;
+            [v, v, v, a]
+        }
+    }
+}
+
+/// A shape to stroke: its name, its layer's size and its signed distance.
+type Shape = (&'static str, (u32, u32), Box<dyn Fn(f32, f32) -> f32>);
+
+/// The shapes the stroke's rim is checked round: a circle, a diagonal line and a shallow line,
+/// with the layer's size.
+fn rim_shapes() -> [Shape; 3] {
+    [
+        ("a circle", (80, 80), Box::new(disc_at(40.37, 39.81, 20.3))),
+        ("a diagonal line", (80, 80), Box::new(line_at((14.2, 66.7), (65.6, 13.3), 3.1))),
+        ("a shallow line", (124, 52), Box::new(line_at((10.2, 18.7), (112.6, 32.3), 3.1))),
+    ]
+}
+
+#[test]
+fn anti_aliased_strokes_follow_a_smooth_edge_smoothly() {
+    // the reported case: a stroke 2.8 wide round smooth line art, its rim stepping a pixel at a
+    // time with the pixels' middles rather than following the edge
+    let width = 2.8;
+    let (mut worst, mut bad) = (0.0f32, Vec::new());
+    for (name, (w, h), sd) in rim_shapes() {
+        let layer = shape_layer(w, h, &*sd, [255, 255, 255]);
+        for align in [StrokeAlign::Outside, StrokeAlign::Center, StrokeAlign::Inside] {
+            let kind = EffectKind::Stroke { width, align, colour: Rgba::BLACK, anti_alias: true };
+            let out = apply(&layer, &[kind], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+            let (mut max, mut off, mut rim) = (0.0f32, 0, 0);
+            // across each column: how far the outline's extent (the alpha added up) is from the ideal's
+            let mut extent = 0.0f32;
+            for x in 0..w {
+                let (mut got_sum, mut want_sum) = (0.0f32, 0.0f32);
+                for y in 0..h {
+                    let a = f32::from(layer.pixel(x, y)[3]) / 255.0;
+                    let want = ideal_stroke(a, sd(x as f32 + 0.5, y as f32 + 0.5), width, align);
+                    let got = out.pixel(x, y).map(|v| f32::from(v) / 255.0);
+                    let e = got.iter().zip(want).map(|(g, w)| (g - w).abs()).fold(0.0, f32::max);
+                    max = max.max(e);
+                    off += usize::from(e > 0.25);
+                    rim += usize::from(want != [a; 4]);
+                    (got_sum, want_sum) = (got_sum + got[3], want_sum + want[3]);
+                }
+                if (20..w - 20).contains(&x) {
+                    extent = extent.max((got_sum - want_sum).abs());
+                }
+            }
+            println!(
+                "{name}, {align:?}, 2.8 wide: the most a pixel is off {max:.3} (bound 0.1), {off} of the {rim} pixels \
+                 it touches off by over a quarter (bound 0), the outline's extent across a column off by up to \
+                 {extent:.3} px (bound 0.15 along the shallow line)"
+            );
+            worst = worst.max(max);
+            if max > 0.1 || off > 0 {
+                bad.push(format!("{name}, {align:?}: {max} at worst, {off} pixels off by over a quarter"));
+            }
+            if align == StrokeAlign::Outside && name == "a shallow line" && extent > 0.15 {
+                bad.push(format!("{name}: the outline's extent off by {extent} px"));
+            }
+        }
+    }
+    println!("at worst {worst:.3} off");
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn strokes_without_anti_aliasing_stay_hard() {
+    for (name, (w, h), sd) in rim_shapes() {
+        let layer = shape_layer(w, h, &*sd, [255, 255, 255]);
+        for align in [StrokeAlign::Outside, StrokeAlign::Center, StrokeAlign::Inside] {
+            let kind = EffectKind::Stroke { width: 2.8, align, colour: Rgba::BLACK, anti_alias: false };
+            let out = apply(&layer, &[kind], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+            let (mut soft, mut drawn) = (0, 0);
+            for y in 0..h {
+                for x in 0..w {
+                    let (was, now) = (layer.pixel(x, y), out.pixel(x, y));
+                    // outside the layer: the stroke there wholly or not at all; within its opaque
+                    // part (inside): black or the layer's white
+                    let hard = match align {
+                        StrokeAlign::Inside => was[3] < 255 || now == [0, 0, 0, 255] || now == was,
+                        _ => was[3] > 0 || now[3] == 0 || now == [0, 0, 0, 255],
+                    };
+                    soft += usize::from(!hard);
+                    drawn += usize::from(now != was);
+                }
+            }
+            println!("{name}, {align:?}, not anti-aliased: {drawn} pixels stroked, {soft} of them soft (bound 0)");
+            assert!(drawn > 0 && soft == 0, "{name}, {align:?}: {soft} soft pixels");
+        }
+    }
+}
+
+/// Line art (a ring, a diagonal and a shallow line, grey) with a black stroke 2.8 wide outside,
+/// over white and blown up eight times, as a PNG in the folder `FX_PICTURES_TO` names.
+#[test]
+#[ignore = "pictures to look at, drawn by hand: FX_PICTURES_TO=<folder>"]
+fn a_strokes_rim_drawn_to_a_picture() {
+    let Ok(dir) = std::env::var("FX_PICTURES_TO") else { return };
+    let (w, h) = (150u32, 90u32);
+    let ring = disc_at(42.3, 44.6, 27.2);
+    let diagonal = line_at((84.2, 78.1), (138.6, 12.3), 2.6);
+    let shallow = line_at((70.5, 24.2), (118.4, 33.9), 1.9);
+    let art = move |x: f32, y: f32| (ring(x, y).abs() - 2.4).min(diagonal(x, y)).min(shallow(x, y));
+    let layer = shape_layer(w, h, &art, [90, 90, 90]);
+    let kind = EffectKind::Stroke { width: 2.8, align: StrokeAlign::Outside, colour: Rgba::BLACK, anti_alias: true };
+    let out = apply(&layer, &[kind], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    let k = 8u32;
+    let mut rgb = Vec::with_capacity((w * h * k * k * 3) as usize);
+    for y in 0..h * k {
+        for x in 0..w * k {
+            let p = out.pixel(x / k, y / k);
+            rgb.extend((0..3).map(|c| p[c].saturating_add(255 - p[3])));
+        }
+    }
+    let png = crate::export::image::png(w * k, h * k, &rgb, 3);
+    std::fs::write(std::path::Path::new(&dir).join("stroke-2.8-outside.png"), png).unwrap();
+}
+
 #[test]
 fn effects_run_in_order_each_on_what_the_last_made() {
     let layer = layer_with_rect(100, 100, (40, 40, 20, 20), [0, 0, 0]);
