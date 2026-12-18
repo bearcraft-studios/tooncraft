@@ -109,6 +109,24 @@ pub fn tap_radius_limit(s: f32) -> Option<f32> {
     let s = s.clamp(0.0, 1.0);
     Some((s * 90.0 + (1.0 - s) * 40.0).max(40.0))
 }
+
+/// A stroke with `tool`, as the log's ring of touches says what a press did (see
+/// `applog::touch_ring`).
+pub(crate) fn stroke_said(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Brush => "a stroke",
+        Tool::Eraser => "an eraser stroke",
+        Tool::Smudge => "a smudge stroke",
+        Tool::Pointer => "a transform",
+        Tool::Selection => "a selection",
+        Tool::Fill => "a fill",
+        Tool::Pipette => "the pipette",
+        Tool::Text => "the text tool",
+        Tool::Path => "the path tool",
+        Tool::Bone => "the bone tool",
+        Tool::Mesh => "the mesh tool",
+    }
+}
 /// A second finger this soon after the first (seconds) makes the first one's stroke a gesture
 /// (later, the stroke is kept).
 pub const STROKE_GRACE: f64 = 0.3;
@@ -367,6 +385,40 @@ impl Touches {
     /// Whether a finger, the pen or the mouse is down.
     pub fn any_down(&self) -> bool {
         !self.fingers.is_empty() || self.drawing.is_some()
+    }
+
+    /// How many strokes began so far (for the log's ring of touches: see `applog::touch_ring`).
+    pub(crate) fn strokes_begun(&self) -> u64 {
+        self.log.begun()
+    }
+
+    /// What pointer `id` is doing as it lifts (or is taken back), as the log's ring of touches says
+    /// it (see `applog::touch_ring`), and whether that is anything: a stroke with the tool in hand,
+    /// a gesture, a page flip, the ruler moved, or nothing.
+    pub(crate) fn doing(&self, e: &Editor, id: u64) -> (&'static str, bool) {
+        if self.knob_finger == Some(id) {
+            return ("holding a motion path knob's other handle", true);
+        }
+        if self.drawing.is_some_and(|(d, _)| d == id) {
+            return (stroke_said(e.tool()), true);
+        }
+        if self.waiting.is_some_and(|(w, _)| w == id) {
+            return ("a finger waiting to draw", false);
+        }
+        if self.flip.as_ref().is_some_and(|f| f.ids.contains(&id)) {
+            return ("a page flip", true);
+        }
+        let finger = self.fingers.iter().any(|f| f.id == id);
+        if finger && e.ruler_pinching() {
+            return ("the ruler moved", true);
+        }
+        if finger && self.gesture.is_some() {
+            return ("a gesture", true);
+        }
+        if finger && self.held {
+            return ("nothing (the touches held after a gesture)", false);
+        }
+        ("nothing", false)
     }
 
     /// When (the events' clock) a pointer held on the canvas takes the pipette up, if one waits.

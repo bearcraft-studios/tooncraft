@@ -204,12 +204,19 @@ pub(crate) struct InputLog {
     /// What the frames make of the stroke under way, kept with the session's (none for pointers
     /// handled alone, as in tests): its line ends with it.
     lag: Option<Arc<Mutex<StrokeLag>>>,
+    /// Strokes begun so far (for the touches' ring: a press that began one did something).
+    begun: u64,
 }
 
 impl InputLog {
     /// The strokes' lines end with what `lag` (the session's) makes of them.
     pub(crate) fn watch_lag(&mut self, lag: Arc<Mutex<StrokeLag>>) {
         self.lag = Some(lag);
+    }
+
+    /// How many strokes began so far.
+    pub(crate) fn begun(&self) -> u64 {
+        self.begun
     }
 
     /// An event as the system gave it, before anything is done with it: what is odd about it is
@@ -354,6 +361,7 @@ impl InputLog {
         };
         s.sample(ev, canvas);
         self.stroke = Some(s);
+        self.begun = self.begun.wrapping_add(1);
         if let Some(lag) = &self.lag {
             let brush = brush.map(|(name, size)| (name.to_owned(), size));
             lag.lock().began(ev.id, kind_name(ev.kind), brush, tooncraft_engine::paint::stamps_time());
@@ -382,6 +390,11 @@ impl InputLog {
     pub(crate) fn ended(&mut self, how: StrokeEnd, time: f64) {
         let Some(mut s) = self.stroke.take() else { return };
         let lag = self.lag.as_ref().and_then(|lag| lag.lock().ended(tooncraft_engine::paint::stamps_time()));
+        // the touches' last presses and lifts after a stroke that lagged, once the session is let
+        // go (see `touch_ring`)
+        if lag.as_ref().is_some_and(|l| l.lagged) {
+            super::touch_ring::want("after a stroke that lagged");
+        }
         if time.is_finite() && time > s.last {
             s.last = time;
         }
@@ -406,7 +419,7 @@ impl InputLog {
         let mut line = s.line(how);
         if let Some(lag) = lag {
             line.push_str("; ");
-            line.push_str(&lag);
+            line.push_str(&lag.words);
         }
         match how {
             StrokeEnd::Lifted => note_with(log::Level::Info, STROKE, STROKES, &line),

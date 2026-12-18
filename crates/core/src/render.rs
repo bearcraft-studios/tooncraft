@@ -286,6 +286,9 @@ fn draw_until_lost(
     let mut drew = false;
     // the system's word that it is short of memory, as last acted on
     let mut trims = shared.state.lock().gpu_trims;
+    // the screen's refreshes as the system tells them, for when each frame shows on the screen
+    // (the stroke's line in the log: see applog::on_screen)
+    let refreshes = crate::window::Refreshes::start();
     // tries at the first frame the window's surface refused (see canvas_trouble::never_draws)
     let mut refused = 0u32;
     // (and whether its display was checked before its first frame: see
@@ -490,7 +493,8 @@ fn draw_until_lost(
             }
             (None, None) => {}
         }
-        shared.frame_took(&gathered, started.elapsed());
+        let shows = refreshes.as_ref().and_then(|r| r.on_screen(Instant::now(), shared.started));
+        shared.frame_shown(&gathered, started.elapsed(), shows);
         shared.gpu_memory_look(r, &gpu.device);
         if !drew {
             if crate::canvas_trouble::never_draws(drew, refused, errors) {

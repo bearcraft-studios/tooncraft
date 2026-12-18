@@ -40,6 +40,8 @@ android_logger = { version = "0.15", default-features = false }
 ndk = { version = "0.9", default-features = false }
 jni-sys = "0.3"
 raw-window-handle = "0.6"
+# the screen's refreshes as the choreographer tells them, looked up as the app runs (window.rs)
+libc = "0.2"
 
 # the exported methods read from the source, for plugins' app API (build_app_api.rs)
 [build-dependencies]

@@ -1408,8 +1408,9 @@ pub(crate) struct Shared {
     last_frame: Mutex<FrameTimes>,
     /// Pointer moves that came while the session was held elsewhere (a frame being gathered),
     /// taken in by the next to hold it, in order (see [`take_moves`]): the interface's thread
-    /// never waits on a frame for a move. Each with when it came (the session's clock).
-    moves: Mutex<Vec<(PointerEvent, f64)>>,
+    /// never waits on a frame for a move. Each with when it came (the session's clock), and how
+    /// long before that its event came (ms; see [`applog::stroke_lag::event_age_ms`]).
+    moves: Mutex<Vec<(PointerEvent, f64, f32)>>,
     /// The system's latest guesses of where a pointer goes next, waiting with the moves to be
     /// taken in after them.
     predicted: Mutex<Option<Guesses>>,
@@ -1443,16 +1444,32 @@ pub struct FrameTimes {
 
 impl Shared {
     /// A frame gathered as `g` (the session held for it) and then sent and drawn in `drawn`: a
-    /// slow one goes in the log (see [`SlowFrames`]).
+    /// slow one goes in the log (see [`SlowFrames`]). When it shows on the screen isn't told here
+    /// (see [`Shared::frame_shown`]).
     pub(crate) fn frame_took(&self, g: &Gathered, drawn: std::time::Duration) {
+        self.frame_shown(g, drawn, None);
+    }
+
+    /// [`Shared::frame_took`], the frame showing on the screen as `on_screen` says, where that is
+    /// known (for the stroke's line: see `applog::stroke_lag`).
+    pub(crate) fn frame_shown(
+        &self,
+        g: &Gathered,
+        drawn: std::time::Duration,
+        on_screen: Option<applog::on_screen::OnScreen>,
+    ) {
         self.drawn_opens.store(g.opens, std::sync::atomic::Ordering::Release);
         // (the stroke under way's samples it shows, and its time from gathering to shown)
-        self.stroke_lag.lock().shown(self.now(), g.began.elapsed());
+        self.stroke_lag.lock().shown(self.now(), g.began.elapsed(), on_screen);
         *self.last_frame.lock() = FrameTimes { held: g.took, worked: g.worked, drawn };
         let line = self.slow.lock().look(g.took, drawn, g);
         if let Some(line) = line {
             applog::note_with(log::Level::Warn, "slow frame", SLOW_FRAMES, &line);
+            // with the touches' last presses and lifts (see `applog::touch_ring`)
+            applog::touch_ring::write("with a slow frame");
         }
+        // (and what a stroke that lagged asked for, the session let go)
+        applog::touch_ring::write_wanted();
         // what it showed, for the run's worst moments; a slow one among them?
         applog::worst::shown(g.about);
         let total = g.took + g.worked + drawn;
@@ -1577,6 +1594,30 @@ impl Session {
 
     fn edit<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> T {
         self.with(|st| f(&mut st.editor))
+    }
+
+    /// [`Session::pointer`], its event `age` ms before it came (see
+    /// [`applog::stroke_lag::event_age_ms`]); what the log's ring of touches waits to write is
+    /// written once the session is let go.
+    fn pointer_aged(&self, event: PointerEvent, age: f32) -> Option<TouchOutcome> {
+        let now = self.shared.now();
+        if event.phase == Phase::Move {
+            let Some(mut st) = self.shared.state.try_lock() else {
+                self.shared.moves.lock().push((event, now, age));
+                return None;
+            };
+            return self.held(&mut st, |st| {
+                take_moves(&self.shared, st);
+                pointer_held(&self.shared, st, now, (now, age), event)
+            });
+        }
+        let outcome = self.with(|st| {
+            // (after the moves before it, those waiting for the frame too)
+            take_moves(&self.shared, st);
+            pointer_held(&self.shared, st, now, (now, age), event)
+        });
+        applog::touch_ring::write_wanted();
+        outcome
     }
 
     /// `f` on the editor for shortcut `s` a person ran: the plugins stepping in on it told first,
@@ -2027,8 +2068,15 @@ pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
 }
 
 /// Pointer event `event` handled with the session held (`now`: the session's clock; it came at
-/// `arrived`, earlier when it waited to be taken in).
-fn pointer_held(shared: &Shared, st: &mut State, now: f64, arrived: f64, event: PointerEvent) -> Option<TouchOutcome> {
+/// `arrived`, earlier when it waited to be taken in, its event `age` ms before that: see
+/// [`applog::stroke_lag::event_age_ms`]).
+fn pointer_held(
+    shared: &Shared,
+    st: &mut State,
+    now: f64,
+    (arrived, age): (f64, f32),
+    event: PointerEvent,
+) -> Option<TouchOutcome> {
     st.editor.set_now(now);
     // the interface's clock may not be the session's: a held pointer's time is kept in its
     st.touches.time_offset = event.time - now;
@@ -2036,9 +2084,16 @@ fn pointer_held(shared: &Shared, st: &mut State, now: f64, arrived: f64, event: 
     if transforming && event.phase == Phase::Down {
         st.transform_probe = st.pixel_layer_place();
     }
+    // (a press or a lift for the log's ring of touches, read before the touches take it; its way
+    // to the app, for the stroke's line)
+    let seen = applog::touch_ring::Seen::of(&event, age, |id| st.touches.doing(&st.editor, id));
+    shared.stroke_lag.lock().event_came(event.id, age);
+    let begun = st.touches.strokes_begun();
     let outcome = st.touches.handle(&mut st.editor, event);
+    let stroke = (st.touches.strokes_begun() != begun).then(|| touch::stroke_said(st.editor.tool()));
+    applog::touch_ring::took(seen, applog::touch_ring::outcome_said(outcome).or(stroke));
     // (a sample of the stroke under way: its wait to be shown watched, for the stroke's line)
-    shared.stroke_lag.lock().taken(event.id, arrived);
+    shared.stroke_lag.lock().taken(event.id, arrived, age);
     let stroking = st.editor.stroking();
     st.cursor.follow(&event, stroking);
     // the first time the transform tool moves a pixel layer itself, its guide comes
@@ -2108,13 +2163,13 @@ pub(crate) fn take_moves(shared: &Shared, st: &mut State) {
     }
     let now = shared.now();
     shared.stroke_lag.lock().queued(moves.len());
-    let keys: Vec<Option<(u64, bool)>> = moves.iter().map(|(e, _)| Some((e.id, e.phase == Phase::Move))).collect();
+    let keys: Vec<Option<(u64, bool)>> = moves.iter().map(|(e, ..)| Some((e.id, e.phase == Phase::Move))).collect();
     let budget = moves_budget(st);
     // the line's reach to the pen shown once, after the last of them and the guesses
     st.editor.moves_taking();
-    for ((event, arrived), later) in moves.into_iter().zip(input_budget::later_moves(&keys)) {
+    for ((event, arrived, age), later) in moves.into_iter().zip(input_budget::later_moves(&keys)) {
         if !budget.skips(later) {
-            pointer_held(shared, st, now, arrived, event);
+            pointer_held(shared, st, now, (arrived, age), event);
         }
     }
     // the guesses of where the pen goes next, after where it went
@@ -2575,22 +2630,8 @@ impl Session {
     /// move that comes while the session is held elsewhere (a frame being gathered) waits beside
     /// it and is taken in by the next to hold it (it does nothing else a caller hears of).
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
-        let now = self.shared.now();
-        if event.phase == Phase::Move {
-            let Some(mut st) = self.shared.state.try_lock() else {
-                self.shared.moves.lock().push((event, now));
-                return None;
-            };
-            return self.held(&mut st, |st| {
-                take_moves(&self.shared, st);
-                pointer_held(&self.shared, st, now, now, event)
-            });
-        }
-        self.with(|st| {
-            // (after the moves before it, those waiting for the frame too)
-            take_moves(&self.shared, st);
-            pointer_held(&self.shared, st, now, now, event)
-        })
+        // (its event's time is the interface's own: how long before it came isn't known)
+        self.pointer_aged(event, f32::NAN)
     }
 
     /// The places pointer `id` (of `kind`) moved through since its last event, each at its own time
@@ -2602,22 +2643,26 @@ impl Session {
     /// (two fingers' pinch) are handed over in the order they happened, a place of each in turn.
     pub fn pointer_moves(&self, id: u64, kind: PointerKind, samples: Vec<PointerSample>) {
         let now = self.shared.now();
-        let events = samples.into_iter().map(|p| PointerEvent {
-            id,
-            phase: Phase::Move,
-            kind,
-            x: p.x,
-            y: p.y,
-            pressure: p.pressure,
-            radius: p.radius,
-            tilt: p.tilt,
-            orientation: p.orientation,
-            time: happened(now, p.ago),
+        let events = samples.into_iter().map(|p| {
+            let event = PointerEvent {
+                id,
+                phase: Phase::Move,
+                kind,
+                x: p.x,
+                y: p.y,
+                pressure: p.pressure,
+                radius: p.radius,
+                tilt: p.tilt,
+                orientation: p.orientation,
+                time: happened(now, p.ago),
+            };
+            // (with how long before now it came, as the system timed it: for the stroke's line)
+            (event, applog::stroke_lag::event_age_ms(p.ago))
         });
         // a stroke's: the canvas's thread takes them in with its next frame (or the pointer's next
         // event first), told now unless it is busy with one (it looks for them when it is done)
         if moves_wait_for_frames(&self.shared) {
-            self.shared.moves.lock().extend(events.map(|e| (e, now)));
+            self.shared.moves.lock().extend(events.map(|(e, age)| (e, now, age)));
             if let Some(st) = self.shared.state.try_lock() {
                 self.shared.wake.notify_all();
                 drop(st);
@@ -2625,16 +2670,16 @@ impl Session {
             return;
         }
         let Some(mut st) = self.shared.state.try_lock() else {
-            self.shared.moves.lock().extend(events.map(|e| (e, now)));
+            self.shared.moves.lock().extend(events.map(|(e, age)| (e, now, age)));
             return;
         };
         self.held(&mut st, |st| {
-            let events: Vec<PointerEvent> = events.collect();
+            let events: Vec<(PointerEvent, f32)> = events.collect();
             let last = events.len().saturating_sub(1);
             let budget = moves_budget(st);
-            for (k, event) in events.into_iter().enumerate() {
+            for (k, (event, age)) in events.into_iter().enumerate() {
                 if !budget.skips(k < last) {
-                    pointer_held(&self.shared, st, now, now, event);
+                    pointer_held(&self.shared, st, now, (now, age), event);
                 }
             }
         });
@@ -2656,7 +2701,8 @@ impl Session {
         ago: f32,
     ) -> Option<TouchOutcome> {
         let time = happened(self.shared.now(), ago);
-        self.pointer(PointerEvent { id, phase, kind, x, y, pressure, radius, tilt, orientation, time })
+        let event = PointerEvent { id, phase, kind, x, y, pressure, radius, tilt, orientation, time };
+        self.pointer_aged(event, applog::stroke_lag::event_age_ms(ago))
     }
 
     /// Pointer `landing` is landing, and the system says `pointers` are down (every pointer of its
@@ -2671,6 +2717,8 @@ impl Session {
         let ids: Vec<u64> = pointers.iter().map(|p| p.id).collect();
         let lost = self.with(|st| {
             take_moves(&self.shared, st);
+            // (the log's ring of touches lets go of those it holds whose lifts never came)
+            applog::touch_ring::took(Some(applog::touch_ring::Seen::Pointers(ids.clone())), None);
             let time = now + st.touches.time_offset;
             let lost = st.touches.keep_live(&mut st.editor, &ids, time);
             st.touches.expect_landing(landing, pointers);
@@ -2682,6 +2730,7 @@ impl Session {
             }
             lost
         });
+        applog::touch_ring::write_wanted();
         if lost > 0 {
             log::warn!("touch: {lost} finger(s) whose lift never came called off as another landed");
         }
@@ -2696,6 +2745,8 @@ impl Session {
         let now = self.shared.now();
         let left = self.with(|st| {
             take_moves(&self.shared, st);
+            // (the log's ring of touches lets go of them too)
+            applog::touch_ring::took(Some(applog::touch_ring::Seen::Gone(ids.clone())), None);
             let time = now + st.touches.time_offset;
             let left = st.touches.left(&mut st.editor, &ids, time);
             if left > 0 {
@@ -2705,6 +2756,7 @@ impl Session {
             }
             left
         });
+        applog::touch_ring::write_wanted();
         if left > 0 {
             log::info!("touch: {left} finger(s) beside the canvas let go of as the last on it lifted");
         }

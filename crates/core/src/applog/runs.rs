@@ -142,10 +142,11 @@ pub fn log_crash(text: String) {
     log::logger().flush();
 }
 
-/// A crash's lines in the log: [`CRASHED`], what the interface said of it (`text`), and the last
-/// things the person did.
+/// A crash's lines in the log: [`CRASHED`], what the interface said of it (`text`), the last
+/// things the person did, and the touches' last presses and lifts.
 pub(crate) fn crash_text(text: &str) -> String {
-    format!("{CRASHED}{text}{}", super::actions::actions_block())
+    let touches = super::touch_ring::recent("as the app crashed").map(|t| format!("\n{t}")).unwrap_or_default();
+    format!("{CRASHED}{text}{}{touches}", super::actions::actions_block())
 }
 
 /// The app closes as it should: the log's last line says so, so that the next run can tell.
@@ -650,13 +651,17 @@ mod tests {
     }
 
     /// A crash in the interface's code is told with the last things the person did under it, and
-    /// the run's end read from it says what the crash said alone.
+    /// the run's end read from it says what the crash said alone. The touches' last presses and
+    /// lifts come after them, where there were any.
     #[test]
     fn a_crash_is_told_with_the_last_things_done() {
-        let text = super::super::actions::capture::captured(|| {
-            super::super::actions::remember("interface", "settings opened");
-            super::super::actions::remember("plugin", "plugin jane.timer turned on");
-            crash_text("uncaught on thread \"main\": java.lang.IllegalStateException: no")
+        use super::super::touch_ring;
+        let (text, _) = touch_ring::capture::captured(|| {
+            super::super::actions::capture::captured(|| {
+                super::super::actions::remember("interface", "settings opened");
+                super::super::actions::remember("plugin", "plugin jane.timer turned on");
+                crash_text("uncaught on thread \"main\": java.lang.IllegalStateException: no")
+            })
         });
         let (said, done) = text.split_once('\n').unwrap();
         assert_eq!(said, "the app crashed: uncaught on thread \"main\": java.lang.IllegalStateException: no");
@@ -664,6 +669,23 @@ mod tests {
         assert!(done.ends_with(" plugin: plugin jane.timer turned on"), "{done}");
         let log = format!("14:03:07.250 ERROR crash: {text}\n");
         assert_eq!(run_end(Some(&log)), format!("it crashed: {}", said.trim_start_matches(CRASHED)));
+        // a pen pressed before it: told after them
+        let (text, _) = touch_ring::capture::captured(|| {
+            let pen = touch_ring::Seen::Down {
+                id: 2,
+                kind: crate::touch::PointerKind::Pen,
+                place: (500.0, 300.0),
+                pressure: 0.5,
+                late: 4.0,
+            };
+            touch_ring::took(Some(pen), None);
+            crash_text("uncaught")
+        });
+        let touches = "\nthe last 1 touches (1 in this run so far), oldest first, as the app crashed:\n    -0.0 s  down #2 \
+                       pen, pressure 0.50 at 500,300 px, taken 4.0 ms after its event";
+        assert!(text.ends_with(touches), "{text}");
+        let log = format!("14:03:07.250 ERROR crash: {text}\n");
+        assert_eq!(run_end(Some(&log)), "it crashed: uncaught");
     }
 
     #[test]

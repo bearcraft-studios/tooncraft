@@ -22,7 +22,9 @@
 //! What happens often goes in as notes, each kind bounded (see [`notes`]): each stroke and odd
 //! input from the pointers ([`input`]), what the interface opens and closes and its slow frames
 //! ([`interface`]). A slow frame's line names the effects it made and the plugin calls that ran
-//! meanwhile, with their times ([`frame_costs`]).
+//! meanwhile, with their times ([`frame_costs`]). Each stroke's line tells its lag, the whole way
+//! from the pen to the screen ([`stroke_lag`]); the touches' last presses and lifts go in with a
+//! slow frame, a stroke that lagged, a stall and a crash ([`touch_ring`]).
 
 pub(crate) mod actions;
 pub mod desktop_start;
@@ -32,12 +34,14 @@ pub(crate) mod gpu_memory;
 pub(crate) mod input;
 pub(crate) mod interface;
 pub mod notes;
+pub(crate) mod on_screen;
 mod runs;
 #[cfg_attr(not(target_os = "android"), allow(unused_imports))]
 pub(crate) use runs::{gl_first, never_drew_let_go};
 pub(crate) mod settings_told;
 pub mod share;
 pub(crate) mod stroke_lag;
+pub(crate) mod touch_ring;
 pub mod trail;
 pub(crate) mod work;
 pub(crate) mod worst;
@@ -229,6 +233,11 @@ pub fn panic_text(info: &std::panic::PanicHookInfo<'_>) -> String {
                 done.join("\n  ")
             ));
         }
+        // and the touches' last presses and lifts
+        if let Some(touches) = touch_ring::recent("as the app crashed") {
+            text.push('\n');
+            text.push_str(&touches);
+        }
     }
     text
 }
@@ -388,6 +397,10 @@ impl ThreadWatch {
             WatchTold::Answered { ms } => format!("the app's thread answered again after {ms} ms"),
         };
         note_with(log::Level::Warn, "stall", STALLS, &line);
+        // with the touches' last presses and lifts
+        if let WatchTold::Stalled { .. } = told {
+            touch_ring::write("as the app's thread was kept from its input");
+        }
         // one of the run's worst moments? (with what the canvas showed when last drawn)
         if let WatchTold::Answered { ms } = told {
             worst::offer(ms, worst::Moment::Stall, || worst::with_heat(worst::last_shown()));
