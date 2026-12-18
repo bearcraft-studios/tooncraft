@@ -6252,6 +6252,8 @@ fn ghost_layers<'a>(
 
 #[cfg(test)]
 mod brush_size_tests;
+#[cfg(test)]
+mod dont_loop_tests;
 
 #[cfg(test)]
 mod stock_brush_timing_tests;
