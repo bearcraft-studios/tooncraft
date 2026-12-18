@@ -203,7 +203,11 @@ mod system {
             let ahead = self.last.as_ref().is_some_and(|(start, _, _)| *start <= at && at - *start < UNITS as i64);
             if !ahead {
                 let pos = PROPVARIANT::from(at);
-                unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &pos).ok()? };
+                if unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &pos) }.is_err() {
+                    // a movie it can't seek in (one in fragments with no index): read on from its
+                    // start
+                    self.reader = open_reader(&self.path).ok()?;
+                }
                 self.last = None;
             }
             let frame = (UNITS / self.fps) as i64;
@@ -417,6 +421,32 @@ mod tests {
         let picture = super::system::Reader::open(&path.to_string_lossy()).and_then(|mut r| r.picture(0.0));
         let _ = std::fs::remove_dir_all(&dir);
         Some(picture.unwrap_or_else(|| panic!("{w} x {h}: no picture back")))
+    }
+
+    #[test]
+    fn a_movie_in_fragments_gives_its_pictures_however_far_in_and_back() {
+        // 3 s at 30 fps in fragments with no index, as some recorders and editors write them,
+        // through the system's encoder where there is one (none: nothing to check)
+        let dir = std::env::temp_dir().join(format!("tooncraft-decode-fragments-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("movie.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30:duration=3"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "frag_keyframe+empty_moov"])
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            return;
+        }
+        let path = path.to_string_lossy().into_owned();
+        let mut reader = super::system::Reader::open(&path).unwrap();
+        for seconds in [0.0, 1.0, 2.5, 0.5, 2.9, 0.0] {
+            let p = reader.picture(seconds);
+            assert_eq!(p.map(|p| (p.width, p.height)), Some((160, 90)), "{seconds} s in");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
