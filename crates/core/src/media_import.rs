@@ -236,6 +236,8 @@ fn take(
                 duration: facts.duration,
                 sound: facts.has_sound,
             };
+            let (lost, line) = movie.told(&bytes);
+            crate::applog::work::told("import", lost, &line);
             return Ok(Taken::Movie(f.name.clone(), bytes, movie));
         }
         if target == ImportFor::Video {

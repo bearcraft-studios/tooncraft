@@ -48,6 +48,30 @@ pub struct MovieFacts {
     pub sound: bool,
 }
 
+impl MovieFacts {
+    /// What the log says of movie `bytes` as the system read it: its facts, and the rate and
+    /// length it is taken at where the movie's own boxes say better (see
+    /// `tooncraft_engine::video::timing_of`); whether that leaves it no length (it isn't taken in).
+    pub(crate) fn told(&self, bytes: &[u8]) -> (bool, String) {
+        let mut line = format!(
+            "a movie as the system read it: {} × {} pixels, {:.3} fps, {:.3} s, {}",
+            self.size.0,
+            self.size.1,
+            self.fps,
+            self.duration,
+            if self.sound { "with sound" } else { "no sound" }
+        );
+        let (fps, duration) = video::timing_of(self.fps, self.duration, bytes);
+        let lost = duration <= 0.0;
+        if lost {
+            line.push_str("; no length known, from the system or the movie: not taken in");
+        } else if fps.to_bits() != self.fps.to_bits() || duration.to_bits() != self.duration.to_bits() {
+            line.push_str(&format!("; taken as the movie itself says: {fps:.3} fps, {duration:.3} s"));
+        }
+        (lost, line)
+    }
+}
+
 /// A new image sequence row's name, and a picture's row's (its clip's) name.
 pub const SEQUENCE_ROW: &str = "Image Sequence";
 pub const IMAGE_ROW: &str = "Image";

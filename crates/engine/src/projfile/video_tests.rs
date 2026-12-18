@@ -141,3 +141,68 @@ fn a_video_renamed_or_deleted_is_written_so() {
     let (layers, _) = records(&files[&format!("Animations/{}.tsanim", q.file.uuid(Kind::Object, clip.clip.id))]);
     assert!(layers.values().any(|(kind, r)| *kind == 12 && r["cl"]["id"] == json!(vid)));
 }
+
+/// A project as an import the system named a length of `kept` seconds for left it (none, or a
+/// movie in fragments' first fragment's): the video kept so, its clip's video row and own sound as
+/// short, a row showing it in the scene.
+fn kept_with_length(kept: f64) -> (Project, Vec<u8>) {
+    let movie = Arc::new(crate::export::movie::plain_movie(48, 24));
+    let mut p = Project::new("Film", 64, 48, 24);
+    let id = p.new_id();
+    let video = crate::video::Video::new(id, "beach", movie, (320, 240), 24.0, 2.0);
+    p.videos.push(crate::video::Video { duration: kept, ..video });
+    let clip = p.new_video_clip(id, true).unwrap();
+    let mut scene = p.scenes[0].clone();
+    let at = InsertAt { selected: Some(0), frame: 1, first_frame: false, drawing_length: 1, whole_canvas: false };
+    p.insert_symbol_row(&mut scene, (64, 48), clip, at).unwrap();
+    p.scenes[0] = scene;
+    let bytes = write(&p, &EditState::default(), NOW).unwrap();
+    (p, bytes)
+}
+
+#[test]
+fn a_video_kept_with_no_length_or_far_too_short_opens_whole_and_is_written_with_its_movies_own() {
+    // no length, and 0.1 s (2 frames) of a 2 s movie
+    for (kept, frames) in [(0.0, 1), (0.1, 2)] {
+        let (p, bytes) = kept_with_length(kept);
+        // the file as such an import wrote it: that length, the sound row as short
+        let files = unpack(&bytes);
+        let vid = p.file.uuid(Kind::Object, p.videos[0].id);
+        let meta: Value = serde_json::from_slice(&files[&format!("Videos/{vid}")]).unwrap();
+        assert_eq!(meta["du"], json!(kept));
+        let clip_name = p.file.uuid(Kind::Object, p.symbols[0].clip.id);
+        let sound_drawing = p.file.uuid(Kind::Object, p.symbols[0].clip.layers[1].drawings[0].id);
+        let (_, drawings) = records(&files[&format!("Animations/{clip_name}.tsanim")]);
+        assert_eq!((&drawings[&sound_drawing]["s"], &drawings[&sound_drawing]["e"]), (&json!(1), &json!(frames)));
+        // opened: the movie's own length, its clip whole, shown in the scene, nothing left out
+        let opened = read(&bytes).unwrap();
+        assert!(opened.skipped.is_empty(), "{kept}: {:?}", opened.skipped);
+        let q = &opened.project;
+        let v = &q.videos[0];
+        assert_eq!((v.duration, v.fps, v.frames()), (2.0, 24.0, 48), "{kept}");
+        let clip = q.video_clip_of(v.id).unwrap();
+        let s = q.symbol(clip).unwrap();
+        let rows: Vec<(u32, u32)> = s.clip.layers.iter().map(|r| (r.drawings[0].start, r.drawings[0].length)).collect();
+        assert_eq!(rows, [(1, 48), (1, 48)], "{kept}");
+        assert_eq!(s.clip.layers[0].video, Some(v.id));
+        let sound = q.video_sound(v.id).unwrap();
+        assert_eq!((sound.duration, sound.bytes.len()), (2.0, v.bytes.len()));
+        assert_eq!(q.scenes[0].layers[0].drawings[0].layers[0].symbol.as_ref().unwrap().clip, clip);
+        // written again: the length found and the sound row kept, nothing else of the video changed
+        let again_bytes = write(q, &opened.state, NOW + 60).unwrap();
+        let again = unpack(&again_bytes);
+        let meta2: Value = serde_json::from_slice(&again[&format!("Videos/{vid}")]).unwrap();
+        assert_eq!(meta2["du"], json!(2.0));
+        for key in ["id", "na", "re", "fr", "v"] {
+            assert_eq!(meta2[key], meta[key], "{key}");
+        }
+        let (_, drawings) = records(&again[&format!("Animations/{clip_name}.tsanim")]);
+        assert_eq!((&drawings[&sound_drawing]["s"], &drawings[&sound_drawing]["e"]), (&json!(1), &json!(48)));
+        // opened from that: the same, its facts now kept as they are (written back unchanged)
+        let back = read(&again_bytes).unwrap();
+        let w = &back.project.videos[0];
+        assert_eq!((w.duration, w.frames()), (2.0, 48));
+        let unchanged = unpack(&write(&back.project, &back.state, NOW + 120).unwrap());
+        assert_eq!(unchanged[&format!("Videos/{vid}")], again[&format!("Videos/{vid}")]);
+    }
+}

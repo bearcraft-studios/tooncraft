@@ -261,8 +261,9 @@ pub enum Snap {
     },
     /// A sound file's facts (`Audio/<id>`).
     Sound { name: String },
-    /// A video's facts (`Videos/<id>`).
-    Video { name: String },
+    /// A video's facts (`Videos/<id>`): its name, and its length as the record keeps it (0 for
+    /// none).
+    Video { name: String, duration: f64 },
     /// A video row.
     VideoRow {
         name: String,

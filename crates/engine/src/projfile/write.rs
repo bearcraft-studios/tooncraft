@@ -2035,17 +2035,21 @@ impl<'a> Writer<'a> {
     }
 
     /// A video's facts as the file keeps them (`Videos/<id>`, every key always): written anew when
-    /// new or renamed (else the file read stays).
+    /// new, renamed, or given the length its record didn't keep (else the file read stays).
     fn video_meta(&self, video: &crate::video::Video) -> Option<Vec<u8>> {
         let uuid = self.ids.uuid(Kind::Object, video.id);
         let json = match self.kept.records.get(&(Kind::Object, video.id)) {
-            Some(Record { json: packed, snap: Snap::Video { name }, .. }) => {
-                if *name == video.name {
+            Some(Record { json: packed, snap: Snap::Video { name, duration }, .. }) => {
+                let lengthened = duration.to_bits() != video.duration.to_bits();
+                if *name == video.name && !lengthened {
                     return None;
                 }
                 let original = &packed.value();
                 let mut patch = Patch::of(original);
                 patch.set("na", json!(video.name));
+                if lengthened {
+                    patch.set("du", json!(video.duration));
+                }
                 patch.done(&["lMD"], &self.now).0
             }
             _ => json!({

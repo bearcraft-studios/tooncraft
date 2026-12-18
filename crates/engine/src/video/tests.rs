@@ -184,3 +184,83 @@ fn deleting_a_video_leaves_its_clip_showing_nothing() {
     let picture = p.symbol_picture(clip, 1).unwrap();
     assert!(picture.is_clear());
 }
+
+#[test]
+fn a_movie_the_system_names_no_length_or_rate_runs_as_long_as_its_own_boxes_say() {
+    // 2 s of pictures at 24 fps; the system named neither its length nor its rate
+    let movie = Arc::new(crate::export::movie::plain_movie(48, 24));
+    let mut p = Project::new("Test", 64, 48, 24);
+    let v = p.add_video("beach", movie.clone(), (320, 240), 0.0, 0.0).unwrap();
+    let video = p.video(v).unwrap();
+    assert_eq!((video.duration, video.fps, video.frames()), (2.0, 24.0, 48));
+    // its clip's video row and its own sound over its whole frames, not one
+    let clip = p.new_video_clip(v, true).unwrap();
+    let rows: Vec<(u32, u32)> =
+        p.symbol(clip).unwrap().clip.layers.iter().map(|r| (r.drawings[0].start, r.drawings[0].length)).collect();
+    assert_eq!(rows, [(1, 48), (1, 48)]);
+    assert_eq!(p.video_sound(v).unwrap().duration, 2.0);
+    // a rate named and a length not (or not a number): the length the movie's, the rate as named
+    for no_length in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let v = p.add_video("sea", movie.clone(), (320, 240), 30.0, no_length).unwrap();
+        let video = p.video(v).unwrap();
+        assert_eq!((video.duration, video.fps, video.frames()), (2.0, 30.0, 60), "{no_length}");
+    }
+    // a length and rate named: as named, the movie not read
+    let v = p.add_video("sky", movie, (320, 240), 25.0, 3.0).unwrap();
+    assert_eq!(p.video(v).map(|v| (v.duration, v.fps)), Some((3.0, 25.0)));
+    // no length named by the system or the movie: refused (its clip would show nothing)
+    let before = p.videos.len();
+    assert_eq!(p.add_video("x", Arc::new(b"movie bytes".to_vec()), (320, 240), 30.0, 0.0), None);
+    assert_eq!(p.videos.len(), before);
+}
+
+#[test]
+fn a_videos_own_sound_made_as_short_as_its_kept_length_is_made_as_long_as_the_video() {
+    let movie = Arc::new(crate::export::movie::plain_movie(48, 24));
+    let mut p = Project::new("Test", 64, 48, 24);
+    // a video as one taken in with no length was kept: its clip's rows one frame long
+    let id = p.new_id();
+    p.videos.push(Video { duration: 0.0, ..Video::new(id, "beach", movie, (320, 240), 24.0, 1.0) });
+    let clip = p.new_video_clip(id, true).unwrap();
+    let sound_row = |p: &Project| {
+        let d = &p.symbol(clip).unwrap().clip.layers[1].drawings[0];
+        (d.start, d.length)
+    };
+    assert_eq!(sound_row(&p), (1, 1));
+    // no length yet: nothing to do
+    assert!(!p.lengthen_own_sound(id, 1));
+    // its length found: its own sound over its 48 frames
+    p.videos[0].duration = 2.0;
+    assert!(p.lengthen_own_sound(id, 1));
+    assert_eq!(sound_row(&p), (1, 48));
+    // a sound row the person changed since is theirs: left
+    p.symbol_mut(clip).unwrap().clip.layers[1].drawings[0].length = 12;
+    assert!(!p.lengthen_own_sound(id, 1));
+    assert_eq!(sound_row(&p), (1, 12));
+    // made for a length kept too short (3 frames): as long as the video too
+    p.symbol_mut(clip).unwrap().clip.layers[1].drawings[0].length = 3;
+    assert!(p.lengthen_own_sound(id, 3));
+    assert_eq!(sound_row(&p), (1, 48));
+}
+
+#[test]
+fn a_length_a_system_names_far_shorter_than_the_movies_own_is_the_movies() {
+    // 3 s at 30 fps, as its boxes say
+    let movie = crate::export::movie::plain_movie(90, 30);
+    // the system's length near the movie's (its edits, its sound's priming): the system's
+    for named in [3.0, 2.9, 3.2, 2.1] {
+        assert_eq!(timing_of(30.0, named, &movie), (30.0, named), "{named}");
+    }
+    // none, or far shorter (a system reading a movie in fragments gave its first one's 0.067 s):
+    // the movie's
+    for named in [0.0, -1.0, f64::NAN, 0.0667, 1.9] {
+        assert_eq!(timing_of(30.0, named, &movie), (30.0, 3.0), "{named}");
+    }
+    // a rate not named: the movie's; named, as named
+    assert_eq!(timing_of(0.0, 3.0, &movie), (30.0, 3.0));
+    assert_eq!(timing_of(f32::NAN, 0.0, &movie), (30.0, 3.0));
+    assert_eq!(timing_of(25.0, 0.0, &movie), (25.0, 3.0));
+    // not a movie its boxes say anything of: as named, else 30 fps and no length
+    assert_eq!(timing_of(24.0, 2.0, b"movie"), (24.0, 2.0));
+    assert_eq!(timing_of(0.0, 0.0, b"movie"), (DEFAULT_FPS, 0.0));
+}

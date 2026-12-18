@@ -1018,6 +1018,162 @@ pub fn read_video(file: &[u8]) -> Option<VideoTrack> {
     Some(VideoTrack { kind, width, height, depth, samples })
 }
 
+/// How long a movie lasts and how many pictures a second it shows, as its own boxes say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timing {
+    /// Seconds.
+    pub seconds: f64,
+    /// Its pictures counted over its first video track's length (none where they can't be).
+    pub fps: Option<f64>,
+}
+
+/// A movie or media header's timescale and length (`mvhd`, `mdhd`: version 1 holds 64-bit times).
+fn scale_and_length(header: &[u8]) -> Option<(u32, u64)> {
+    match header.first()? {
+        1 => {
+            let len = header.get(24..32)?.try_into().ok().map(u64::from_be_bytes)?;
+            Some((u32_at(header, 20)?, len))
+        }
+        _ => Some((u32_at(header, 12)?, u64::from(u32_at(header, 16)?))),
+    }
+}
+
+/// The pictures of track `id` in the movie's fragments (`moof` boxes after its `moov`) and the
+/// ticks they last, each sample's own length or the track's default (its fragment header's, else
+/// `default`, its `trex`'s).
+fn fragments(file: &[u8], id: u32, default: u32) -> (u64, u64) {
+    let (mut count, mut ticks) = (0u64, 0u64);
+    for (kind, moof) in children(file) {
+        if &kind != b"moof" {
+            continue;
+        }
+        for (kind, traf) in children(moof) {
+            if &kind != b"traf" {
+                continue;
+            }
+            let Some(tfhd) = child(traf, b"tfhd") else { continue };
+            if u32_at(tfhd, 4) != Some(id) {
+                continue;
+            }
+            let flags = u32_at(tfhd, 0).unwrap_or(0) & 0x00FF_FFFF;
+            // after the track's id: a base offset (8 bytes), a description's index (4), then the
+            // default length
+            let at = 8 + if flags & 1 != 0 { 8 } else { 0 } + if flags & 2 != 0 { 4 } else { 0 };
+            let step = if flags & 8 != 0 { u32_at(tfhd, at).unwrap_or(default) } else { default };
+            for (kind, trun) in children(traf) {
+                if &kind != b"trun" {
+                    continue;
+                }
+                let flags = u32_at(trun, 0).unwrap_or(0) & 0x00FF_FFFF;
+                let Some(n) = u32_at(trun, 4) else { continue };
+                let first = 8 + if flags & 1 != 0 { 4 } else { 0 } + if flags & 4 != 0 { 4 } else { 0 };
+                // each sample's fields: its length, size, flags and time offset, as the flags say
+                let width = 4 * (flags & 0xF00).count_ones() as usize;
+                if flags & 0x100 != 0 && width > 0 {
+                    for i in 0..n as usize {
+                        let Some(d) = u32_at(trun, first + i * width) else { break };
+                        count += 1;
+                        ticks = ticks.saturating_add(u64::from(d));
+                    }
+                } else {
+                    count = count.saturating_add(u64::from(n));
+                    ticks = ticks.saturating_add(u64::from(n) * u64::from(step));
+                }
+            }
+        }
+    }
+    (count, ticks)
+}
+
+/// How long the movie in `file` lasts and its pictures' rate, as its boxes say: its first video
+/// track as shown (its edits applied), else its media's length or its sample times added up; for
+/// a movie in fragments, its fragments' samples added up; else the length the fragments' header or
+/// the movie's header names. The rate: its pictures counted over their times. None where it isn't
+/// an MP4 or QuickTime movie, or names no length.
+pub fn read_timing(file: &[u8]) -> Option<Timing> {
+    let moov = child(file, b"moov")?;
+    let (movie_scale, movie_length) = child(moov, b"mvhd").and_then(scale_and_length).unwrap_or((0, 0));
+    let mvex = child(moov, b"mvex");
+    for (kind, trak) in children(moov) {
+        if &kind != b"trak" {
+            continue;
+        }
+        let Some(mdia) = child(trak, b"mdia") else { continue };
+        if child(mdia, b"hdlr").and_then(|h| h.get(8..12)) != Some(b"vide") {
+            continue;
+        }
+        let Some((scale, length)) = child(mdia, b"mdhd").and_then(scale_and_length).filter(|(s, _)| *s > 0) else {
+            continue;
+        };
+        // the track's id, and its length as shown in the movie's ticks (version 1: 64-bit times)
+        let tkhd = child(trak, b"tkhd");
+        let long = tkhd.and_then(|t| t.first()) == Some(&1);
+        let id = tkhd.and_then(|t| if long { u32_at(t, 20) } else { u32_at(t, 12) });
+        let shown = tkhd
+            .and_then(|t| {
+                if long { t.get(28..36)?.try_into().ok().map(u64::from_be_bytes) } else { u32_at(t, 20).map(u64::from) }
+            })
+            .unwrap_or(0);
+        let steps = child(mdia, b"minf").and_then(|m| child(m, b"stbl")).and_then(|s| child(s, b"stts"));
+        let (mut count, mut ticks) = (0u64, 0u64);
+        for b in steps.map(|s| table(s, 0, 8)).unwrap_or_default() {
+            let (n, d) = (u64::from(u32_at(b, 0).unwrap_or(0)), u64::from(u32_at(b, 4).unwrap_or(0)));
+            count = count.saturating_add(n);
+            ticks = ticks.saturating_add(n * d);
+        }
+        let scale = f64::from(scale);
+        let seconds = if count > 0 {
+            if shown > 0 && movie_scale > 0 {
+                shown as f64 / f64::from(movie_scale)
+            } else if length > 0 {
+                length as f64 / scale
+            } else {
+                ticks as f64 / scale
+            }
+        } else {
+            // a movie in fragments: its samples are in them (its headers may name no length, or
+            // only some of it)
+            let Some(id) = id else { continue };
+            let default = mvex
+                .map(children)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|(k, t)| k == b"trex" && u32_at(t, 4) == Some(id))
+                .and_then(|(_, t)| u32_at(t, 12))
+                .unwrap_or(0);
+            (count, ticks) = fragments(file, id, default);
+            ticks.max(length) as f64 / scale
+        };
+        if seconds <= 0.0 {
+            continue;
+        }
+        let fps = (count > 0 && ticks > 0).then(|| count as f64 / (ticks as f64 / scale));
+        return Some(Timing { seconds, fps });
+    }
+    // no video track naming its length: what the fragments' header or the movie's names
+    let fragmented = mvex.and_then(|m| child(m, b"mehd")).and_then(|h| match h.first()? {
+        1 => h.get(4..12)?.try_into().ok().map(u64::from_be_bytes),
+        _ => u32_at(h, 4).map(u64::from),
+    });
+    let length = fragmented.filter(|l| *l > 0).unwrap_or(movie_length);
+    (movie_scale > 0 && length > 0).then(|| Timing { seconds: length as f64 / f64::from(movie_scale), fps: None })
+}
+
+/// An MP4 movie of `frames` H.264 pictures (stand-ins: a key picture, then others) at `fps`, 320 ×
+/// 240, for tests.
+#[cfg(test)]
+pub(crate) fn plain_movie(frames: u32, fps: u32) -> Vec<u8> {
+    let annexb =
+        |units: &[&[u8]]| -> Vec<u8> { units.iter().flat_map(|u| [&[0u8, 0, 0, 1][..], u].concat()).collect() };
+    let mut w = MovieWriter::new(io::Cursor::new(Vec::new()), Container::Mp4, 320, 240, fps).unwrap();
+    w.config(&annexb(&[&[0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9], &[0x68, 0xEB, 0xE3, 0xCB]]));
+    for f in 0..frames {
+        let t = if f == 0 { 0x65 } else { 0x41 };
+        w.sample(&annexb(&[&[t, f as u8, 0xAA]]), i64::from(f) * 1_000_000 / i64::from(fps), false).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
 /// Reads the first H.264 track of the movie in `file`.
 pub fn read_track(file: &[u8]) -> Option<Track> {
     for Found { trak, stbl, timescale, kind, entry: avc1 } in video_tracks(file) {
@@ -1307,6 +1463,100 @@ mod tests {
         for big in [(1u64 << 32) + 32, u64::MAX] {
             let file = [&1u32.to_be_bytes()[..], b"free", &big.to_be_bytes(), &[0; 16], &moov[..]].concat();
             assert!(children(&file).is_empty(), "{big}");
+        }
+    }
+
+    /// How a fragment gives its samples' lengths: each its own, the track's default (`trex`), or
+    /// the fragment header's.
+    #[derive(Clone, Copy)]
+    enum Step {
+        Own(u32),
+        Track,
+        Header(u32),
+    }
+
+    /// A movie in fragments as some recorders and editors write it: a `moov` whose headers name no
+    /// length and whose sample table is empty (`trex` giving each sample `default` ticks of
+    /// `scale`; `mehd` the fragments' length, in thousandths), then a fragment of `n` samples for
+    /// each of `runs`.
+    fn fragmented(scale: u32, default: u32, runs: &[(u32, Step)], mehd: Option<u32>) -> Vec<u8> {
+        let mvhd = full(b"mvhd", 0, 0, &[&[0; 8][..], &be32(1000), &be32(0), &[0; 80]].concat());
+        let tkhd = full(b"tkhd", 0, 3, &[&[0; 8][..], &be32(1), &[0; 68]].concat());
+        let mdhd = full(b"mdhd", 0, 0, &[&[0; 8][..], &be32(scale), &be32(0), &[0; 4]].concat());
+        let hdlr = full(b"hdlr", 0, 0, &[&[0; 4][..], b"vide", &[0; 13]].concat());
+        let stbl = boxed(b"stbl", &full(b"stts", 0, 0, &be32(0)));
+        let minf = boxed(b"minf", &stbl);
+        let trak = boxed(b"trak", &[tkhd, boxed(b"mdia", &[mdhd, hdlr, minf].concat())].concat());
+        let trex = full(b"trex", 0, 0, &[be32(1), be32(1), be32(default), be32(0), be32(0)].concat());
+        let mehd = mehd.map(|l| full(b"mehd", 0, 0, &be32(l))).unwrap_or_default();
+        let moov = boxed(b"moov", &[mvhd, trak, boxed(b"mvex", &[mehd, trex].concat())].concat());
+        let mut file = [boxed(b"ftyp", b"isom\0\0\x02\0isomiso5"), moov].concat();
+        for (i, &(n, step)) in runs.iter().enumerate() {
+            // (the fragment's data offset given, then each sample's size, and its length when its own)
+            let (tfhd_flags, header) = match step {
+                Step::Header(d) => (0x02_0008, be32(d).to_vec()),
+                _ => (0x02_0000, Vec::new()),
+            };
+            let tfhd = full(b"tfhd", 0, tfhd_flags, &[&be32(1)[..], &header].concat());
+            let own = matches!(step, Step::Own(_));
+            let mut run = be32(n).to_vec();
+            run.extend_from_slice(&be32(0));
+            for _ in 0..n {
+                if let Step::Own(d) = step {
+                    run.extend_from_slice(&be32(d));
+                }
+                run.extend_from_slice(&be32(4));
+            }
+            let trun = full(b"trun", 0, if own { 0x301 } else { 0x201 }, &run);
+            let traf = boxed(b"traf", &[tfhd, trun].concat());
+            let moof = boxed(b"moof", &[full(b"mfhd", 0, 0, &be32(i as u32 + 1)), traf].concat());
+            file.extend_from_slice(&moof);
+            file.extend_from_slice(&boxed(b"mdat", &vec![0; n as usize * 4]));
+        }
+        file
+    }
+
+    #[test]
+    fn a_movies_length_and_rate_are_read_from_its_own_boxes() {
+        // a whole movie: its video track's media length and its pictures over it (a sound track
+        // running on a little longer doesn't count)
+        for container in [Container::Mp4, Container::QuickTime] {
+            let t = read_timing(&movie_with_sound(container, 48, 94)).unwrap();
+            assert!((t.seconds - 2.0).abs() < 1e-9, "{t:?}");
+            assert!((t.fps.unwrap() - 24.0).abs() < 1e-9, "{t:?}");
+        }
+        let t = read_timing(&plain_movie(75, 30)).unwrap();
+        assert!((t.seconds - 2.5).abs() < 1e-9 && (t.fps.unwrap() - 30.0).abs() < 1e-9, "{t:?}");
+        // a movie in fragments, its headers naming no length: its fragments' samples, each its
+        // own length, the track's default or the fragment header's (75 of 1001 / 30000 s)
+        let runs = [(30, Step::Own(1001)), (30, Step::Track), (15, Step::Header(1001))];
+        let t = read_timing(&fragmented(30_000, 1001, &runs, None)).unwrap();
+        assert!((t.seconds - 2.5025).abs() < 1e-9, "{t:?}");
+        assert!((t.fps.unwrap() - 30_000.0 / 1001.0).abs() < 1e-9, "{t:?}");
+        // no samples, but the length the fragments' header names (in the movie's thousandths)
+        let t = read_timing(&fragmented(30_000, 1001, &[], Some(4_000))).unwrap();
+        assert_eq!(t, Timing { seconds: 4.0, fps: None });
+        // a version 1 header's 64-bit times
+        let v1 = full(b"mdhd", 1, 0, &[&[0; 16][..], &be32(600), &1200u64.to_be_bytes(), &[0; 4]].concat());
+        assert_eq!(scale_and_length(&v1[8..]), Some((600, 1200)));
+        // naming no length at all, or no movie: none
+        assert_eq!(read_timing(&fragmented(30_000, 1001, &[], None)), None);
+        assert_eq!(read_timing(b"movie bytes"), None);
+        assert_eq!(read_timing(&[]), None);
+    }
+
+    #[test]
+    fn a_movie_cut_anywhere_reads_no_length_or_a_shorter_one_never_crashing() {
+        let runs = [(30, Step::Own(1001)), (30, Step::Track), (15, Step::Header(1001))];
+        for file in [plain_movie(48, 24), fragmented(30_000, 1001, &runs, Some(9_000))] {
+            let whole = read_timing(&file).unwrap().seconds;
+            for n in 0..file.len() {
+                if let Some(t) = read_timing(&file[..n]) {
+                    assert!(t.seconds > 0.0 && t.seconds <= 9.0 && t.seconds.is_finite(), "{n}: {t:?}");
+                    assert!(t.fps.is_none_or(|f| f.is_finite() && f > 0.0), "{n}: {t:?}");
+                }
+            }
+            assert!(whole > 0.0);
         }
     }
 }

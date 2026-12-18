@@ -651,6 +651,9 @@ struct Reader {
     /// Each video read, by its UUID, and the sound its clip plays of it (once one does).
     video_ids: HashMap<String, Id>,
     video_sounds: HashMap<Id, Id>,
+    /// The videos whose files kept no length or one far too short, given their movie's own (see
+    /// `video::timing_of`), and the frames their clips' own sound rows were made for.
+    lengthened: Vec<(Id, u32)>,
 }
 
 impl Reader {
@@ -2274,12 +2277,21 @@ impl Reader {
             }
             let re = get(&meta, "re");
             let side = |key| re.and_then(|r| i64_at(r, key)).map_or(1, |v| v.clamp(1, i64::from(u32::MAX)) as u32);
-            let fps = f64_at(&meta, "fr").map_or(crate::video::DEFAULT_FPS, |f| f as f32);
+            // (a length or rate the record leaves out or keeps as 0 is the movie's own: see
+            // `Video::new`)
+            let fps = f64_at(&meta, "fr").map_or(0.0, |f| f as f32);
             let duration = f64_at(&meta, "du").unwrap_or(0.0);
             let name = str_at(&meta, "na").unwrap_or(crate::video::UNNAMED);
             let video = crate::video::Video::new(id, name, Arc::new(bytes), (side("w"), side("h")), fps, duration);
-            // its facts' file stays among the files kept (written back as it was unless renamed)
-            self.record((Kind::Object, id), &meta, 0, &[], Inherit::NONE, Snap::Video { name: video.name.clone() });
+            // (the frames its clip's own sound row was made for with the length kept)
+            let kept_frames = crate::video::Video { duration: duration.max(0.0), ..video.clone() }.frames().max(1);
+            if video.frames() > kept_frames {
+                self.lengthened.push((id, kept_frames));
+            }
+            // its facts' file stays among the files kept (written back as it was unless renamed, or
+            // its length found in the movie)
+            let snap = Snap::Video { name: video.name.clone(), duration };
+            self.record((Kind::Object, id), &meta, 0, &[], Inherit::NONE, snap);
             files.insert(data_path);
             self.video_ids.insert(uuid.to_owned(), id);
             self.project.videos.push(video);
@@ -2826,6 +2838,7 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
         sound_ids: HashMap::new(),
         video_ids: HashMap::new(),
         video_sounds: HashMap::new(),
+        lengthened: Vec::new(),
     };
     // the sounds and videos, before the rows placing them
     let mut sound_files = r.sounds(src, &head.kept.audio_clips);
@@ -2958,6 +2971,11 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
     let mut kept = r.kept;
     kept.project = Some(pk);
     project.file = project.file.with_kept(kept);
+    // a video kept with no length (or one far too short) made its clip's own sound row as short:
+    // as long as the video is now
+    for (video, was) in r.lengthened {
+        project.lengthen_own_sound(video, was);
+    }
     project.show_every_symbol();
     Ok(Opened { project, state, skipped: r.skipped.into_iter().collect() })
 }

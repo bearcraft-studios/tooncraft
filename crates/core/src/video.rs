@@ -10,7 +10,7 @@
 //! (the oldest used let go first, any left unused for two seconds let go) and how many bytes of
 //! decoded pictures are kept.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -251,6 +251,8 @@ pub struct VideoDeck {
     /// Told whenever a picture the canvas waited for is ready.
     ready: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     started: Mutex<bool>,
+    /// The movies whose pictures the decoder couldn't give, told in the log (once each).
+    told: Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for VideoDeck {
@@ -274,6 +276,7 @@ impl Default for VideoDeck {
             work: Condvar::new(),
             ready: Mutex::new(None),
             started: Mutex::new(false),
+            told: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -440,18 +443,41 @@ impl VideoDeck {
         Some(path)
     }
 
+    /// Tells the log, once for movie `key`, why its picture `job` (none: any) shows nothing.
+    fn tell_once(&self, key: &str, why: &str) {
+        if self.told.lock().insert(key.to_owned()) {
+            log::warn!("a video's picture shows nothing: {why} (told once a movie)");
+        }
+    }
+
     /// Decodes a picture now (on this thread) and keeps it.
     fn decode(&self, job: &Job) -> Option<Arc<Raster>> {
         let decoder = self.decoder()?;
-        let path = self.movie_path(&job.key, &job.bytes)?;
+        let Some(path) = self.movie_path(&job.key, &job.bytes) else {
+            self.tell_once(&job.key, "its movie couldn't be written where the system's decoder reads it");
+            return None;
+        };
         let path = path_text(&path);
         let gone = self.slots.lock().take(&path, job.large, Instant::now());
         self.close_all(gone);
         let picture = decoder.picture(path.clone(), job.seconds);
         // the time it was last used is when it was done with
         self.slots.lock().touch(&path, Instant::now());
-        let picture = picture?;
-        let raster = Arc::new(raster_of(&picture)?);
+        let Some(picture) = picture else {
+            let why = format!("the system's decoder gave no picture {:.3} s into the movie", job.seconds);
+            self.tell_once(&job.key, &why);
+            return None;
+        };
+        let Some(raster) = raster_of(&picture).map(Arc::new) else {
+            let why = format!(
+                "the system's decoder gave a picture of {} × {} pixels in {} bytes",
+                picture.width,
+                picture.height,
+                picture.pixels.len()
+            );
+            self.tell_once(&job.key, &why);
+            return None;
+        };
         let budget = self.kept_most();
         self.kept.lock().put((job.key.clone(), job.index), raster.clone(), budget);
         Some(raster)
@@ -860,5 +886,44 @@ mod tests {
         assert_eq!(d.kept.lock().pictures.len(), 1);
         assert_eq!(d.open_movies().len(), 1);
         assert_eq!(c.closed.lock().len(), 2);
+    }
+
+    /// A decoder that gives no picture of movies whose bytes start "none", and pictures whose
+    /// pixels don't fill their size of the others.
+    struct Failing;
+
+    impl VideoDecoder for Failing {
+        fn probe(&self, _path: String) -> Option<VideoFacts> {
+            None
+        }
+
+        fn picture(&self, path: String, _seconds: f64) -> Option<VideoPicture> {
+            let none = std::fs::read(path).is_ok_and(|b| b.starts_with(b"none"));
+            (!none).then(|| VideoPicture { width: 4, height: 2, pixels: vec![255; 16] })
+        }
+
+        fn sound(&self, _path: String) -> Option<SoundSamples> {
+            None
+        }
+
+        fn close(&self, _path: String) {}
+    }
+
+    #[test]
+    fn a_movie_whose_pictures_the_decoder_cant_give_is_told_once() {
+        let d = VideoDeck::new();
+        let folder = std::env::temp_dir().join(format!("tooncraft-deck-failing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        d.set_decoder(Arc::new(Failing), folder);
+        let none = Video::new(1, "a", Arc::new(b"none of it".to_vec()), (4, 2), 25.0, 2.0);
+        let short = Video::new(2, "b", Arc::new(b"short".to_vec()), (4, 2), 25.0, 2.0);
+        // pictures asked for again and again: nothing shows, each movie told once
+        for i in 0..5 {
+            assert!(d.source("NONE", &none).picture(i, true).is_none());
+            assert!(d.source("SHORT", &short).picture(i, true).is_none());
+        }
+        let told: std::collections::BTreeSet<String> = d.told.lock().iter().cloned().collect();
+        assert_eq!(told.into_iter().collect::<Vec<_>>(), ["NONE", "SHORT"]);
+        assert_eq!(d.kept_bytes(), 0);
     }
 }

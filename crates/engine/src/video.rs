@@ -87,16 +87,44 @@ impl fmt::Debug for Video {
     }
 }
 
+/// How much longer than the length a system names the movie's own boxes must say it lasts for
+/// theirs to be taken: half as long again, and half a second more (a system reading a movie in
+/// fragments may give its first fragment's length alone).
+const LONGER_BY: (f64, f64) = (1.5, 0.5);
+
+/// The rate and length a video of movie `bytes` runs at, from what a system (or a file) names,
+/// `fps` and `duration`: as named, but where the movie's own boxes name them (see
+/// [`crate::export::movie::read_timing`]) a rate not named (nothing above 0) is theirs, and a
+/// length not named, or far shorter than theirs (see [`LONGER_BY`]), is theirs. A rate named by
+/// neither is [`DEFAULT_FPS`]; a length, 0.
+pub fn timing_of(fps: f32, duration: f64, bytes: &[u8]) -> (f32, f64) {
+    let given = |v: f64| v.is_finite() && v > 0.0;
+    let own = crate::export::movie::read_timing(bytes);
+    let fps = if given(f64::from(fps)) {
+        fps
+    } else {
+        own.and_then(|t| t.fps).filter(|f| given(*f)).map_or(DEFAULT_FPS, |f| f as f32)
+    };
+    let duration = match own.map(|t| t.seconds).filter(|s| given(*s)) {
+        Some(s) if !given(duration) || (s > duration * LONGER_BY.0 && s - duration > LONGER_BY.1) => s,
+        _ if given(duration) => duration,
+        _ => 0.0,
+    };
+    (fps, duration)
+}
+
 impl Video {
-    /// A video of `bytes` (a movie) with its facts.
+    /// A video of `bytes` (a movie) with its facts, its rate and length where the movie's own
+    /// boxes say better (see [`timing_of`]).
     pub fn new(id: Id, name: &str, bytes: Arc<Vec<u8>>, size: (u32, u32), fps: f32, duration: f64) -> Video {
+        let (fps, duration) = timing_of(fps, duration, &bytes);
         Video {
             id,
             name: name.to_owned(),
             width: size.0.max(1),
             height: size.1.max(1),
-            fps: if fps.is_finite() && fps > 0.0 { fps } else { DEFAULT_FPS },
-            duration: if duration.is_finite() { duration.max(0.0) } else { 0.0 },
+            fps,
+            duration,
             bytes,
             sound: false,
             source: None,
@@ -163,8 +191,10 @@ impl Project {
         self.videos.iter().find(|v| v.id == id)
     }
 
-    /// A video taken in: the movie `bytes`, `size` pixels at `fps` for `duration` seconds, named
-    /// `name`. None when it is wider or taller than [`MAX_SIDE`].
+    /// A video taken in: the movie `bytes`, `size` pixels at `fps` for `duration` seconds (a
+    /// length or rate not given: the movie's own, see [`Video::new`]), named `name`. None when it
+    /// is wider or taller than [`MAX_SIDE`], or no length is known for it (its clip would show
+    /// nothing).
     pub fn add_video(
         &mut self,
         name: &str,
@@ -177,8 +207,12 @@ impl Project {
             return None;
         }
         let name = if name.trim().is_empty() { UNNAMED } else { name.trim() };
+        let video = Video::new(0, name, bytes, size, fps, duration);
+        if video.duration <= 0.0 {
+            return None;
+        }
         let id = self.new_id();
-        self.videos.push(Video::new(id, name, bytes, size, fps, duration));
+        self.videos.push(Video { id, ..video });
         Some(id)
     }
 
@@ -259,6 +293,34 @@ impl Project {
         let before = self.videos.len();
         self.videos.retain(|v| v.id != id);
         self.videos.len() != before
+    }
+
+    /// Video `video`'s own sound in its clips as a video kept with a length of `was` frames left it
+    /// (a sound row "Audio" made that long: one drawing from frame 1 for `was` frames playing the
+    /// movie's own sound), made as long as the video's frames now. Whether any was.
+    pub fn lengthen_own_sound(&mut self, video: Id, was: u32) -> bool {
+        let Some(frames) = self.video(video).map(Video::frames).filter(|f| *f > was) else { return false };
+        let own: Vec<Id> = self.sounds.iter().filter(|s| s.video == Some(video)).map(|s| s.id).collect();
+        let prefix = format!("{}/", self.file.uuid(Kind::Object, video));
+        let clips: Vec<Id> = self
+            .symbols
+            .iter()
+            .map(|s| s.clip.id)
+            .filter(|&c| self.file.uuid(Kind::Object, c).starts_with(&prefix))
+            .collect();
+        let mut any = false;
+        for clip in clips {
+            let Some(s) = self.symbol_mut(clip) else { continue };
+            for row in s.clip.layers.iter_mut().filter(|r| r.sound) {
+                let [d] = row.drawings.as_mut_slice() else { continue };
+                let plays_own = d.layers.iter().any(|l| l.audio.as_ref().is_some_and(|a| own.contains(&a.sound)));
+                if plays_own && (d.start, d.length) == (1, was) {
+                    d.length = frames;
+                    any = true;
+                }
+            }
+        }
+        any
     }
 
     /// Video `id`'s own sound, if a clip plays it.

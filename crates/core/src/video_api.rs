@@ -152,6 +152,8 @@ impl Session {
             duration: facts.duration,
             sound: facts.has_sound,
         };
+        let (lost, line) = movie.told(&bytes);
+        crate::applog::work::told("import", lost, &line);
         self.edit(|e| e.import_video(name, bytes, movie)).err()
     }
 }

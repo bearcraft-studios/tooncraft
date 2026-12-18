@@ -8,7 +8,8 @@ use crate::video::{VideoFacts, VideoPicture};
 use tooncraft_engine::audio::{to_i16, wav};
 
 /// Movies (any name with "movie" in it) of 320 × 180 at 30 fps, two seconds with sound, 4100 wide
-/// when "big" is in the name; every file's sound a second of 48 kHz mono. While `hold` is set,
+/// when "big" is in the name, their length and rate not named when "nolength" is (as a system
+/// that can't read them says); every file's sound a second of 48 kHz mono. While `hold` is set,
 /// reading what a file is waits.
 #[derive(Default)]
 struct Fake {
@@ -24,7 +25,8 @@ impl VideoDecoder for Fake {
             return None;
         }
         let width = if path.contains("big") { 4100 } else { 320 };
-        Some(VideoFacts { width, height: 180, fps: 30.0, duration: 2.0, has_sound: true })
+        let (fps, duration) = if path.contains("nolength") { (0.0, 0.0) } else { (30.0, 2.0) };
+        Some(VideoFacts { width, height: 180, fps, duration, has_sound: true })
     }
 
     fn picture(&self, _path: String, _seconds: f64) -> Option<VideoPicture> {
@@ -531,4 +533,92 @@ fn the_android_app_is_offered_every_file_the_projects_screen_takes_by_its_ending
         let pattern = format!(r#"android:pathPattern=".*\\.{ending}""#);
         assert!(manifest.contains(&pattern), "{ending} isn't offered");
     }
+}
+
+/// An MP4 movie of `frames` stand-in pictures at `fps`, as its own boxes time them, with a sound
+/// track (stand-in units) when `sound`.
+fn timed_movie(frames: u32, fps: u32, sound: bool) -> Vec<u8> {
+    use tooncraft_engine::export::movie::{Container, MovieWriter};
+    let annexb =
+        |units: &[&[u8]]| -> Vec<u8> { units.iter().flat_map(|u| [&[0u8, 0, 0, 1][..], u].concat()).collect() };
+    let mut w = MovieWriter::new(std::io::Cursor::new(Vec::new()), Container::Mp4, 320, 180, fps).unwrap();
+    w.config(&annexb(&[&[0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9], &[0x68, 0xEB, 0xE3, 0xCB]]));
+    if sound {
+        w.audio(48_000, 2, &[]);
+        w.audio_config(&[0x11, 0x90]);
+    }
+    for f in 0..frames {
+        let t = if f == 0 { 0x65 } else { 0x41 };
+        w.sample(&annexb(&[&[t, f as u8, 0xAA]]), i64::from(f) * 1_000_000 / i64::from(fps), false).unwrap();
+    }
+    // (a second of sound units: 46.875 of 1024 frames)
+    for n in 0..if sound { 47 } else { 0 } {
+        w.audio_sample(&[0x21, n as u8, 0x5A]).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// The open clip's top row's first drawing (start, length), and the frames its symbol's clip's
+/// rows run over.
+fn top_row_and_its_clip(s: &Session) -> ((u32, u32), Vec<(u32, u32)>) {
+    s.edit(|e| {
+        let d = &e.clip().unwrap().layers[0].drawings[0];
+        let clip = d.layers[0].symbol.as_ref().unwrap().clip;
+        let rows =
+            e.project.symbol(clip).unwrap().clip.layers.iter().map(|r| (r.drawings[0].start, r.drawings[0].length));
+        ((d.start, d.length), rows.collect())
+    })
+}
+
+#[test]
+fn a_movie_the_system_names_no_length_for_goes_in_as_long_as_its_own_boxes_say() {
+    let s = session(Arc::new(Fake::default()));
+    let dir = folder("nolength");
+    // 3 s at 24 fps, the system naming neither: Add Layer › Video
+    let movie = timed_movie(72, 24, false);
+    assert!(s.start_import(ImportFor::Video, vec![file(&dir, "walk nolength movie.mp4", &movie)]));
+    let report = done(&s);
+    assert_eq!((report.videos, report.failed.len()), (1, 0), "{:?}", report.failed);
+    let facts = s.edit(|e| e.project.videos.iter().map(|v| (v.duration, v.fps, v.frames())).collect::<Vec<_>>());
+    assert_eq!(facts, [(3.0, 24.0, 72)]);
+    // its clip's picture and its own sound over all 72 frames, and the scene's row over them too
+    assert_eq!(top_row_and_its_clip(&s), ((1, 72), vec![(1, 72), (1, 72)]));
+    // the Library's import of one file: the same
+    s.open_clip_library();
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "run nolength movie.mp4", &movie)]));
+    assert_eq!(done(&s).videos, 1);
+    assert_eq!(top_row_and_its_clip(&s), ((1, 72), vec![(1, 72), (1, 72)]));
+    // no length named by the system or the movie: refused as a movie that can't be read, not an
+    // empty clip of one frame
+    let before = s.edit(|e| (e.project.videos.len(), e.project.symbols.len(), e.clip().unwrap().layers.len()));
+    assert!(s.start_import(ImportFor::Video, vec![file(&dir, "odd nolength movie.mp4", b"movie bytes")]));
+    let report = done(&s);
+    assert_eq!(report.videos, 0);
+    assert_eq!(
+        report.failed,
+        ["odd nolength movie.mp4: The file isn't a video that can be imported, or it is damaged."]
+    );
+    let after = s.edit(|e| (e.project.videos.len(), e.project.symbols.len(), e.clip().unwrap().layers.len()));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn the_log_says_what_the_system_read_of_a_movie_and_what_it_is_taken_as() {
+    // 3 s at 24 fps, as its boxes say
+    let movie = timed_movie(72, 24, false);
+    let facts = |fps, duration| MovieFacts { size: (320, 180), fps, duration, sound: true };
+    let named = "a movie as the system read it: 320 × 180 pixels, 24.000 fps, 3.000 s, with sound";
+    assert_eq!(facts(24.0, 3.0).told(&movie), (false, named.to_owned()));
+    // a system naming no rate and its first fragment's length alone: what it is taken as, told
+    let (lost, line) = facts(0.0, 0.0667).told(&movie);
+    assert!(!lost);
+    assert_eq!(
+        line,
+        "a movie as the system read it: 320 × 180 pixels, 0.000 fps, 0.067 s, with sound; taken as the movie itself \
+         says: 24.000 fps, 3.000 s"
+    );
+    // no length from either: not taken in, told
+    let (lost, line) = facts(30.0, 0.0).told(b"movie bytes");
+    assert!(lost, "{line}");
+    assert!(line.ends_with("; no length known, from the system or the movie: not taken in"), "{line}");
 }
