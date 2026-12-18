@@ -18,6 +18,8 @@ pub(crate) mod json;
 mod kept;
 pub mod png;
 mod read;
+#[doc(hidden)]
+pub mod samples;
 pub(crate) mod sqlite;
 pub(crate) mod sqlitewrite;
 mod thumbnails;

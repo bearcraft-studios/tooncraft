@@ -38,6 +38,7 @@ pub mod bone_bind;
 pub mod bone_cards;
 pub mod bone_tool;
 pub mod camera;
+mod canvas_pick;
 pub mod cell_strip;
 mod clip_library;
 mod clipboard;

@@ -1865,20 +1865,28 @@ impl Editor {
     }
 
     /// A tap of the transform tool at screen point `at`, off its box: the top shown layer whose
-    /// box takes in the point is selected, with its row (nothing changes outside every box).
+    /// box takes in the point, or a group it is in (see `canvas_pick`), is selected with its row
+    /// (nothing changes outside every box).
     fn pick_layer_at(&mut self, at: Vec2) {
-        let Some((row, index)) = self.layer_boxed_at(at) else { return };
-        if row == self.layer && index == self.selected_drawing_layer() {
-            return;
+        let Some((row, drawing, index)) = self.layer_boxed_at(at) else { return };
+        match self.tap_picks(row, drawing, index) {
+            // a group of rows
+            Some(super::canvas_pick::Entry::Row(r)) => self.select_layer(r),
+            Some(super::canvas_pick::Entry::Layer(r, _, i)) => {
+                if r == self.layer && i == self.selected_drawing_layer() {
+                    return;
+                }
+                self.select_layer(r);
+                self.select_drawing_layer(i);
+            }
+            None => {}
         }
-        self.select_layer(row);
-        self.select_drawing_layer(index);
     }
 
     /// The shown layer whose box (its content's bounds, where its transforms put them) holds
-    /// screen point `at`, the top one first, with its row and place: a tap between a layer's
-    /// strokes, inside its box, picks it too.
-    fn layer_boxed_at(&self, at: Vec2) -> Option<(usize, usize)> {
+    /// screen point `at`, the top one first, with its row, drawing and place: a tap between a
+    /// layer's strokes, inside its box, picks it too.
+    fn layer_boxed_at(&self, at: Vec2) -> Option<(usize, Id, usize)> {
         let clip = self.clip()?;
         let p = self.view.to_screen().inverse()?.apply(at);
         let times = clip.row_times(self.frame);
@@ -1902,7 +1910,7 @@ impl Editor {
                 let Some(back) = world.inverse() else { continue };
                 let q = back.apply(p);
                 if q.x >= b.x0 as f32 && q.x <= b.x1 as f32 && q.y >= b.y0 as f32 && q.y <= b.y1 as f32 {
-                    return Some((r, i));
+                    return Some((r, d.id, i));
                 }
             }
         }
