@@ -17,6 +17,7 @@ use tooncraft_core::projects as pj;
 use tooncraft_core::{DropOutcome, DropTarget, ItemKind, SortOrder, TapOutcome, ViewMode};
 
 use crate::icons::{self, Icon};
+use crate::scroll::ScrollList;
 use crate::ui::{bold, c, medium, semibold};
 
 /// What the screen itself keeps: its popovers and sheet, the name being edited, the search text,
@@ -82,19 +83,18 @@ pub struct Sheet {
     name_focused: bool,
     /// It lies over a sheet that is itself over the editor (the Library), so its layers go higher.
     pub raised: bool,
-    /// How far its rows are scrolled (a short window), and a press on them that may scroll them.
+    /// How far its rows are scrolled (a short window), and a press on its slider.
     pub scroll: f32,
     press: Option<SheetPress>,
 }
 
-/// A press on the sheet's rows, kept between frames: where it went down and was last, whether it
-/// began on the FPS slider, and the way it goes (the core's `slider_drag`: up or down scrolls the
-/// rows while they don't all show; across is the slider's).
+/// A press on the sheet's FPS slider, kept between frames: where it went down and was last, and the
+/// way it goes (the core's `slider_drag`: up or down scrolls the rows while they don't all show;
+/// across is the slider's).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SheetPress {
     start: Pos2,
     last: Pos2,
-    slider: bool,
     way: SliderDrag,
 }
 
@@ -294,14 +294,12 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
         ui.ctx().request_repaint();
     }
     let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| area.contains(at));
-    if hovered && !modal && st.popover.is_none() {
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        if wheel != 0.0 {
-            st.scroll -= wheel;
-            st.scroll_to = None;
-        }
+    let over = hovered && !modal && st.popover.is_none();
+    let scrolled = crate::scroll::list(ScrollList::Projects, area, content_h - area.height(), over).show(ui, st.scroll);
+    if scrolled != st.scroll {
+        st.scroll = scrolled;
+        st.scroll_to = None;
     }
-    st.scroll = st.scroll.clamp(0.0, (content_h - area.height()).max(0.0));
     let mut cells = ui.new_child(egui::UiBuilder::new().max_rect(area));
     cells.set_clip_rect(area);
     let ppp = ui.ctx().pixels_per_point();
@@ -577,9 +575,14 @@ fn press(
         return None;
     }
     // held and moved: the cell (and every checked one) is dragged
-    if response.drag_started() {
+    if crate::scroll::cell_dragged(response) {
         let now = response.ctx.input(|i| i.time);
         library.drag_start(item.id.clone(), now);
+        return None;
+    }
+    // (let go where it was lifted, it is dropped, not tapped)
+    let pressed = response.long_touched() || response.secondary_clicked() || response.clicked();
+    if !pressed || !library.dragging().is_empty() {
         return None;
     }
     if response.long_touched() || response.secondary_clicked() {
@@ -1187,19 +1190,9 @@ pub fn help_card(ui: &mut Ui, screen: Rect) -> HelpPick {
     // the rows under the header, scrolled when the card is shorter than they are
     let list = Rect::from_min_max(pos2(card.left(), header + 1.0), card.max);
     let scroll_id = ui.scope_id().with("help scroll");
-    let mut scroll: f32 = ui.data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
-    if frame.scroll_most > 0.0 {
-        let dragged = egui::Area::new(ui.scope_id().with("help list drag"))
-            .constrain(false)
-            .order(egui::Order::Foreground)
-            .fixed_pos(list.min)
-            .show(ui.ctx(), |ui| ui.allocate_rect(list, Sense::drag()).drag_delta().y)
-            .inner;
-        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| list.contains(at));
-        let wheel = if over { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
-        scroll -= dragged + wheel;
-    }
-    scroll = if scroll.is_finite() { scroll.clamp(0.0, frame.scroll_most.max(0.0)) } else { 0.0 };
+    let scroll: f32 = ui.data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
+    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| list.contains(at));
+    let scroll = crate::scroll::list(ScrollList::HelpCard, list, frame.scroll_most, over).show(ui, scroll);
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll));
     let p = p.with_clip_rect(list);
     let mut y = list.top() - scroll;
@@ -1350,48 +1343,34 @@ pub enum SheetOutcome {
     Create(ProjectConfig),
 }
 
-/// Scrolls the sheet's `rows` (shown in `card` as `frame` lays it out) by the wheel over the card
-/// and a press on them going up or down past 10 (the core's `slider_drag`; one on the FPS slider's
-/// `track` going across is the slider's), kept within. A press on the slider let go before it
-/// went either way while the rows scroll: the tap's place across, for the slider to take.
+/// Scrolls the sheet's `rows` (shown in `card` as `frame` lays it out) by the wheel over the card and
+/// a press on them, kept within; one on the FPS slider's `track` going across (the core's
+/// `slider_drag`) is the slider's. A press on the slider let go before it went either way while the
+/// rows scroll: the tap's place across, for the slider to take.
 fn scroll_sheet(ui: &Ui, sheet: &mut Sheet, card: Rect, rows: Rect, track: Rect, frame: pj::SheetFrame) -> Option<f32> {
     let can_scroll = frame.scroll_most > 0.0;
-    let (pressed, down, at, hover) = ui.input(|i| {
-        (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos(), i.pointer.hover_pos())
+    let (pressed, down, at, hover, wheel) = ui.input(|i| {
+        let p = &i.pointer;
+        (p.primary_pressed(), p.primary_down(), p.interact_pos(), p.hover_pos(), i.smooth_scroll_delta.y)
     });
-    if hover.is_some_and(|q| card.contains(q)) {
-        sheet.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
+    let by = if hover.is_some_and(|q| card.contains(q)) { -wheel } else { 0.0 };
+    sheet.scroll = crate::scroll::list(ScrollList::ConfigSheet, rows, frame.scroll_most, true)
+        .wheel(by)
+        .show(ui, pj::sheet_scroll_within(frame, sheet.scroll));
     if pressed {
-        sheet.press = at.filter(|q| rows.contains(*q)).map(|q| SheetPress {
-            start: q,
-            last: q,
-            slider: track.contains(q),
-            way: SliderDrag::Undecided,
-        });
+        let on = at.filter(|q| rows.contains(*q) && track.contains(*q));
+        sheet.press = on.map(|q| SheetPress { start: q, last: q, way: SliderDrag::Undecided });
     }
     if let (Some(press), Some(q)) = (sheet.press.as_mut(), at) {
         if press.way == SliderDrag::Undecided {
             press.way = slider_drag(q.x - press.start.x, q.y - press.start.y, can_scroll);
         }
-        // (from where it went down: once it is a scroll, the rows follow the pointer)
-        if press.way == SliderDrag::Scroll {
-            sheet.scroll -= q.y - press.last.y;
-        }
-        if press.way != SliderDrag::Undecided {
-            press.last = q;
-        }
+        press.last = q;
     }
-    let mut tap = None;
-    if !down
-        && let Some(press) = sheet.press.take()
-        && press.slider
-        && press.way == SliderDrag::Undecided
-    {
-        tap = Some(press.start.x);
+    if down {
+        return None;
     }
-    sheet.scroll = pj::sheet_scroll_within(frame, sheet.scroll);
-    tap
+    sheet.press.take().filter(|p| p.way == SliderDrag::Undecided).map(|p| p.start.x)
 }
 
 /// A field of the sheet: its outline, caption, and the value's text field.
@@ -1565,7 +1544,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
     };
     if can_scroll {
         // the rows scroll: a press on the slider waits for the way it goes (`scroll_sheet`)
-        let across = sheet.press.filter(|p| p.slider && p.way == SliderDrag::Slider);
+        let across = sheet.press.filter(|p| p.way == SliderDrag::Slider);
         if let Some(press) = across {
             set_fps(sheet, press.last.x);
         }

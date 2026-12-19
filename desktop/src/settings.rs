@@ -10,6 +10,7 @@ use tooncraft_core::{
 };
 
 use crate::icons::{self, Icon};
+use crate::scroll::ScrollList;
 use crate::ui::{bold, c, semibold};
 use tooncraft_core::chrome::cards::{SliderDrag, slider_drag};
 use tooncraft_core::chrome::scroll_within;
@@ -338,7 +339,8 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     }
     let tabs = settings_tabs();
     let tabs_height = tabs.len() as f32 * TAB_ROW + TABS_BOTTOM;
-    st.tabs_scroll = scroll_part(ui, st, Part::Tabs, tabs_view, st.tabs_scroll, tabs_height, free);
+    st.tabs_scroll =
+        scroll_part(ui, st, (ScrollList::SettingsTabs, Part::Tabs), tabs_view, st.tabs_scroll, tabs_height, free);
     let pt = p.with_clip_rect(tabs_view);
     for (i, t) in tabs.iter().enumerate() {
         let y = tabs_view.top() + i as f32 * TAB_ROW - st.tabs_scroll;
@@ -387,7 +389,7 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     if std::mem::take(&mut st.to_fill) {
         st.scroll = scroll_within(page.fill_top.unwrap_or(0.0), height, content.height());
     }
-    st.scroll = scroll_part(ui, st, Part::Cards, content, st.scroll, height, free);
+    st.scroll = scroll_part(ui, st, (ScrollList::SettingsCards, Part::Cards), content, st.scroll, height, free);
     let mut y = content.top() - st.scroll;
     for (k, card) in page.cards.iter().enumerate() {
         let r = Rect::from_min_max(pos2(card_x0, y), pos2(card_x1, y + card.height));
@@ -424,30 +426,32 @@ fn watch_press(ui: &Ui, st: &mut SettingsUi, free: bool, parts: [(Part, Rect); 2
     true
 }
 
-/// Scrolls `part` (`scroll` of its `content` tall, shown in `view`): by the wheel over it, and by a
-/// press begun in it going up or down, which at its top pulls the sheet down instead (as a sheet's
-/// list does). Returns the scroll, kept within the content.
-fn scroll_part(ui: &Ui, st: &mut SettingsUi, part: Part, view: Rect, scroll: f32, content: f32, free: bool) -> f32 {
-    let mut scroll = scroll;
-    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| view.contains(at));
-    if over && free {
-        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    let at = ui.input(|i| i.pointer.interact_pos());
+/// Scrolls `list` in `part` (`scroll` of its `content` tall, shown in `view`); a press begun in it
+/// going down at its top pulls the sheet down instead (as a sheet's list does). Returns the scroll,
+/// kept within the content.
+fn scroll_part(
+    ui: &Ui,
+    st: &mut SettingsUi,
+    (list, part): (ScrollList, Part),
+    view: Rect,
+    scroll: f32,
+    content: f32,
+    free: bool,
+) -> f32 {
+    let (hover, at) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.interact_pos()));
+    let mut pulls = false;
     if let (Some(press), Some(q)) = (st.press.as_mut(), at)
         && press.part == part
     {
-        if press.way == SliderDrag::Scroll {
-            let dy = q.y - press.last.y;
-            if st.pull > 0.0 || (scroll <= 0.0 && dy > 0.0) {
-                st.pull = (st.pull + dy).max(0.0);
-            } else {
-                scroll -= dy;
-            }
-        }
+        let dy = q.y - press.last.y;
         press.last = q;
+        pulls = press.way == SliderDrag::Scroll && (st.pull > 0.0 || (scroll <= 0.0 && dy > 0.0));
+        if pulls {
+            st.pull = (st.pull + dy).max(0.0);
+        }
     }
-    scroll_within(scroll, content, view.height())
+    let over = free && hover.is_some_and(|at| view.contains(at));
+    crate::scroll::list(list, view, content - view.height(), over).held(pulls.then_some(false)).show(ui, scroll)
 }
 
 fn draw_card(
@@ -679,7 +683,8 @@ fn picker(
     let choices = session.settings_choices(control);
     // the list scrolls when it is longer than the room (its way back with it)
     let height = 44.0 + choices.items.len() as f32 * (PICKER_ROW + 1.0) + TABS_BOTTOM;
-    st.list_scroll = scroll_part(ui, st, Part::Cards, content, st.list_scroll, height, free);
+    st.list_scroll =
+        scroll_part(ui, st, (ScrollList::SettingsPicker, Part::Cards), content, st.list_scroll, height, free);
     let content = content.translate(vec2(0.0, -st.list_scroll));
     let head = Rect::from_min_size(content.min, vec2(content.width(), 44.0));
     icons::draw_on(

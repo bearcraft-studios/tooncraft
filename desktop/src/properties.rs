@@ -8,6 +8,7 @@ use tooncraft_core::chrome;
 use tooncraft_core::chrome::cards as k;
 use tooncraft_core::{RowAction, Session};
 
+use crate::scroll::ScrollList;
 use crate::ui::{UiState, c, semibold};
 
 /// A card: the panel's lighter fill, round corners, its title in its header (none for an untitled
@@ -61,86 +62,10 @@ struct Held {
     last: egui::Pos2,
 }
 
-/// A press in the Properties panel's cards, kept between frames (in egui's memory, so the sliders
-/// drawn inside read it): where it went down and was last, the way it goes (the core's
-/// `slider_drag`: up or down scrolls the cards while they don't all show, across is a slider's)
-/// and whether a control took it at once (a slider's knob, an effect's row: never a scroll then).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PanelPress {
-    start: egui::Pos2,
-    last: egui::Pos2,
-    way: k::SliderDrag,
-    taken: bool,
-}
-
-fn panel_press_id() -> egui::Id {
-    egui::Id::unique("properties panel press")
-}
-
-/// The press under way in the cards, if one began there.
-fn panel_press(ui: &Ui) -> Option<PanelPress> {
-    ui.ctx().data(|d| d.get_temp(panel_press_id()))
-}
-
-/// A control in the cards took the press under way at once: the cards don't scroll with it.
-pub(crate) fn claim_panel_press(ui: &Ui) {
-    ui.ctx().data_mut(|d| {
-        if let Some(mut p) = d.get_temp::<PanelPress>(panel_press_id()) {
-            p.taken = true;
-            d.insert_temp(panel_press_id(), p);
-        }
-    });
-}
-
-/// Scrolls the cards (`scroll` of them, `content` tall in a `window` showing `visible` of it) by a
-/// press that goes up or down past the core's distance from anywhere no control took at once;
-/// `free`, nothing (a menu, a popover) lies over them. Returns the scroll.
-fn drag_cards(ui: &Ui, window: Rect, scroll: f32, (content, visible): (f32, f32), free: bool) -> f32 {
-    let (pressed, down, released, at) = ui.input(|i| {
-        (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos())
-    });
-    let mut press = panel_press(ui);
-    if pressed {
-        press = at.filter(|p| free && window.contains(*p) && ui.rect_contains_pointer(window)).map(|p| PanelPress {
-            start: p,
-            last: p,
-            way: k::SliderDrag::Undecided,
-            taken: false,
-        });
-    }
-    let mut scroll = scroll;
-    if let Some(p) = press.as_mut()
-        && let Some(q) = at
-        && !p.taken
-    {
-        if p.way == k::SliderDrag::Undecided {
-            p.way = k::slider_drag(q.x - p.start.x, q.y - p.start.y, content > visible + 0.5);
-        }
-        if p.way == k::SliderDrag::Scroll {
-            scroll = chrome::scroll_within(scroll - (q.y - p.last.y), content, visible);
-        }
-        p.last = q;
-    }
-    // kept through the frame it is let go in (a tap's slider reads it), then gone
-    if !down && !released {
-        press = None;
-    }
-    ui.ctx().data_mut(|d| match press {
-        Some(p) => {
-            d.insert_temp(panel_press_id(), p);
-        }
-        None => d.remove::<PanelPress>(panel_press_id()),
-    });
-    scroll
-}
-
-/// The way a press from `from`, now at `at`, goes: the panel's when it began in the cards, else
+/// The way a press from `from`, now at `at`, goes: the list's it began in (the panel's cards), else
 /// told the same way with nothing to scroll.
 fn press_way(ui: &Ui, from: egui::Pos2, at: egui::Pos2) -> k::SliderDrag {
-    match panel_press(ui) {
-        Some(p) => p.way,
-        None => k::slider_drag(at.x - from.x, at.y - from.y, false),
-    }
+    crate::scroll::way(ui.ctx()).unwrap_or_else(|| k::slider_drag(at.x - from.x, at.y - from.y, false))
 }
 
 /// A slider row: its label and value over the track and knob (filled from `from`, 0..1 of the
@@ -197,7 +122,7 @@ pub(crate) fn slider_row(
                 let start = k::slider_value_held(r.width(), o.x - r.left(), taken);
                 held = Some(Held { grip: slider_grip(start, taken, now), since: now, last: o });
                 out = Some(start);
-                claim_panel_press(ui);
+                crate::scroll::take(ui.ctx());
             }
             // away from it: once it goes across, the knob jumps to the pointer and follows it
             None => {
@@ -207,7 +132,7 @@ pub(crate) fn slider_row(
                     let start = k::slider_value_at(r.width(), q.x - r.left());
                     held = Some(Held { grip: slider_grip(start, 0.0, now), since: now, last: q });
                     out = Some(start);
-                    claim_panel_press(ui);
+                    crate::scroll::take(ui.ctx());
                 }
             }
         }
@@ -569,11 +494,10 @@ fn bone_hierarchy_page(ui: &mut Ui, session: &Session, state: &mut UiState, pane
     let list = Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max);
     let content = rows.len() as f32 * chrome::PANEL_ROW;
     let bones = tooncraft_core::LayerList::Bones;
-    let mut scroll = state.bone_hierarchy_scroll - crate::reorder::scrolled_by(ui, session, state, bones);
-    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
-        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    let scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
+    let over = ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui);
+    let scroll = crate::scroll::list(ScrollList::Bones, list, content - list.height(), over)
+        .held(crate::reorder::scrolling(session, state, bones))
+        .show(ui, state.bone_hierarchy_scroll);
     state.bone_hierarchy_scroll = scroll;
     let area = crate::reorder::ListArea {
         list: bones,
@@ -651,15 +575,12 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
         return;
     };
     p.text(pos2(panel.left() + 16.0, title_bottom + 12.0 + 12.0), Align2::LEFT_CENTER, &bone, semibold(20.0), fg);
-    // the layers scroll up and down once they don't all fit: under the wheel, or a drag
+    // the layers scroll up and down once they don't all fit
     let list = Rect::from_min_max(pos2(panel.left(), title_bottom + 12.0 + 24.0 + 16.0), panel.max);
-    let dragged = ui.interact(list, ui.scope_id().with("bindings list"), Sense::drag());
-    let mut scroll = state.bone_bindings_scroll - dragged.drag_delta().y;
-    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
-        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    let content = page.rows.len() as f32 * chrome::PANEL_ROW;
-    state.bone_bindings_scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
+    let over = ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui);
+    let most = page.rows.len() as f32 * chrome::PANEL_ROW - list.height();
+    state.bone_bindings_scroll =
+        crate::scroll::list(ScrollList::BoneBindings, list, most, over).show(ui, state.bone_bindings_scroll);
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
     let mut y = list.top() - state.bone_bindings_scroll;
     let deepest = page.rows.iter().map(|r| r.depth).max().unwrap_or(0);
@@ -803,14 +724,10 @@ fn typeface_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rec
     let most = (length - room).max(0.0);
     let chosen_end = page.chosen.map_or(0.0, |i| step * (i as f32 + 1.0));
     let scroll = state.blend_scroll.unwrap_or((chosen_end - room).clamp(0.0, most));
-    let wheel = if ui.rect_contains_pointer(panel) && !crate::menu_guard::over_card(ui) {
-        ui.input(|i| i.smooth_scroll_delta.y)
-    } else {
-        0.0
-    };
-    let scroll = (scroll - wheel).clamp(0.0, most);
-    state.blend_scroll = Some(scroll);
     let list = Rect::from_min_max(pos2(panel.left(), top), panel.max);
+    let over = ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui);
+    let scroll = crate::scroll::list(ScrollList::Typefaces, list, most, over).show(ui, scroll);
+    state.blend_scroll = Some(scroll);
     let p = p.with_clip_rect(list);
     let sep = c(theme().background4);
     let (x0, x1) = (panel.left(), panel.right());
@@ -829,7 +746,9 @@ fn typeface_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rec
             p.image(texture.id(), at, uv, c(theme().text));
         }
         p.line_segment([pos2(x0, line.bottom() + 0.5), pos2(x1, line.bottom() + 0.5)], Stroke::new(1.0, sep));
-        if ui.interact(line, ui.scope_id().with(("typeface", index)), Sense::click()).clicked() {
+        // (a row under the button takes no tap there)
+        let hit = line.intersect(list);
+        if hit.is_positive() && ui.interact(hit, ui.scope_id().with(("typeface", index)), Sense::click()).clicked() {
             session.choose_typeface(index as u32);
         }
     }
@@ -885,18 +804,23 @@ fn picker_page(
     key: (&str, bool),
 ) -> Option<u32> {
     let head = page_head(ui, state, panel)?;
-    picker_list(ui, state, Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max), picker, key)
+    let list = Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max);
+    let over = ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui);
+    let choices = (picker.groups.as_slice(), picker.chosen);
+    picker_list(ui, (ScrollList::Picker, over), &mut state.blend_scroll, list, choices, key)
 }
 
 /// A pushed page's list in `list`: the items in their groups (headings in capitals), each with its
-/// picture first when the group has them, the current one lit and scrolled to as it opens; a pick
-/// (its place, counted through the groups) takes at once and the page stays.
+/// picture first when the group has them, the current one lit and scrolled to as it opens (`scroll`
+/// none; `over`, the pointer reaches the list where it is); a pick (its place, counted through the
+/// groups) takes at once and the page stays.
 pub(crate) fn picker_list(
     ui: &mut Ui,
-    state: &mut UiState,
+    (scrolled, over): (ScrollList, bool),
+    scroll: &mut Option<f32>,
     list: Rect,
-    picker: &tooncraft_core::BlendPicker,
-    key: (&str, bool),
+    (groups, chosen): (&[tooncraft_core::ChoiceGroup], Option<u32>),
+    key: impl std::hash::Hash + std::fmt::Debug + Copy,
 ) -> Option<u32> {
     let s = tooncraft_core::brush_sizes();
     let p = ui.painter().clone();
@@ -905,11 +829,11 @@ pub(crate) fn picker_list(
     let step = s.picker_row + 1.0;
     let (mut length, mut chosen_end) = (0.0f32, 0.0f32);
     let mut n = 0u32;
-    for group in &picker.groups {
+    for group in groups {
         length += if group.title.is_some() { heading } else { 0.0 };
         for _ in &group.items {
             length += step;
-            if picker.chosen == Some(n) {
+            if chosen == Some(n) {
                 chosen_end = length;
             }
             n += 1;
@@ -917,21 +841,16 @@ pub(crate) fn picker_list(
     }
     let room = list.height().max(0.0);
     let most = (length - room).max(0.0);
-    let scroll = state.blend_scroll.unwrap_or((chosen_end - room).clamp(0.0, most));
-    let wheel = if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
-        ui.input(|i| i.smooth_scroll_delta.y)
-    } else {
-        0.0
-    };
-    let scroll = (scroll - wheel).clamp(0.0, most);
-    state.blend_scroll = Some(scroll);
+    let at = scroll.unwrap_or((chosen_end - room).clamp(0.0, most));
+    let at = crate::scroll::list(scrolled, list, most, over).show(ui, at);
+    *scroll = Some(at);
     let p = p.with_clip_rect(list);
     let sep = c(theme().background4);
     let (x0, x1) = (list.left(), list.right());
-    let mut y = list.top() - scroll;
+    let mut y = list.top() - at;
     let mut index = 0u32;
     let mut picked = None;
-    for group in &picker.groups {
+    for group in groups {
         if let Some(title) = &group.title {
             p.text(
                 pos2(x0 + 17.0, y + 23.0),
@@ -947,7 +866,7 @@ pub(crate) fn picker_list(
         for (k, item) in group.items.iter().enumerate() {
             let line = Rect::from_min_max(pos2(x0, y), pos2(x1, y + s.picker_row));
             if line.top() < list.bottom() && line.bottom() > list.top() {
-                let on = picker.chosen == Some(index);
+                let on = chosen == Some(index);
                 let under = if on { theme().accent3 } else { theme().background3 };
                 p.rect_filled(line, 0, c(under));
                 // a picture first, in a square as tall as the row, then the name after it
@@ -966,7 +885,9 @@ pub(crate) fn picker_list(
                     c(theme().text),
                 );
                 p.line_segment([pos2(x0, line.bottom() + 0.5), pos2(x1, line.bottom() + 0.5)], Stroke::new(1.0, sep));
-                if ui.interact(line, ui.scope_id().with(("pick", key, index)), Sense::click()).clicked() {
+                // (a row partly under the page's bar takes a tap only where it shows)
+                let hit = line.intersect(list);
+                if ui.interact(hit, ui.scope_id().with(("pick", key, index)), Sense::click()).clicked() {
                     picked = Some(index);
                 }
             }
@@ -1065,22 +986,16 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         return;
     }
     let top = if alone { k::first_card_top_untabbed(tabs.top()) } else { k::first_card_top(tabs.bottom()) };
-    // the cards below the tabs scroll up and down in the column (the wheel or a trackpad over it),
-    // every card laid out and the column showing its part
+    // the cards below the tabs scroll up and down in the column, every card laid out and the column
+    // showing its part; a press on an effect's row scrolls them when the row's way says so
     let window = Rect::from_min_max(pos2(panel.left(), top), panel.max);
     let visible = window.height().max(0.0);
-    let mut scroll = chrome::scroll_within(state.properties_scroll, state.properties_content, visible);
-    if state.popover.is_none() && ui.rect_contains_pointer(window) && !crate::menu_guard::over_card(ui) {
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        scroll = chrome::scroll_within(scroll - wheel, state.properties_content, visible);
-    }
-    // or dragged up or down (a finger's way on a touch screen)
-    let free = state.popover.is_none()
-        && state.effect_menu.is_none()
-        && state.layer_menu.is_none()
-        && state.add_menu.is_none()
-        && state.paste_menu.is_none();
-    scroll = drag_cards(ui, window, scroll, (state.properties_content, visible), free);
+    let over = state.popover.is_none() && ui.rect_contains_pointer(window) && !crate::menu_guard::over_card(ui);
+    let row = crate::reorder::scrolling(session, state, tooncraft_core::LayerList::Effects)
+        .or_else(|| crate::reorder::scrolling(session, state, tooncraft_core::LayerList::RowEffects));
+    let scroll = crate::scroll::list(ScrollList::Properties, window, state.properties_content - visible, over)
+        .held(row)
+        .show(ui, state.properties_scroll);
     state.properties_scroll = scroll;
     let mut column = ui.new_child(egui::UiBuilder::new().id_salt("properties cards").max_rect(window));
     column.set_clip_rect(window.intersect(ui.clip_rect()));

@@ -12,6 +12,7 @@ use tooncraft_core::editor::gradients::ColourKind;
 use tooncraft_core::{ColourPickerView, ColourState, PaletteAction, PaletteView, Phase, Session, ValueSlider, hsv_rgb};
 
 use crate::icons;
+use crate::scroll::ScrollList;
 use crate::ui::{c, popover_card};
 
 /// The popover's size.
@@ -48,6 +49,8 @@ pub struct ColourUi {
     pub menu: Option<(u32, Pos2)>,
     pub slot_menu: Option<(u32, u32, Pos2)>,
     pub drag: Option<(u32, u32, u32)>,
+    /// A colour of the palettes' list a finger holds, not moved yet.
+    held: Option<HeldSlot>,
     pub renaming: Option<(u32, String)>,
     pub confirm_delete: Option<u32>,
     pub message: Option<String>,
@@ -58,6 +61,16 @@ pub struct ColourUi {
     overlay: bool,
     /// The gradient slider's and gizmo's own state.
     pub gradient: crate::gradient::GradientUi,
+}
+
+/// A palette's colour held by a finger: where it was pressed, and its slot's top middle.
+#[derive(Clone, Copy, Debug)]
+struct HeldSlot {
+    palette: u32,
+    slot: u32,
+    colour: u32,
+    from: Pos2,
+    top: Pos2,
 }
 
 impl ColourUi {
@@ -200,8 +213,18 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, place: Place) -> 
     crate::gradient::stop_menu(ui, session, &mut st.gradient);
     // the gradient's canvas gizmo: a press it takes keeps the popover open
     let gizmo = crate::gradient::gizmo(ui, session, &mut st.gradient, card);
-    if ui.input(|i| i.pointer.any_released()) {
+    let (released, at) = ui.input(|i| (i.pointer.any_released(), i.pointer.interact_pos()));
+    if released {
         st.drag = None;
+    }
+    if let Some(h) = st.held {
+        if released {
+            st.held = None;
+            st.slot_menu = Some((h.palette, h.slot, h.top));
+        } else if at.is_some_and(|p| (p - h.from).length() > tooncraft_core::editor::reorder::START_DISTANCE) {
+            st.held = None;
+            st.drag = Some((h.palette, h.slot, h.colour));
+        }
     }
     // the dragged colour under the pointer
     if let Some((_, _, colour)) = st.drag
@@ -503,7 +526,7 @@ fn palette_grid(
 ) {
     let slots = &view.slots;
     let released = ui.input(|i| i.pointer.any_released());
-    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let pointer = ui.input(|i| i.pointer.interact_pos());
     for i in 0..COLUMNS * ROWS {
         let (col, row) = (i % COLUMNS, i / COLUMNS);
         let cell = Rect::from_min_size(
@@ -524,15 +547,20 @@ fn palette_grid(
         let sense = if colour.is_some() { Sense::click_and_drag() } else { Sense::click() };
         let response = ui.interact(visible, ui.scope_id().with((id, palette, i)), sense);
         let slot = i as u32;
-        if response.clicked() {
+        if response.clicked() && st.held.is_none() {
             session.tap_palette_slot(palette, slot);
         }
         if let Some(colour) = colour {
             if response.secondary_clicked() || response.long_touched() {
                 st.slot_menu = Some((palette, slot, cell.center_top()));
             }
-            if response.drag_started() {
-                st.drag = Some((palette, slot, colour));
+            if crate::scroll::cell_dragged(&response) {
+                // a colour a finger holds waits for its move: let go where it is, its menu opens
+                if response.drag_started() {
+                    st.drag = Some((palette, slot, colour));
+                } else if let Some(from) = pointer {
+                    st.held = Some(HeldSlot { palette, slot, colour, from, top: cell.center_top() });
+                }
             }
         }
         if released
@@ -744,14 +772,8 @@ fn palettes(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter
         st.scroll = max_scroll(list.len() + 1);
         return;
     }
-    let response = ui.interact(clip, ui.scope_id().with("palettes list"), Sense::drag());
-    if response.dragged() {
-        st.scroll -= response.drag_delta().y;
-    }
-    if response.hovered() {
-        st.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    st.scroll = st.scroll.clamp(0.0, max_scroll(list.len()));
+    let over = ui.rect_contains_pointer(clip) && st.menu.is_none() && st.slot_menu.is_none();
+    st.scroll = crate::scroll::list(ScrollList::Palettes, clip, max_scroll(list.len()), over).show(ui, st.scroll);
     let p = p.with_clip_rect(clip);
     for (i, palette) in list.iter().enumerate() {
         let top = card.top() + z.top + z.palette_pitch * i as f32 - st.scroll;

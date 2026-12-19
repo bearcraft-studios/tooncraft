@@ -6,6 +6,7 @@ use tooncraft_core::Session;
 use tooncraft_core::chrome;
 
 use crate::icons::{self, Icon};
+use crate::scroll::ScrollList;
 use crate::ui::{UiState, c, medium, semibold, theme};
 
 /// A labelled option's height, and how far below its label's middle it ends.
@@ -78,11 +79,6 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
     let rows = session.liquify_card();
     let content = modes.len() as f32 * l.mode_row + rows.rows.iter().map(|r| r.height).sum::<f32>();
     let view = Rect::from_min_max(pos2(left, top + l.bar), pos2(card.right(), card.bottom()));
-    if ui.rect_contains_pointer(view) {
-        state.liquify_scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    state.liquify_scroll = state.liquify_scroll.clamp(0.0, (content - view.height()).max(0.0));
-    let scroll = state.liquify_scroll;
     egui::Area::new(ui.scope_id().with("liquify popover"))
         .constrain(false)
         .order(egui::Order::Foreground)
@@ -104,6 +100,10 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
                 filter_page(ui, session, state, (card, view), (row, id, control));
                 return;
             }
+            let over = ui.rect_contains_pointer(view);
+            let scroll = crate::scroll::list(ScrollList::Liquify, view, content - view.height(), over)
+                .show(ui, state.liquify_scroll);
+            state.liquify_scroll = scroll;
             p.text(
                 pos2(left + l.title_x, top + l.bar / 2.0),
                 Align2::LEFT_CENTER,
@@ -210,7 +210,11 @@ fn filter_page(
         state.choice_page = None;
         return;
     };
-    if let Some(index) = crate::properties::picker_list(ui, state, view, &picker, ("liquify filter", row)) {
+    let scrolled = (ScrollList::Picker, ui.rect_contains_pointer(view));
+    let choices = (picker.groups.as_slice(), picker.chosen);
+    let key = ("liquify filter", row);
+    let pick = crate::properties::picker_list(ui, scrolled, &mut state.blend_scroll, view, choices, key);
+    if let Some(index) = pick {
         session.choose_effect_option(row, id, control, index);
     }
 }

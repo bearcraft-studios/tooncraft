@@ -1,6 +1,6 @@
 //! A touch screen's fingers on the canvas, as egui-winit hands them on: two move, zoom and turn the
 //! canvas, a quick tap of two undoes and of three redoes, and one draws (with Finger Drawing on),
-//! once.
+//! once. And one on the lists and the timeline, which follow it and glide on.
 
 use egui::{Event, TouchPhase};
 use tooncraft_core::{Pref, Session, SettingsControl, Tool};
@@ -72,6 +72,41 @@ impl Desk {
         }
     }
 
+    /// A finger's tap at `at`: down in one frame, up in the next.
+    fn tap(&mut self, at: (f32, f32)) {
+        self.fingers_from(40, &[vec![at]], None);
+    }
+
+    /// A finger's flick from `from` by `(x, y)` in six frames.
+    fn flick(&mut self, from: (f32, f32), (x, y): (f32, f32)) {
+        let at = |k: usize| (from.0 + x * k as f32 / 6.0, from.1 + y * k as f32 / 6.0);
+        self.fingers_from(40, &[(0..=6).map(at).collect()], None);
+    }
+
+    fn rest(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.frame(Vec::new());
+        }
+    }
+
+    /// Where the words `name` show (`inside`, the part of the screen looked at), if they do.
+    fn words(&mut self, name: &str, inside: egui::Rect) -> Option<egui::Rect> {
+        let time = CLOCK.with(|c| {
+            c.set(c.get() + FRAME);
+            c.get()
+        });
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SCREEN.0, SCREEN.1))),
+            time: Some(time),
+            ..Default::default()
+        };
+        let (session, state) = (&self.session, &mut self.state);
+        let mut out = self.ctx.run_ui(raw, |ui| ui::editor(ui, session, state));
+        out.textures_delta.clear();
+        let shown = crate::ui_tests::texts_shown(&out.shapes);
+        shown.into_iter().find(|(t, r)| t == name && inside.contains(r.center())).map(|(_, r)| r)
+    }
+
     /// The canvas-to-screen map: its scale, its turn (degrees) and where it puts canvas point `p`.
     fn view(&self) -> View {
         let m = self.session.view_map();
@@ -116,7 +151,7 @@ impl View {
 
 /// One frame's touches of fingers `first`, `first + 1`, … at `at`, in `phase`, as egui-winit hands
 /// them on: each touch, and the first finger's as egui's pointer as well.
-fn touches(first: u64, at: &[(f32, f32)], phase: TouchPhase, force: Option<f32>) -> Vec<Event> {
+pub(crate) fn touches(first: u64, at: &[(f32, f32)], phase: TouchPhase, force: Option<f32>) -> Vec<Event> {
     let mut events = Vec::new();
     for (k, &(x, y)) in at.iter().enumerate() {
         let pos = egui::pos2(x, y);
@@ -258,4 +293,167 @@ fn a_touch_screens_fingers_with_a_pressure_still_move_the_canvas_and_a_pen_draws
     // a pen the system has said nothing of: its pressure makes it a pen
     d.fingers_from(903, &line(6), Some(0.5));
     assert!(d.can_undo(), "the pen drew");
+}
+
+/// The easing popover's kinds (#109): they only took the wheel. They follow a finger, go on once it
+/// lifts, stop at the next press, which picks none of them, and then take a tap.
+#[test]
+fn the_easing_kinds_scroll_with_a_finger_and_glide_on() {
+    use tooncraft_core::chrome;
+    let mut d = Desk::new();
+    d.session.set_timeline_expanded(true);
+    d.fingers(&line(6), None);
+    for _ in 0..30 {
+        d.session.extend_drawing();
+    }
+    d.session.set_keyframe_mode(true);
+    d.session.pick_key_row(Some(3));
+    d.session.go_to_frame(2);
+    d.session.add_keyframe();
+    d.session.go_to_frame(5);
+    d.session.add_keyframe();
+    assert!(d.session.pick_key(3, 5), "the key picked");
+    d.session.set_easing_kind(1);
+    d.state.popover = Some(ui::Popover::Easing);
+    d.state.popover_anchor = egui::pos2(chrome::CURVES_X + 22.0, SCREEN.1 - chrome::TIMELINE_BOTTOM);
+    d.rest(3);
+    // the kinds' part of the card (at the window's left, 14 above its button)
+    let top = SCREEN.1 - chrome::TIMELINE_BOTTOM - 14.0 - 321.0 + 52.0;
+    let list = egui::Rect::from_min_size(egui::pos2(24.0, top), egui::vec2(120.0, 256.0));
+    let kinds = tooncraft_core::easing_kinds();
+    let kind = |d: &Desk| d.session.easing().map(|e| e.kind);
+    let sixth = d.words(&kinds[6], list).expect("the seventh kind in sight").center().y;
+    let middle = (list.center().x, list.center().y);
+    d.flick((middle.0, middle.1 + 30.0), (0.0, -60.0));
+    let dragged = d.words(&kinds[6], list).map_or(0.0, |r| r.center().y);
+    assert!(sixth - dragged > 30.0, "it was at {sixth}, now {dragged}");
+    d.rest(1);
+    let glided = d.words(&kinds[6], list).map_or(0.0, |r| r.center().y);
+    assert!(dragged - glided > 5.0, "let go at {dragged}, it stays at {glided}");
+    assert_eq!(kind(&d), Some(1), "the drag picked none");
+    // flicked back, a tap stops it and picks none
+    d.flick((middle.0, middle.1 - 30.0), (0.0, 60.0));
+    d.rest(1);
+    d.tap(middle);
+    assert_eq!(kind(&d), Some(1), "the tap that stops it picks none");
+    let names: Vec<(usize, f32)> =
+        (0..kinds.len()).filter_map(|k| d.words(&kinds[k], list).map(|r| (k, r.center().y))).collect();
+    d.rest(3);
+    for &(k, y) in &names {
+        assert_eq!(d.words(&kinds[k], list).map(|r| r.center().y), Some(y), "{} stands still", kinds[k]);
+    }
+    // the next tap picks the one under it
+    let &(k, y) = names.iter().find(|(k, y)| *k != 1 && (y - middle.1).abs() < 40.0).expect("a kind by the middle");
+    d.tap((middle.0, y));
+    assert_eq!(kind(&d), Some(k as u32), "{}", kinds[k]);
+    assert_eq!(d.state.popover, Some(ui::Popover::Easing));
+}
+
+/// The layer's Blend Mode list (#109), as the easing kinds.
+#[test]
+fn the_layers_blend_modes_scroll_with_a_finger_and_glide_on() {
+    let mut d = Desk::new();
+    (d.state.properties_open, d.state.blend_page) = (true, true);
+    d.session.set_timeline_expanded(true);
+    d.rest(3);
+    let scroll = |d: &Desk| d.state.blend_scroll.unwrap_or(-1.0);
+    let chosen = |d: &Desk| d.session.blend_picker(false).and_then(|p| p.chosen);
+    assert_eq!((scroll(&d), chosen(&d)), (0.0, Some(0)));
+    let middle = (SCREEN.0 - 180.0, 300.0);
+    d.flick((middle.0, middle.1 + 60.0), (0.0, -120.0));
+    let dragged = scroll(&d);
+    assert!((80.0..=120.0).contains(&dragged), "{dragged}");
+    d.rest(2);
+    let glided = scroll(&d);
+    assert!(glided > dragged + 10.0, "let go at {dragged}, now {glided}");
+    // a tap stops it and picks none; the next picks
+    d.tap(middle);
+    let stopped = scroll(&d);
+    d.rest(3);
+    assert_eq!((scroll(&d), chosen(&d)), (stopped, Some(0)));
+    d.tap(middle);
+    if chosen(&d) == Some(0) {
+        // (a group's heading lay there: the row under it)
+        d.tap((middle.0, middle.1 + 45.0));
+    }
+    assert!(chosen(&d).is_some_and(|k| k > 2), "{:?}", chosen(&d));
+}
+
+/// The brush's blend mode list in the brush editor (#109): it ran past the window's bottom with no
+/// way to its last modes.
+#[test]
+fn the_brushs_blend_modes_scroll_with_a_finger_to_the_last() {
+    let mut d = Desk::new();
+    assert!(d.session.open_brush_editor());
+    d.session.open_editor_picker(Some(tooncraft_core::Control::BlendMode));
+    d.rest(3);
+    let view = d.session.brush_editor().unwrap();
+    let last = view.picker_groups.iter().flat_map(|g| &g.items).next_back().unwrap().clone();
+    let count: usize = view.picker_groups.iter().map(|g| g.items.len()).sum();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SCREEN.0, SCREEN.1));
+    assert!(d.words(&last, screen).is_none(), "{last} starts out of sight");
+    let first = d.words(&view.picker_groups[0].items[0], screen).expect("the first in sight").center();
+    let mut flicks = 0;
+    while d.words(&last, screen).is_none() && flicks < 12 {
+        d.flick((first.x, 700.0), (0.0, -300.0));
+        d.rest(6);
+        flicks += 1;
+    }
+    assert!(d.session.brush_editor().unwrap().picker.is_some(), "no flick picked one");
+    d.rest(60);
+    let at = d.words(&last, screen).unwrap_or_else(|| panic!("{last} out of reach")).center();
+    d.tap((at.x, at.y));
+    let view = d.session.brush_editor().unwrap();
+    assert!(view.picker.is_none(), "picked");
+    d.session.open_editor_picker(Some(tooncraft_core::Control::BlendMode));
+    assert_eq!(d.session.brush_editor().unwrap().picker_chosen, Some(count as u32 - 1));
+}
+
+/// The timeline let go while moving (#109): it stopped dead. Its frames and its rows glide on; a tap
+/// stops them, taking the playhead nowhere, and the next one does.
+#[test]
+fn the_timeline_glides_on_when_the_finger_lifts() {
+    let mut d = Desk::new();
+    d.session.set_timeline_expanded(true);
+    for _ in 0..24 {
+        d.session.add_layer();
+    }
+    d.rest(3);
+    let scroll = |d: &Desk| (d.state.timeline_scroll, d.state.timeline_vscroll);
+    assert_eq!(scroll(&d), (0.0, 0.0));
+    let frame = d.session.timeline().frame;
+    let cells = (900.0, SCREEN.1 - tooncraft_core::chrome::TIMELINE_BOTTOM - 100.0);
+    // sideways
+    d.flick(cells, (-240.0, 0.0));
+    let dragged = scroll(&d).0;
+    assert!((190.0..=240.0).contains(&dragged), "{dragged}");
+    let mut at = vec![dragged];
+    for _ in 0..80 {
+        d.rest(1);
+        at.push(scroll(&d).0);
+    }
+    assert!(at[2] > dragged + 25.0, "let go at {dragged}, it goes {:?}", &at[..4]);
+    assert!(at.windows(2).all(|w| w[1] >= w[0]), "on, never back: {at:?}");
+    let rested = at[80];
+    assert_eq!(at[70], rested, "at rest within 3.5 s: {at:?}");
+    assert_eq!(d.session.timeline().frame, frame, "a drag takes the playhead nowhere");
+    // up and down, with a little of the way across
+    d.flick(cells, (0.0, -90.0));
+    let dragged = scroll(&d).1;
+    assert!((60.0..=90.0).contains(&dragged), "{dragged}");
+    d.rest(2);
+    assert!(scroll(&d).1 > dragged + 15.0, "let go at {dragged}, now {}", scroll(&d).1);
+    d.rest(80);
+    // flicked back, a tap stops it where it is and does nothing else
+    d.flick(cells, (240.0, 0.0));
+    d.rest(1);
+    let before = scroll(&d).0;
+    d.tap(cells);
+    let stopped = scroll(&d).0;
+    assert!(stopped <= before && stopped > 0.0, "{stopped} from {before}");
+    d.rest(4);
+    assert_eq!(scroll(&d).0, stopped);
+    assert_eq!((d.session.timeline().frame, d.state.popover), (frame, None), "the tap that stops it");
+    d.tap(cells);
+    assert!(d.session.timeline().frame > frame, "the next tap takes the playhead there");
 }

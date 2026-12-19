@@ -417,15 +417,11 @@ fn menu_laid<T: Copy>(
             return;
         }
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r));
-        let mut rows = egui::ScrollArea::vertical()
-            .id_salt((id, "rows"))
+        let rows = egui::ScrollArea::vertical()
             .max_height(r.height())
             .auto_shrink([false; 2])
             .content_margin(egui::Margin::ZERO);
-        if opens {
-            rows = rows.vertical_scroll_offset(0.0);
-        }
-        rows.show(&mut inner, |ui| {
+        crate::scroll::area(&mut inner, crate::scroll::ScrollList::Menu, (id, "rows"), rows, opens, |ui| {
             let (all, _) = ui.allocate_exact_size(vec2(r.width(), whole), Sense::hover());
             picked = menu_rows(ui, all, id, groups, pad, label_x, &icon);
         });

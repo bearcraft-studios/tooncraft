@@ -68,15 +68,10 @@ pub fn swipe_views(ui: &Ui, session: &Session) -> Vec<SwipeView> {
     views
 }
 
-/// How far down the pointer moved this frame while a press on a row of `list` scrolls it (a
-/// finger's moved off up or down before the hold lifted the row: the core's `list_scrolling`); 0
-/// otherwise.
-pub fn scrolled_by(ui: &Ui, session: &Session, state: &UiState, list: LayerList) -> f32 {
-    if state.list_press.is_some_and(|(l, _)| l == list) && session.list_scrolling() {
-        ui.input(|i| i.pointer.delta().y)
-    } else {
-        0.0
-    }
+/// Whether the press on a row of `list` scrolls the list (a finger's moved off up or down before the
+/// hold lifted the row: the core's `list_scrolling`); none when none of its rows is pressed.
+pub fn scrolling(session: &Session, state: &UiState, list: LayerList) -> Option<bool> {
+    state.list_press.filter(|(l, _)| *l == list).map(|_| session.list_scrolling())
 }
 
 /// How far a drag in `list` has scrolled it (held near the top or bottom of the list's part on
@@ -110,13 +105,11 @@ pub fn count_badge(p: &Painter, rect: Rect, count: u32) {
     );
 }
 
-/// Whether this frame's press is a finger's on a touch screen (not the mouse's, nor a pen's).
-fn by_finger(ui: &Ui) -> bool {
-    ui.input(|i| {
-        i.events.iter().any(|e| {
-            matches!(e, egui::Event::Touch { id, phase: egui::TouchPhase::Start, force, .. }
-                if !crate::pen::touch_is_pen(id.0, force.is_some()))
-        })
+/// Whether the press among `events` is a finger's on a touch screen (not the mouse's, nor a pen's).
+pub fn finger_in(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| {
+        matches!(e, egui::Event::Touch { id, phase: egui::TouchPhase::Start, force, .. }
+            if !crate::pen::touch_is_pen(id.0, force.is_some()))
     })
 }
 
@@ -192,7 +185,7 @@ impl ListArea {
             // a mouse's (or a pen's) press moved up or down drags its row at once, the wheel being
             // what scrolls the list; a finger's scrolls it first, as on a tablet
             let (list, i, w, v, s) = (self.list, index as u32, self.width, self.visible, self.scrolled);
-            let held = if by_finger(ui) {
+            let held = if ui.input(|i| finger_in(&i.events)) {
                 session.list_press(list, i, x, y, w, v, s, now)
             } else {
                 session.list_mouse_press(list, i, x, y, w, v, s, now)

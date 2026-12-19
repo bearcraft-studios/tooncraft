@@ -45,6 +45,9 @@ mod projects;
 mod properties;
 mod reorder;
 mod screen;
+mod scroll;
+#[cfg(test)]
+mod scroll_tests;
 mod selection;
 mod settings;
 mod shape_edit;

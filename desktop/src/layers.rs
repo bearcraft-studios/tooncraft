@@ -8,6 +8,7 @@ use tooncraft_core::{DrawingLayerInfo, LayerAction, LayerList, Session, layer_ac
 
 use crate::icons::Icon;
 use crate::reorder::ListArea;
+use crate::scroll::ScrollList;
 use crate::ui::{Typed, UiState, c, icon_button, label, popover_card};
 
 /// The panel's place on a screen with the timeline `timeline_h` tall, below the top bar (and its
@@ -56,10 +57,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let list_top = panel.top() + chrome::PANEL_HEADER;
     let list = Rect::from_min_max(pos2(panel.left(), list_top), panel.max);
     let content = layers.len() as f32 * chrome::PANEL_ROW;
-    let mut scroll = state.layers_scroll - crate::reorder::scrolled_by(ui, session, state, LayerList::DrawingLayers);
-    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
-        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
+    let over = ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui);
+    let mut scroll = crate::scroll::list(ScrollList::Layers, list, content - list.height(), over)
+        .held(crate::reorder::scrolling(session, state, LayerList::DrawingLayers))
+        .show(ui, state.layers_scroll);
     // (a drag held near the list's top or bottom scrolls it: the list follows)
     if let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::DrawingLayers) {
         scroll = s;

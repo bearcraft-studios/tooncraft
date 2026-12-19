@@ -17,6 +17,7 @@ use tooncraft_core::{
 
 use crate::icons::{self, Icon};
 use crate::projects::{SheetOutcome, check_circle, popover_with_arrow, regular, text};
+use crate::scroll::ScrollList;
 use crate::ui::{bold, c, medium};
 
 /// Where the "+" menu's imports get their files (Import from Photos: true): the system's file
@@ -311,10 +312,8 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
         ViewMode::List => view.items.len() as f32 * pj::LIST_ROW,
     };
     let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| list.contains(at));
-    if hovered && !blocked {
-        st.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    st.scroll = st.scroll.clamp(0.0, (content_h - list.height()).max(0.0));
+    let most = content_h - list.height();
+    st.scroll = crate::scroll::list(ScrollList::ClipLibrary, list, most, hovered && !blocked).show(ui, st.scroll);
     let ppp = ui.ctx().pixels_per_point();
     let cells = p.with_clip_rect(list);
     st.cells.clear();
@@ -537,9 +536,16 @@ fn name_line(
 
 /// What a tap, long press or drag on a cell's picture does; true when the Library is to close.
 fn press(response: &egui::Response, session: &Session, st: &mut ClipLibraryUi, item: &ClipLibraryItem) -> bool {
-    if response.drag_started() && st.renaming.is_none() {
+    if crate::scroll::cell_dragged(response) && st.renaming.is_none() {
+        // (lifted by a finger's hold, it is checked too, as a long press checks it)
+        if !response.drag_started() {
+            session.library_long_press(item.id);
+        }
         session.library_drag_start(item.id);
         st.dragging = true;
+    }
+    // (let go where it was lifted, it is dropped, not tapped)
+    if st.dragging {
         return false;
     }
     if response.long_touched() || response.secondary_clicked() {
@@ -663,7 +669,8 @@ fn drop_mark(p: &egui::Painter, view: &ClipLibraryView, item: &ClipLibraryItem, 
 /// opens folders), the first cell's picture following the pointer with the count when there are
 /// more, and the drop when it is let go.
 fn drag(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, view: &ClipLibraryView, list: Rect, ppp: f32) {
-    let Some(at) = ui.input(|i| i.pointer.latest_pos()) else { return };
+    // (a finger's place is still told as it lifts)
+    let Some(at) = ui.input(|i| i.pointer.interact_pos()) else { return };
     let target = if st.back.is_some_and(|b| b.contains(at)) {
         LibraryDropTarget::Back
     } else if let Some((_, id)) = st.cells.iter().find(|(r, _)| r.contains(at)) {

@@ -14,6 +14,7 @@ use tooncraft_core::{
 };
 
 use crate::icons::{self, Icon};
+use crate::scroll::ScrollList;
 use crate::ui::{c, theme};
 
 /// The popover's own state: where the hierarchy button's top middle is (the popover points at
@@ -41,8 +42,8 @@ struct Press {
 enum Phase {
     /// Down, not yet held long enough to lift.
     Holding,
-    /// Moved before the lift: its list follows the pointer from the scroll it had.
-    Scrolling { from: f32 },
+    /// Moved before the lift: its list scrolls with it.
+    Scrolling,
     /// Lifted at time `at`, the pointer then at `from`.
     Lifted { at: f64, from: Pos2 },
     /// The row follows the pointer.
@@ -168,14 +169,6 @@ fn input(
         )
     });
     let HierarchyUi { scroll, press, view, .. } = st;
-    for (k, (area, list)) in areas.iter().zip(rows).enumerate() {
-        let Some(s) = scroll.get_mut(k) else { continue };
-        if press.is_none() && ui.rect_contains_pointer(*area) {
-            *s -= wheel;
-        }
-        let most = (list.len() as f32 * z.row - area.height()).max(0.0);
-        *s = if s.is_finite() { s.clamp(0.0, most) } else { 0.0 };
-    }
     if pressed
         && press.is_none()
         && let Some(p) = at
@@ -190,22 +183,28 @@ fn input(
             }
         }
     }
+    if let Some(q) = press.as_mut() {
+        let p = at.unwrap_or(q.start);
+        match q.phase {
+            Phase::Holding if (p - q.start).length() > z.hold_slop => q.phase = Phase::Scrolling,
+            Phase::Holding if now - q.since >= f64::from(z.hold) => q.phase = Phase::Lifted { at: now, from: p },
+            Phase::Lifted { from, .. } if (p - from).length() > z.drag_start => q.phase = Phase::Dragging,
+            _ => {}
+        }
+    }
+    for (k, (area, list)) in areas.iter().zip(rows).enumerate() {
+        let Some(s) = scroll.get_mut(k) else { continue };
+        let name = if k == 0 { ScrollList::HierarchyAll } else { ScrollList::HierarchyTree };
+        let over = ui.rect_contains_pointer(*area);
+        let most = list.len() as f32 * z.row - area.height();
+        // (the wheel waits while a row is pressed)
+        let by = if over && press.is_none() { -wheel } else { 0.0 };
+        let held = press.as_ref().filter(|q| q.list == k).map(|q| q.phase == Phase::Scrolling);
+        *s = crate::scroll::list(name, *area, most, over).wheel(by).held(held).show(ui, *s);
+    }
     let Some(q) = press.as_mut() else { return };
     ui.ctx().request_repaint();
     let p = at.unwrap_or(q.start);
-    match q.phase {
-        Phase::Holding if (p - q.start).length() > z.hold_slop => {
-            q.phase = Phase::Scrolling { from: scroll.get(q.list).copied().unwrap_or(0.0) };
-        }
-        Phase::Holding if now - q.since >= f64::from(z.hold) => q.phase = Phase::Lifted { at: now, from: p },
-        Phase::Scrolling { from } => {
-            if let Some(s) = scroll.get_mut(q.list) {
-                *s = from - (p.y - q.start.y);
-            }
-        }
-        Phase::Lifted { from, .. } if (p - from).length() > z.drag_start => q.phase = Phase::Dragging,
-        _ => {}
-    }
     if q.phase == Phase::Dragging {
         // the list under the pointer, the pointer from its first row's top
         let over = areas.iter().position(|a| a.contains(p));

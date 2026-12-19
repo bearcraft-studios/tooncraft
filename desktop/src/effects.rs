@@ -5,7 +5,6 @@
 
 use crate::ui::theme;
 use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
-use tooncraft_core::chrome;
 use tooncraft_core::chrome::cards as k;
 use tooncraft_core::editor::effect_menu::EffectAction;
 use tooncraft_core::editor::{EffectControl, EffectInfo, EffectRowKind};
@@ -122,10 +121,6 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
         } else {
             session.select_effect(Some(e.id));
         }
-    }
-    // a row pressed swipes or drags: the cards don't scroll with it
-    if state.list_press.is_some_and(|(l, _)| l == kind) {
-        crate::properties::claim_panel_press(ui);
     }
     for (i, e) in list.iter().enumerate() {
         let r = row_at(i);
@@ -569,12 +564,10 @@ pub fn add_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect
     // the list under the search field, scrolled by the wheel or a drag once it doesn't fit
     let page = session.effect_page(row, state.effect_search.clone());
     let list = Rect::from_min_max(pos2(panel.left(), panel.top() + tooncraft_core::effect_list_top()), panel.max);
-    let dragged = ui.interact(list, ui.scope_id().with("effects list"), Sense::drag());
-    let mut scroll = state.effect_scroll - dragged.drag_delta().y;
-    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
-        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    state.effect_scroll = chrome::scroll_within(scroll, page.content, list.height());
+    let over = ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui);
+    state.effect_scroll =
+        crate::scroll::list(crate::scroll::ScrollList::AddEffects, list, page.content - list.height(), over)
+            .show(ui, state.effect_scroll);
     let p = p.with_clip_rect(list);
     let z = tooncraft_core::effect_page_sizes();
     for r in &page.rows {

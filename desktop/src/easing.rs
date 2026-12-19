@@ -6,6 +6,7 @@ use crate::ui::theme;
 use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::{EasingSetting, EasingView, Session};
 
+use crate::scroll::ScrollList;
 use crate::ui::{c, popover_card, semibold};
 
 /// The popover's content: the list's part, the graph's and the card's widths, its height.
@@ -37,11 +38,10 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
     let list = Rect::from_min_size(r.min + vec2(14.0, 52.0), vec2(120.0, 256.0));
     let list_p = p.with_clip_rect(list);
     let id = ui.scope_id().with("easing kinds");
-    let mut offset: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-    if ui.rect_contains_pointer(list) {
-        offset -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    offset = offset.clamp(0.0, (kinds.len() as f32 * 30.0 - list.height()).max(0.0));
+    let offset: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let most = kinds.len() as f32 * 30.0 - list.height();
+    let offset =
+        crate::scroll::list(ScrollList::EasingKinds, list, most, ui.rect_contains_pointer(list)).show(ui, offset);
     ui.data_mut(|d| d.insert_temp(id, offset));
     // the menu a tap on the chosen kind opens, where it opened (none: shut)
     let menu_id = ui.scope_id().with("easing menu");

@@ -2222,6 +2222,8 @@ pub fn prepare(ctx: &egui::Context) {
     install_fonts(ctx);
     // a press beside an open menu only closes it
     ctx.add_plugin(crate::menu_guard::MenuGuard::default());
+    // and one on a list still gliding only stops it
+    ctx.add_plugin(crate::scroll::Scrolls::default());
     ctx.options_mut(|o| {
         o.zoom_with_keyboard = false;
         // a press held a while is still a click (a desktop's buttons take one; a tablet's pen's tap

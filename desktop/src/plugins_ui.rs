@@ -171,6 +171,10 @@ fn slider_row(
         let s = if step > 0.0 { least + ((to - least) / step).round() * step } else { to };
         s.clamp(least, most)
     };
+    // (pressed, it is set at once: the cards don't scroll with it)
+    if response.is_pointer_button_down_on() {
+        crate::scroll::take(ui.ctx());
+    }
     let mut set = None;
     if let Some(pos) = response.interact_pointer_pos()
         && (response.dragged() || response.is_pointer_button_down_on())
@@ -281,7 +285,8 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, sheet: egui::L
         if !free {
             ui.disable();
         }
-        egui::ScrollArea::vertical().max_height(content.height()).auto_shrink([false, false]).show(ui, |ui| {
+        let cards = egui::ScrollArea::vertical().max_height(content.height()).auto_shrink([false, false]);
+        crate::scroll::area(ui, crate::scroll::ScrollList::Plugins, "plugins", cards, false, |ui| {
             ui.set_width(content.width() - 8.0);
             ui.spacing_mut().item_spacing.y = 13.0;
             card(ui, |ui| {

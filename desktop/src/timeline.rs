@@ -10,6 +10,7 @@ use tooncraft_core::{LayerList, Session, TimelineInfo};
 
 use crate::icons::Icon;
 use crate::reorder::ListArea;
+use crate::scroll::ScrollList;
 use crate::ui::{Popover, Typed, UiState, c, icon_button, label};
 
 pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl: &TimelineInfo) {
@@ -69,26 +70,39 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // the lines under row `i` (the paper's after the last)
     let lines_under = |i: usize| tl.rows.get(i).map_or(tl.paper_key_lines, |r| r.key_lines);
     let lines: u32 = (0..=tl.rows.len()).map(lines_under).sum();
-    // the rows (the paper's too) scroll up and down once they don't fit
+    // the rows (the paper's too) scroll up and down once they don't fit, the frames sideways to the
+    // content's end: the scene's frames (or those in view) and room for 40 more (the core's reach)
     let row_count = tl.rows.len() as u32 + 1;
     let rows_most = chrome::rows_scroll(f32::MAX, row_count, lines, rows.height());
     // under the wheel: over the rows, up and down while they overflow; else the cells sideways
     let scroll_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
     let d = ui.input(|i| i.smooth_scroll_delta);
-    // (or a finger's press on the layer column moved up or down before the hold lifts its row)
-    state.timeline_vscroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
-    // every scroll of the frames stops at the content's end: the scene's frames (or those in view)
-    // and room for 40 more (the core's reach)
-    let kept = |v: f32| chrome::timeline_scroll_kept(v, tl.frame_width, tl.length, cells.width());
-    if over_card {
-        state.timeline_scroll = kept(state.timeline_scroll);
-    } else if rows_most > 0.0 && ui.rect_contains_pointer(rows) {
-        state.timeline_vscroll -= d.y;
-        state.timeline_scroll = kept(state.timeline_scroll - d.x);
-    } else if ui.rect_contains_pointer(scroll_area) {
-        state.timeline_scroll = kept(state.timeline_scroll - d.x - d.y);
+    let over_rows = !over_card && ui.rect_contains_pointer(rows);
+    let (along, down) = if over_rows && rows_most > 0.0 {
+        (-d.x, -d.y)
+    } else if !over_card && ui.rect_contains_pointer(scroll_area) {
+        (-d.x - d.y, 0.0)
     } else {
-        state.timeline_scroll = kept(state.timeline_scroll);
+        (0.0, 0.0)
+    };
+    // with a press on the cells once the core says so, both ways; with a finger's on the layer column
+    // moved up or down before the hold lifts its row, or one beside the rows' headers, the rows
+    let on_cells = grid_scrolling(ui, session, state, cells);
+    let on_rows = on_cells.or_else(|| crate::reorder::scrolling(session, state, LayerList::Rows));
+    state.timeline_vscroll = crate::scroll::list(ScrollList::TimelineRows, rows, rows_most, over_rows)
+        .wheel(down)
+        .held(on_rows)
+        .show(ui, state.timeline_vscroll);
+    let over_cells = over_rows && ui.rect_contains_pointer(cells);
+    let most = chrome::timeline_scroll_most(tl.frame_width, tl.length, cells.width());
+    state.timeline_scroll = crate::scroll::list(ScrollList::TimelineFrames, cells, most, over_cells)
+        .sideways()
+        .wheel(along)
+        .held(Some(on_cells == Some(true)))
+        .show(ui, state.timeline_scroll);
+    if on_cells == Some(true) {
+        // (the core measures the press against the part shown)
+        session.grid_scrolled(state.timeline_scroll);
     }
     // the current frame changed (stepped, the start or end button, played) or the timeline first
     // shows: the frames go where they keep it in view (paged once it is wholly out)
@@ -328,7 +342,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     };
     let grid = Rect::from_min_max(pos2(cells.left(), rows.top()), cells.max);
     let window = tooncraft_core::GridWindow { left: scroll, width: grid.width(), height: grid.height() };
-    let view = grid_input(ui, session, state, grid, fw, window, rows_most);
+    let view = grid_input(ui, session, state, grid, fw, window);
     let hidden = |id: u64| view.as_ref().is_some_and(|v| v.hidden.contains(&id));
     // the cells inside the rows' part (scrolled under the ruler, none over it)
     let clip = p.with_clip_rect(cells);
@@ -1053,11 +1067,22 @@ fn paint_grid_cell(
     }
 }
 
+/// Hands a move of the press on the frames grid (its part on the screen `grid`) to the core, before
+/// anything is drawn: whether the press scrolls the grid (none: no press on it).
+fn grid_scrolling(ui: &Ui, session: &Session, state: &UiState, grid: Rect) -> Option<bool> {
+    if !state.grid_press {
+        return None;
+    }
+    let (at, now) = ui.input(|i| (i.pointer.interact_pos(), i.time));
+    if let Some(p) = at {
+        session.grid_move(p.x - grid.left() + state.timeline_scroll, p.y - grid.top() + state.timeline_vscroll, now);
+    }
+    Some(session.grid_view(now).is_some_and(|v| v.scrolling))
+}
+
 /// Hands the frames grid's presses to the core: a press inside `grid` (the rows' part of it on the
-/// screen) starts one; its moves and let-go follow, and the grid scrolls when the core says so (up
-/// and down as far as `rows_most`). A tap may open the drawing menu. Returns what the grid shows
-/// now.
-#[allow(clippy::too_many_arguments)]
+/// screen) starts one; its moves ([`grid_scrolling`]) and let-go follow. A tap may open the drawing
+/// menu. Returns what the grid shows now.
 fn grid_input(
     ui: &Ui,
     session: &Session,
@@ -1065,15 +1090,13 @@ fn grid_input(
     grid: Rect,
     fw: f32,
     window: tooncraft_core::GridWindow,
-    rows_most: f32,
 ) -> Option<tooncraft_core::GridView> {
-    let (pressed, down, released, at, delta, now, dt) = ui.input(|i| {
+    let (pressed, down, released, at, now, dt) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_down(),
             i.pointer.primary_released(),
             i.pointer.interact_pos(),
-            i.pointer.delta(),
             i.time,
             i.stable_dt.min(0.1),
         )
@@ -1093,40 +1116,29 @@ fn grid_input(
         session.grid_press(x, y, fw, window, now);
         state.grid_press = true;
     }
-    if state.grid_press {
-        if let Some(p) = at {
-            let (x, y) = local(p);
-            session.grid_move(x, y, now);
-        }
-        if released || !down {
-            state.grid_press = false;
-            if let Some(menu) = session.grid_release(now) {
-                // a transform row's cell: its own menu; a property row: the key menu
-                state.popover = Some(match menu.cell_menu {
-                    Some(row) => {
-                        state.menu_row = row as usize;
-                        Popover::CellMenu
-                    }
-                    None if menu.key_menu => Popover::KeyMenu,
-                    None => Popover::DrawingMenu,
-                });
-                state.popover_anchor = pos2(
-                    grid.left() + chrome::frame_x(menu.frame, fw, scroll) + (fw - 1.0) / 2.0,
-                    grid.top() + menu.y - vs,
-                );
-            }
+    if state.grid_press && (released || !down) {
+        state.grid_press = false;
+        if let Some(menu) = session.grid_release(now) {
+            // a transform row's cell: its own menu; a property row: the key menu
+            state.popover = Some(match menu.cell_menu {
+                Some(row) => {
+                    state.menu_row = row as usize;
+                    Popover::CellMenu
+                }
+                None if menu.key_menu => Popover::KeyMenu,
+                None => Popover::DrawingMenu,
+            });
+            state.popover_anchor = pos2(
+                grid.left() + chrome::frame_x(menu.frame, fw, scroll) + (fw - 1.0) / 2.0,
+                grid.top() + menu.y - vs,
+            );
         }
     }
     let view = session.grid_view(now)?;
-    let most = session.timeline_scroll_most(fw, grid.width());
-    let kept = |v: f32| if v.is_finite() { v.clamp(0.0, most) } else { 0.0 };
-    if view.scrolling && state.grid_press {
-        state.timeline_scroll = kept(state.timeline_scroll - delta.x);
-        state.timeline_vscroll = (state.timeline_vscroll - delta.y).clamp(0.0, rows_most.max(0.0));
-        session.grid_scrolled(state.timeline_scroll);
-    }
     if view.auto_scroll != 0.0 {
-        state.timeline_scroll = kept(state.timeline_scroll + view.auto_scroll * dt);
+        let most = session.timeline_scroll_most(fw, grid.width());
+        let to = state.timeline_scroll + view.auto_scroll * dt;
+        state.timeline_scroll = if to.is_finite() { to.clamp(0.0, most) } else { 0.0 };
         // (the core measures the press against the part shown)
         session.grid_scrolled(state.timeline_scroll);
     }
@@ -1183,20 +1195,18 @@ fn header_press(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rec
     }
 }
 
-/// A bar `rect` holding things `content` wide: when they don't fit it scrolls sideways, dragged or
-/// under the wheel, by `scroll` (kept between none and what overflows); a child of `ui` clipped to
-/// the bar, and the scroll.
-fn scrolled_bar(ui: &mut Ui, scroll: &mut f32, rect: Rect, content: f32, id: &str) -> (Ui, f32) {
-    let most = (content - rect.width()).max(0.0);
-    if most > 0.0 {
-        let response = ui.interact(rect, ui.scope_id().with(id).with("scroll"), Sense::drag());
-        *scroll -= response.drag_delta().x;
-        if ui.rect_contains_pointer(rect) && !crate::menu_guard::over_card(ui) {
-            let d = ui.input(|i| i.smooth_scroll_delta);
-            *scroll -= d.x + d.y;
-        }
-    }
-    *scroll = if scroll.is_finite() { scroll.clamp(0.0, most) } else { 0.0 };
+/// A bar `rect` holding things `content` wide: when they don't fit it scrolls sideways by `scroll`
+/// (kept between none and what overflows), unless the press on it does something else (`held`); a
+/// child of `ui` clipped to the bar, and the scroll.
+fn scrolled_bar(
+    ui: &mut Ui,
+    scroll: &mut f32,
+    (rect, content): (Rect, f32),
+    (list, id): (ScrollList, &str),
+    held: Option<bool>,
+) -> (Ui, f32) {
+    let over = ui.rect_contains_pointer(rect) && !crate::menu_guard::over_card(ui);
+    *scroll = crate::scroll::list(list, rect, content - rect.width(), over).sideways().held(held).show(ui, *scroll);
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     (child, *scroll)
@@ -1212,11 +1222,13 @@ fn header_bar(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rect,
     let laid = chrome::timeline_header_sided(header.width(), tl.has_effects, title_w, left_handed);
     let xs = laid.xs;
     // too narrow for its buttons, the header scrolls (not while a press drags the height)
-    let before = state.header_scroll;
-    let (mut bar, off) = scrolled_bar(ui, &mut state.header_scroll, header, laid.content, "header");
-    if state.header_dragging {
-        state.header_scroll = before;
-    }
+    let (mut bar, off) = scrolled_bar(
+        ui,
+        &mut state.header_scroll,
+        (header, laid.content),
+        (ScrollList::TimelineHeader, "header"),
+        state.header_dragging.then_some(false),
+    );
     let ui = &mut bar;
     // a tap beside the buttons (not a press held to drag): the header's menu, while the timeline
     // has a dragged height; a press that dragged leaves the buttons alone
@@ -1336,8 +1348,13 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
     let icons_end = chrome::BAR_ICONS_END + if keys { 44.0 } else { 0.0 };
     let fit = chrome::bottom_bar_fit(bar.width(), from_right, icons_end);
     let contents = Rect::from_min_max(pos2(bar.left() + chrome::LAYER_COLUMN, bar.top()), bar.max);
-    let (mut child, off) =
-        scrolled_bar(ui, &mut state.bar_scroll, contents, fit.content - chrome::LAYER_COLUMN, "bottom bar");
+    let (mut child, off) = scrolled_bar(
+        ui,
+        &mut state.bar_scroll,
+        (contents, fit.content - chrome::LAYER_COLUMN),
+        (ScrollList::TimelineBar, "bottom bar"),
+        None,
+    );
     let ui = &mut child;
     let sq = |x: f32| Rect::from_min_size(pos2(bar.left() + x - off, bar.top()), vec2(44.0, 44.0));
     if icon_button(ui, sq(220.0), Icon::Magnet, tl.magnetic, true, "magnetic").clicked() {

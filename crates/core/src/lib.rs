@@ -59,6 +59,7 @@ pub mod keys;
 pub mod library;
 mod library_import;
 mod liquify_api;
+pub mod list_scroll;
 mod markers_api;
 mod media_import;
 pub mod memory_held;

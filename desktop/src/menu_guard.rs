@@ -76,8 +76,12 @@ impl egui::Plugin for MenuGuard {
 /// card's, never what lies under it (the timeline's frames scrolling while a popover's list is
 /// wheeled, a press on a card starting a drag on the frames under it).
 pub fn over_card(ui: &Ui) -> bool {
-    let Some(at) = ui.input(|i| i.pointer.hover_pos()) else { return false };
-    ui.ctx().with_plugin::<MenuGuard, _>(|g| g.shown.iter().any(|r| r.contains(at))).unwrap_or(false)
+    ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| card_at(ui.ctx(), at))
+}
+
+/// Whether an open menu's or popover's card lies at `at`.
+pub fn card_at(ctx: &Context, at: Pos2) -> bool {
+    ctx.with_plugin::<MenuGuard, _>(|g| g.shown.iter().any(|r| r.contains(at))).unwrap_or(false)
 }
 
 /// Whether the pointer is over an open card other than one holding `own` (a list on a popover's

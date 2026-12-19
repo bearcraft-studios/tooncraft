@@ -121,7 +121,9 @@ fn sheet(ui: &mut Ui, screen: Rect, page: &help::HelpPage) -> Option<Tap> {
             ui.allocate_rect(body, Sense::hover());
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
             let ui = &mut ui;
-            egui::ScrollArea::vertical().max_height(body.height()).id_salt(("help page", &page.title)).show(ui, |ui| {
+            let area = egui::ScrollArea::vertical().max_height(body.height());
+            let salt = ("help page", &page.title);
+            crate::scroll::area(ui, crate::scroll::ScrollList::HelpPage, salt, area, false, |ui| {
                 ui.set_width(body.width());
                 ui.add_space(help::PAGE_INSET);
                 ui.spacing_mut().item_spacing.y = help::PAGE_GAP;

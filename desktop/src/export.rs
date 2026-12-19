@@ -22,6 +22,7 @@ use tooncraft_core::{
 const CALLED_OFF: &str = "called off";
 
 use crate::icons::{self, Icon};
+use crate::scroll::ScrollList;
 use crate::ui::{bold, c, semibold};
 
 /// The cards' inner margin, and the type list's rows' places.
@@ -513,14 +514,12 @@ fn file_type_column(
 }
 
 fn cards(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, page: &ExportPage, column: Rect) {
-    let most = (page.height - column.height() + 80.0).max(0.0);
+    let most = page.height - column.height() + 80.0;
     // the wheel over the cards (the page's own sink lies over its layer, so the pointer is checked
     // against the column itself), not while the progress or an alert shows
     let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| column.contains(at));
-    if over && st.running.is_none() && st.alert.is_none() {
-        st.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    st.scroll = st.scroll.clamp(0.0, most);
+    let free = st.running.is_none() && st.alert.is_none();
+    st.scroll = crate::scroll::list(ScrollList::ExportCards, column, most, over && free).show(ui, st.scroll);
     let pc = p.with_clip_rect(column);
     let mut y = column.top() - st.scroll;
     for (k, card) in page.cards.iter().enumerate() {
@@ -654,14 +653,19 @@ fn draw_row(
             let mut pos = position.clamp(0.0, 1.0);
             if on {
                 let response = area(ui, r, Sense::click_and_drag(), 0);
-                if (response.dragged() || response.clicked())
+                // (a press going up or down scrolls the cards: the slider stays)
+                let across = crate::scroll::across(ui.ctx());
+                if ((response.dragged() && across) || response.clicked())
                     && let Some(at) = response.interact_pointer_pos()
                 {
                     pos = ((at.x - x0 - THUMB) / (x1 - x0 - 2.0 * THUMB).max(1.0)).clamp(0.0, 1.0);
                     session.export_slider(row.control, pos);
                 }
-                st.dragging =
-                    if response.dragged() { Some(row.control) } else { st.dragging.filter(|c| *c != row.control) };
+                st.dragging = if response.dragged() && across {
+                    Some(row.control)
+                } else {
+                    st.dragging.filter(|c| *c != row.control)
+                };
             }
             let track = Rect::from_min_max(pos2(x0, ty - 2.0), pos2(x1, ty + 2.0));
             let tx = thumb_x(x0, x1, pos);

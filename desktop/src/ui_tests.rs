@@ -1755,7 +1755,7 @@ fn face_folder() -> std::path::PathBuf {
 
 /// A project file whose one row shows a symbol of four mouths (a block each, the one `changed`
 /// painted red), a marker on each, written where `name` says.
-fn face_file(name: &str, changed: Option<u32>) -> std::path::PathBuf {
+pub(crate) fn face_file(name: &str, changed: Option<u32>) -> std::path::PathBuf {
     use tooncraft_engine::markers::FrameMarker;
     let mut p = tooncraft_engine::project::Project::new("Face", 320, 180, 24);
     p.scenes[0].layers[0].drawings[0].length = 24;
@@ -2037,7 +2037,7 @@ fn rects_in(shapes: &[egui::epaint::ClippedShape], colour: egui::Color32) -> Vec
 
 /// The texts of `shapes` (nested ones too), each with the part of it its clip lets show (none: left
 /// out).
-fn texts_shown(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+pub(crate) fn texts_shown(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
     fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
         match s {
             egui::Shape::Text(t) => {
@@ -4004,7 +4004,8 @@ fn the_new_project_sheet_fits_short_and_narrow_windows_scrolling_its_rows_to_rea
             let on_slider = egui::pos2(x0 + inner * 0.25, track_y);
             show(&ctx, &mut st, drag_events(on_slider, on_slider - egui::vec2(0.0, 40.0)));
             let sheet = st.sheet.as_ref().unwrap();
-            assert_eq!((sheet.fps, (sheet.scroll - 40.0f32.min(f.scroll_most)).abs() < 0.01), (24, true));
+            // (the second step of six tells the way, and the rows follow from the first)
+            assert_eq!((sheet.fps, (sheet.scroll - (40.0f32 / 1.2).min(f.scroll_most)).abs() < 0.01), (24, true));
             show(&ctx, &mut st, drag_events(from, from + egui::vec2(0.0, 200.0)));
             show(&ctx, &mut st, drag_events(on_slider, egui::pos2(x0 + inner, track_y + 3.0)));
             assert_eq!((st.sheet.as_ref().unwrap().fps, scroll(&st)), (60, 0.0));
@@ -4119,9 +4120,9 @@ fn the_fill_tools_more_opens_settings_and_it_stays_until_a_click_beside_it() {
 
 /// Pen drags on the canvas, each from its first point to its second (screen units) in four steps.
 /// A pen line from one point to another, in screen points.
-type PenLine = ((f32, f32), (f32, f32));
+pub(crate) type PenLine = ((f32, f32), (f32, f32));
 
-fn pen_lines(session: &Session, lines: &[PenLine]) {
+pub(crate) fn pen_lines(session: &Session, lines: &[PenLine]) {
     use tooncraft_core::{Phase, PointerEvent, PointerKind};
     for &((x0, y0), (x1, y1)) in lines {
         for k in 0..=4 {
