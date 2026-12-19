@@ -645,16 +645,39 @@ pub fn brush_editor_layout(width: f32) -> BrushEditorLayout {
 /// glide), kept within its `count` cells shown `visible` points tall.
 #[uniffi::export]
 pub fn brush_list_scroll(count: u32, visible: f32, wanted: f32) -> f32 {
-    let most = (count as f32 * SIZES.brush_cell_height - visible.max(0.0)).max(0.0);
-    if wanted.is_finite() { wanted.clamp(0.0, most) } else { 0.0 }
+    column_scroll(count, SIZES.brush_cell_height, visible, wanted)
 }
 
 /// The brush column's scroll that shows cell `index` whole, moving from `scroll` as little as it
 /// can (a column opened on the brush the tool holds, far down a long collection).
 #[uniffi::export]
 pub fn brush_list_reveal(count: u32, visible: f32, scroll: f32, index: u32) -> f32 {
-    let h = SIZES.brush_cell_height;
-    let (top, bottom) = (index as f32 * h, (index as f32 + 1.0) * h);
+    column_reveal(count, SIZES.brush_cell_height, visible, scroll, index)
+}
+
+/// As [`brush_list_scroll`], the library's collections column (as tall as the brush column beside
+/// it: both end above Edit Brush).
+#[uniffi::export]
+pub fn collection_list_scroll(count: u32, visible: f32, wanted: f32) -> f32 {
+    column_scroll(count, SIZES.collection_row, visible, wanted)
+}
+
+/// As [`brush_list_reveal`], the collections column showing row `index` whole (the collection
+/// shown as the library opens, one just made at its top or taken in at its end).
+#[uniffi::export]
+pub fn collection_list_reveal(count: u32, visible: f32, scroll: f32, index: u32) -> f32 {
+    column_reveal(count, SIZES.collection_row, visible, scroll, index)
+}
+
+/// A column of `count` rows `row` tall, `visible` of it shown, scrolled to `wanted` as far as it goes.
+fn column_scroll(count: u32, row: f32, visible: f32, wanted: f32) -> f32 {
+    let most = (count as f32 * row - visible.max(0.0)).max(0.0);
+    if wanted.is_finite() { wanted.clamp(0.0, most) } else { 0.0 }
+}
+
+/// Such a column's scroll that shows row `index` whole, moving from `scroll` as little as it can.
+fn column_reveal(count: u32, row: f32, visible: f32, scroll: f32, index: u32) -> f32 {
+    let (top, bottom) = (index as f32 * row, (index as f32 + 1.0) * row);
     let at = if !scroll.is_finite() || top < scroll {
         top
     } else if bottom > scroll + visible {
@@ -662,7 +685,7 @@ pub fn brush_list_reveal(count: u32, visible: f32, scroll: f32, index: u32) -> f
     } else {
         scroll
     };
-    brush_list_scroll(count, visible, at)
+    column_scroll(count, row, visible, at)
 }
 
 /// A brush's version: a hash of its file, so a changed brush draws its preview again.
@@ -2152,6 +2175,28 @@ mod tests {
         let lib = s.brush_library();
         assert_eq!((lib.shown, lib.selected), (legacy, Some(21)));
         assert_eq!(brush_list_reveal(22, 879.0, 0.0, 21), 881.0);
+    }
+
+    #[test]
+    fn many_collections_scroll_within_their_column_and_the_one_shown_is_in_sight() {
+        // 30 rows of 40 in a column 739 tall: 461 to scroll
+        assert_eq!(collection_list_scroll(30, 739.0, 5000.0), 461.0);
+        assert_eq!(collection_list_scroll(30, 739.0, -40.0), 0.0);
+        assert_eq!(collection_list_scroll(30, 739.0, f32::NAN), 0.0);
+        assert_eq!(collection_list_scroll(9, 739.0, 100.0), 0.0, "a few collections don't scroll");
+        assert_eq!(collection_list_scroll(3, -5.0, 500.0), 120.0, "no room for the column");
+        // the last whole at the column's foot, one above at its top, one in view as it is
+        assert_eq!(collection_list_reveal(30, 739.0, 0.0, 29), 461.0);
+        assert_eq!(collection_list_reveal(30, 739.0, 461.0, 2), 80.0);
+        assert_eq!(collection_list_reveal(30, 739.0, 100.0, 10), 100.0);
+        assert_eq!(collection_list_reveal(30, 739.0, f32::NAN, 10), 400.0);
+        // one made while the column is scrolled to its end is the one shown, at its top: in sight
+        let s = Session::new();
+        s.show_brush_collection(s.brush_library().collections.len() as u32 - 1);
+        let made = s.new_collection();
+        let lib = s.brush_library();
+        assert_eq!((made, lib.shown), (0, 0));
+        assert_eq!(collection_list_reveal(lib.collections.len() as u32, 200.0, 5000.0, lib.shown), 0.0);
     }
 
     #[test]

@@ -2035,6 +2035,143 @@ fn rects_in(shapes: &[egui::epaint::ClippedShape], colour: egui::Color32) -> Vec
     out
 }
 
+/// The texts of `shapes` (nested ones too), each with the part of it its clip lets show (none: left
+/// out).
+fn texts_shown(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+    fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+        match s {
+            egui::Shape::Text(t) => {
+                let shown = t.visual_bounding_rect().intersect(clip);
+                if shown.is_positive() {
+                    out.push((t.galley.text().to_owned(), shown));
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for s in shapes {
+        walk(&s.shape, s.clip_rect, &mut out);
+    }
+    out
+}
+
+/// The wheel over the brushes of a long collection scrolls them: each cell is a layer of its own
+/// over the library's, and a turn over one was taken for a turn over something else.
+#[test]
+fn the_wheel_over_a_brush_cell_scrolls_the_brushes_column() {
+    let screen = (1024.0, 600.0);
+    let ctx = context();
+    let session = Session::new();
+    session.open_brush_library();
+    let legacy = session.brush_library().collections.len() as u32 - 1;
+    session.show_brush_collection(legacy);
+    let names: Vec<String> = session.brush_library().brushes.iter().map(|b| b.name.clone()).collect();
+    assert!(names.len() > 20, "{names:?}");
+    let mut state = UiState::default();
+    state.popover = Some(Popover::Brushes);
+    state.popover_anchor = egui::pos2(25.0, 200.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let place = |state: &mut UiState, name: &str| {
+        let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, state));
+        // (in the brushes' column: a collection may share a brush's name)
+        let cells = tooncraft_core::chrome::SIDE_BAR + 24.0 + tooncraft_core::brush_sizes().brush_cell_x;
+        texts_shown(&shapes).into_iter().find(|(t, r)| t == name && r.left() >= cells).map(|(_, r)| r)
+    };
+    let second = place(&mut state, &names[1]).expect("the second brush in sight");
+    assert!(place(&mut state, &names[names.len() - 1]).is_none(), "the last out of sight");
+    feed_at(&ctx, screen, wheel_at(second.center(), -9000.0), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 40, |ui| ui::editor(ui, &session, &mut state));
+    assert!(place(&mut state, &names[names.len() - 1]).is_some(), "scrolled to the last");
+}
+
+/// More brush collections than fit the Brushes popover (#105): they ran on past its bottom, behind
+/// Edit Brush and over the timeline below. They keep between its header and Edit Brush in every
+/// window, the one shown in sight, and the wheel or a drag takes them from end to end, each taking
+/// a click where it shows.
+#[test]
+fn many_brush_collections_keep_inside_the_brushes_popover_and_scroll() {
+    let s = tooncraft_core::brush_sizes();
+    for screen in SCREENS {
+        let ctx = context();
+        let session = Session::new();
+        for k in 1..=30 {
+            let c = session.new_collection();
+            session.rename_collection(c, format!("Set {k}."));
+        }
+        let names: Vec<String> = session.brush_library().collections.iter().map(|c| c.name.clone()).collect();
+        let (first, last, end) = (&names[0], &names[names.len() - 1], names.len() as u32 - 1);
+        let mut state = UiState::default();
+        session.open_brush_library();
+        session.show_brush_collection(end);
+        state.popover = Some(Popover::Brushes);
+        state.popover_anchor = egui::pos2(25.0, 200.0);
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        // the collections' column, and the names in sight left of the brushes
+        let look = |state: &mut UiState| {
+            let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, state));
+            let card = rects_in(&shapes, ui::c(ui::theme().background3))
+                .into_iter()
+                .map(|(_, r)| r)
+                .find(|r| (r.width() - s.library_width).abs() < 0.5)
+                .unwrap_or_else(|| panic!("{screen:?}: the library's card"));
+            let column = egui::Rect::from_min_max(
+                egui::pos2(card.left() + 1.0, card.top() + s.library_header + 1.0),
+                egui::pos2(
+                    card.left() + 1.0 + s.collection_width,
+                    card.bottom() - s.edit_button_inset - s.edit_button_height - 7.0,
+                ),
+            );
+            let named = card.left() + s.collection_name_x - 2.0..card.left() + s.brush_cell_x;
+            let shown: Vec<_> = texts_shown(&shapes)
+                .into_iter()
+                .filter(|(t, r)| names.contains(t) && named.contains(&r.left()))
+                .collect();
+            assert!(!shown.is_empty(), "{screen:?}: some in sight");
+            for (name, r) in &shown {
+                assert!(
+                    column.expand(0.01).contains_rect(*r),
+                    "{screen:?}: {name} at {r:?} past the column {column:?}"
+                );
+            }
+            (column, shown)
+        };
+        let place =
+            |shown: &[(String, egui::Rect)], name: &String| shown.iter().find(|(t, _)| t == name).map(|(_, r)| *r);
+        let (column, shown) = look(&mut state);
+        assert!(place(&shown, last).is_some(), "{screen:?}: the one shown in sight: {shown:?}");
+        assert!(place(&shown, first).is_none(), "{screen:?}: they don't all fit");
+        // the wheel over them to the top, then to the end (egui spreads a turn over a few frames)
+        let wheel = |state: &mut UiState, y: f32| {
+            feed_at(&ctx, screen, wheel_at(column.center(), y), |ui| ui::editor(ui, &session, state));
+            frames(&ctx, screen, 40, |ui| ui::editor(ui, &session, state));
+        };
+        wheel(&mut state, 4000.0);
+        let (_, shown) = look(&mut state);
+        let top = place(&shown, first).unwrap_or_else(|| panic!("{screen:?}: scrolled to the top: {shown:?}"));
+        assert!(place(&shown, last).is_none(), "{screen:?}: scrolled to the top");
+        feed_at(&ctx, screen, click_at(top.center()), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(session.brush_library().shown, 0, "{screen:?}: the first takes its click");
+        wheel(&mut state, -4000.0);
+        let (_, shown) = look(&mut state);
+        let foot = place(&shown, last).unwrap_or_else(|| panic!("{screen:?}: scrolled to the end: {shown:?}"));
+        feed_at(&ctx, screen, click_at(foot.center()), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(session.brush_library().shown, end, "{screen:?}: the last takes its click");
+        // a drag on them scrolls them too, and chooses none
+        let from = egui::pos2(column.left() + 60.0, column.top() + 10.0);
+        feed_at(&ctx, screen, drag_events(from, from + egui::vec2(0.0, 60.0)), |ui| {
+            ui::editor(ui, &session, &mut state)
+        });
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+        let (_, shown) = look(&mut state);
+        let after = place(&shown, last).map_or(f32::INFINITY, |r| r.center().y);
+        assert!(after > foot.center().y + 8.0, "{screen:?}: dragged down from {foot:?} to {after}");
+        assert_eq!(session.brush_library().shown, end, "{screen:?}: a drag chooses none");
+        assert_eq!(state.popover, Some(Popover::Brushes), "{screen:?}");
+    }
+}
+
 #[test]
 fn a_selected_sound_rows_cell_shows_its_waveform_inside_the_selections_outline() {
     let ctx = context();

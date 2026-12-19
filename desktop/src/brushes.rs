@@ -29,6 +29,10 @@ pub struct BrushUi {
     /// one scrolls to show the brush the tool holds).
     list_scroll: f32,
     list_for: Option<(u32, Option<u32>)>,
+    /// The collections column's scroll, and the collection shown and how many there were as it was
+    /// last brought in sight.
+    collection_scroll: f32,
+    collections_for: Option<(u32, u32)>,
     /// The options column's and the textures sheet's scroll, and the tab they belong to.
     scroll: f32,
     scroll_tab: Option<EditorTab>,
@@ -64,6 +68,21 @@ impl BrushUi {
     /// The brushes' previews are made again (at a new interface size, sharp at its pixels).
     pub fn forget_previews(&mut self) {
         self.previews.clear();
+    }
+
+    /// How far the wheel scrolls the library's column shown in `clip` this frame: its turn while the
+    /// pointer is over it, none under a menu or an alert. (Its rows and cells are layers of their
+    /// own over the library's, so the library isn't what `rect_contains_pointer` finds there.)
+    fn column_wheel(&self, ui: &Ui, clip: Rect) -> f32 {
+        let covered = self.add_menu
+            || self.brush_menu.is_some()
+            || self.collection_menu.is_some()
+            || self.confirm.is_some()
+            || self.message.is_some();
+        ui.input(|i| {
+            let over = !covered && i.pointer.interact_pos().is_some_and(|p| clip.contains(p));
+            if over { i.smooth_scroll_delta.y } else { 0.0 }
+        })
     }
 }
 
@@ -246,15 +265,52 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click()))
             .inner
     };
+    let cell_area = |r: Rect, id: &str| -> egui::Response {
+        egui::Area::new(ui.scope_id().with(id))
+            .constrain(false)
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min)
+            .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click_and_drag()))
+            .inner
+    };
+    let edit = Rect::from_min_max(
+        pos2(left + s.edit_button_inset, bottom - s.edit_button_inset - s.edit_button_height),
+        pos2(card.right() - s.edit_button_inset, bottom - s.edit_button_inset),
+    );
+    // the collections column scrolls (the wheel, or a drag on its rows) when they are more than fit
+    // above Edit Brush; the one shown, when another is or their number changes, comes in sight
+    let rows_clip = Rect::from_min_max(
+        pos2(left + 1.0, list_top),
+        pos2(left + 1.0 + s.collection_width, (edit.top() - 7.0).max(list_top)),
+    );
+    let collections = view.collections.len() as u32;
+    if st.collections_for != Some((view.shown, collections)) {
+        st.collection_scroll =
+            tooncraft_core::collection_list_reveal(collections, rows_clip.height(), st.collection_scroll, view.shown);
+        st.collections_for = Some((view.shown, collections));
+    }
+    let scroll = tooncraft_core::collection_list_scroll(
+        collections,
+        rows_clip.height(),
+        st.collection_scroll - st.column_wheel(ui, rows_clip),
+    );
+    st.collection_scroll = scroll;
+    let pr = p.with_clip_rect(rows_clip);
     for (i, col) in view.collections.iter().enumerate() {
         let row = Rect::from_min_size(
-            pos2(left + 1.0, list_top + i as f32 * s.collection_row),
+            pos2(left + 1.0, list_top + i as f32 * s.collection_row - scroll),
             vec2(s.collection_width, s.collection_row),
         );
+        let in_sight = row.intersect(rows_clip);
+        // (a name being typed keeps its field though its row is scrolled away)
+        let typed_in = st.renaming_collection.as_ref().is_some_and(|(c, _)| *c == i as u32);
+        if !in_sight.is_positive() && !typed_in {
+            continue;
+        }
         let on = i as u32 == view.shown;
         let colour = if on { theme().secondary_label } else { theme().quiet_label };
         let icon_box = Rect::from_min_size(pos2(left + s.collection_icon_x, row.top()), vec2(40.0, 40.0));
-        icons::draw_on(&p, icon_box, col.icon, c(colour), fill);
+        icons::draw_on(&pr, icon_box, col.icon, c(colour), fill);
         let font = if on { semibold(s.collection_name_size) } else { regular(s.collection_name_size) };
         let name_at = pos2(left + s.collection_name_x, row.center().y);
         match st.renaming_collection.as_mut().filter(|(c, _)| *c == i as u32) {
@@ -268,6 +324,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                     .order(egui::Order::Tooltip)
                     .fixed_pos(field.min)
                     .show(ui.ctx(), |ui| {
+                        ui.shrink_clip_rect(rows_clip);
                         ui.add_sized(
                             field.size(),
                             egui::TextEdit::singleline(name).font(font.clone()).frame(egui::Frame::NONE),
@@ -284,10 +341,20 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                 }
             }
             None => {
-                text(&p, name_at, Align2::LEFT_CENTER, &col.name, font, colour);
+                text(&pr, name_at, Align2::LEFT_CENTER, &col.name, font, colour);
             }
         }
-        let response = area(row, &format!("collection {i}"));
+        if !in_sight.is_positive() {
+            continue;
+        }
+        let response = cell_area(in_sight, &format!("collection {i}"));
+        if response.dragged() {
+            st.collection_scroll = tooncraft_core::collection_list_scroll(
+                collections,
+                rows_clip.height(),
+                scroll - response.drag_delta().y,
+            );
+        }
         if response.secondary_clicked() || response.long_touched() {
             st.collection_menu = Some((i as u32, row));
         } else if response.clicked() && session.show_brush_collection(i as u32) {
@@ -295,10 +362,6 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             st.collection_menu = Some((i as u32, row));
         }
     }
-    let edit = Rect::from_min_max(
-        pos2(left + s.edit_button_inset, bottom - s.edit_button_inset - s.edit_button_height),
-        pos2(card.right() - s.edit_button_inset, bottom - s.edit_button_inset),
-    );
     let cells_clip = Rect::from_min_max(pos2(left + s.brush_cell_x, list_top), pos2(card.right(), edit.top() - 7.0));
     let pc = p.with_clip_rect(cells_clip);
     // the column scrolls (the wheel, or a drag on its cells) when the collection is longer than it;
@@ -315,18 +378,8 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
         };
         st.list_for = Some((view.shown, view.selected));
     }
-    if ui.rect_contains_pointer(cells_clip) {
-        st.list_scroll -= ui.input(|i| i.smooth_scroll_delta.y);
-    }
-    st.list_scroll = tooncraft_core::brush_list_scroll(count, visible, st.list_scroll);
-    let cell_area = |r: Rect, id: &str| -> egui::Response {
-        egui::Area::new(ui.scope_id().with(id))
-            .constrain(false)
-            .order(egui::Order::Foreground)
-            .fixed_pos(r.min)
-            .show(ui.ctx(), |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click_and_drag()))
-            .inner
-    };
+    let wheel = st.column_wheel(ui, cells_clip);
+    st.list_scroll = tooncraft_core::brush_list_scroll(count, visible, st.list_scroll - wheel);
     for (i, b) in view.brushes.iter().enumerate() {
         let cell = Rect::from_min_size(
             pos2(left + s.brush_cell_x, list_top + i as f32 * s.brush_cell_height - st.list_scroll),

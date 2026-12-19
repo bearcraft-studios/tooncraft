@@ -33,6 +33,7 @@ import io.github.artcraftandroid.tooncraft.core.brushListReveal
 import io.github.artcraftandroid.tooncraft.core.brushActionLabel
 import io.github.artcraftandroid.tooncraft.core.collectionActionIcon
 import io.github.artcraftandroid.tooncraft.core.collectionActionLabel
+import io.github.artcraftandroid.tooncraft.core.collectionListReveal
 import io.github.artcraftandroid.tooncraft.core.libraryAddActions
 import io.github.artcraftandroid.tooncraft.core.libraryAddIcon
 import io.github.artcraftandroid.tooncraft.core.libraryAddLabel
@@ -230,41 +231,61 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
         }) { drawIcon(Icon.ADD, rgb(t.menuLabel), rgb(t.background3)) }
     }
     val listTop = top + Z.libraryHeader + 1f
-    view.collections.forEachIndexed { i, col ->
-        val y = listTop + i * Z.collectionRow
-        val on = i.toUInt() == view.shown
-        val colour = if (on) BrushColours.libraryText else BrushColours.collectionText
-        Box(
-            Modifier.offset((left + 1f).dp, y.dp).size(Z.collectionWidth.dp, Z.collectionRow.dp).combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                // a second tap on the collection shown opens its menu
-                if (s.showBrushCollection(i.toUInt())) {
-                    collectionMenu = i.toUInt() to LibraryMenuAt.Beside(left + 1f, left + 1f + Z.collectionWidth, y + Z.collectionRow / 2f)
+    val editTop = bottom - Z.editButtonInset - Z.editButtonHeight
+    val density = LocalDensity.current.density
+    // both columns end above Edit Brush
+    val columnHeight = maxOf(editTop - 7f - listTop, 0f)
+    // the collections column scrolls when they are more than fit in it; it opens with the one shown
+    // in sight, and brings it there when another is or their number changes
+    val collections = view.collections.size.toUInt()
+    val collectionScroll = rememberScrollState((collectionListReveal(collections, columnHeight, 0f, view.shown) * density).toInt())
+    LaunchedEffect(view.shown, collections, columnHeight) {
+        // (a collection just added is laid out first: the column scrolls no further than what is)
+        withFrameNanos { }
+        collectionScroll.scrollTo((collectionListReveal(collections, columnHeight, collectionScroll.value / density, view.shown) * density).toInt())
+    }
+    Box(
+        Modifier.offset((left + 1f).dp, listTop.dp).size(Z.collectionWidth.dp, columnHeight.dp).clipToBounds()
+            .verticalScroll(collectionScroll),
+    ) {
+        Box(Modifier.size(Z.collectionWidth.dp, (view.collections.size * Z.collectionRow).dp)) {
+            view.collections.forEachIndexed { i, col ->
+                // the row's place in the column (the column 1 in from the card's left)
+                val y = i * Z.collectionRow
+                val on = i.toUInt() == view.shown
+                val colour = if (on) BrushColours.libraryText else BrushColours.collectionText
+                Box(
+                    Modifier.offset(0.dp, y.dp).size(Z.collectionWidth.dp, Z.collectionRow.dp).combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        // a second tap on the collection shown opens its menu
+                        if (s.showBrushCollection(i.toUInt())) {
+                            // its arrow at the row's place on the screen
+                            val screenY = listTop + y - collectionScroll.value / density
+                            collectionMenu = i.toUInt() to LibraryMenuAt.Beside(left + 1f, left + 1f + Z.collectionWidth, screenY + Z.collectionRow / 2f)
+                        }
+                        vm.changed()
+                    },
+                )
+                At(Z.collectionIconX - 1f, y, 40f, 40f) { Canvas(Modifier.fillMaxSize()) { drawIcon(col.icon, colour, rgb(t.background3)) } }
+                val renaming = renamingCollection?.takeIf { it.first == i.toUInt() }
+                LeftAt(Z.collectionNameX - 1f, y, Z.collectionWidth - Z.collectionNameX, Z.collectionRow) {
+                    if (renaming != null) {
+                        InPlaceName(renaming.second, Z.collectionNameSize, colour, onChange = { renamingCollection = i.toUInt() to it }) {
+                            s.renameCollection(i.toUInt(), renaming.second)
+                            renamingCollection = null
+                            vm.changed()
+                        }
+                    } else {
+                        T(col.name, Z.collectionNameSize, colour, if (on) FontWeight.SemiBold else FontWeight.Normal)
+                    }
                 }
-                vm.changed()
-            },
-        )
-        At(left + Z.collectionIconX, y, 40f, 40f) { Canvas(Modifier.fillMaxSize()) { drawIcon(col.icon, colour, rgb(t.background3)) } }
-        val renaming = renamingCollection?.takeIf { it.first == i.toUInt() }
-        LeftAt(left + Z.collectionNameX, y, Z.collectionWidth - Z.collectionNameX, Z.collectionRow) {
-            if (renaming != null) {
-                InPlaceName(renaming.second, Z.collectionNameSize, colour, onChange = { renamingCollection = i.toUInt() to it }) {
-                    s.renameCollection(i.toUInt(), renaming.second)
-                    renamingCollection = null
-                    vm.changed()
-                }
-            } else {
-                T(col.name, Z.collectionNameSize, colour, if (on) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
     }
-    val editTop = bottom - Z.editButtonInset - Z.editButtonHeight
-    val density = LocalDensity.current.density
     // the brush column scrolls when the collection is longer than it; a collection shown anew opens
     // on the brush the tool holds
-    val columnHeight = maxOf(editTop - 7f - listTop, 0f)
     val listScroll = rememberScrollState()
     var listFor by remember { mutableStateOf<UInt?>(null) }
     LaunchedEffect(view.shown, view.selected, columnHeight) {

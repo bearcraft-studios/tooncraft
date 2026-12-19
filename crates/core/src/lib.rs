@@ -123,8 +123,8 @@ pub use brush_api::{
     BrushAction, BrushEditorLayout, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView,
     CollectionAction, CollectionView, Confirm, LibraryAdd, SharedFile, TextureImport, TextureInfo, brush_action_icon,
     brush_action_label, brush_editor_layout, brush_list_reveal, brush_list_scroll, brush_sizes, collection_action_icon,
-    collection_action_label, library_add_actions, library_add_icon, library_add_label, texture_add_menu,
-    texture_import_endings,
+    collection_action_label, collection_list_reveal, collection_list_scroll, library_add_actions, library_add_icon,
+    library_add_label, texture_add_menu, texture_import_endings,
 };
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
