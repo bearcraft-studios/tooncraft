@@ -77,6 +77,60 @@ fn cursor_enabled_outlines_the_stamp_only_while_drawing() {
 }
 
 #[test]
+fn a_trim_shows_its_way_over_the_canvas_and_no_outline() {
+    let s = Session::with_canvas(400, 400, 24);
+    s.set_viewport(800.0, 800.0, 2.0, 0.0, 0.0, 0.0, 0.0);
+    s.settings_toggle(SettingsControl::Pref { pref: Pref::CursorEraser }, true);
+    // the line brush, on the eraser too
+    let pick = |tool: Tool| {
+        s.tap_tool(tool);
+        let sets = s.brush_library().collections.len() as u32;
+        let at = (0..sets).find_map(|c| {
+            s.show_brush_collection(c);
+            s.brush_library().brushes.iter().position(|b| b.name == "Round Line" && b.vector_stroke)
+        });
+        s.pick_brush(at.expect("a stock line brush") as u32);
+    };
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        pen(&s, Phase::Down, from.0, from.1, 1.0);
+        for k in 1..=10 {
+            let t = k as f32 / 10.0;
+            pen(&s, Phase::Move, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t, 1.0);
+        }
+    };
+    pick(Tool::Brush);
+    drag((200.0, 400.0), (600.0, 400.0));
+    assert!(s.trim_line().is_none() && s.brush_cursor().is_none());
+    pen(&s, Phase::Up, 600.0, 400.0, 1.0);
+    pick(Tool::Eraser);
+    assert!(s.trim_line().is_none());
+    drag((400.0, 300.0), (400.0, 500.0));
+    let line = s.trim_line().expect("the swipe's way");
+    assert_eq!((line.colour, line.width), (0x00BAFF, 1.5));
+    // in interface units: half the pixels
+    assert!(line.points.len() >= 8 && line.points.len().is_multiple_of(2));
+    assert!((line.points[0] - 200.0).abs() < 0.5 && (line.points[1] - 150.0).abs() < 0.5, "{:?}", line.points);
+    assert!(s.brush_cursor().is_none());
+    pen(&s, Phase::Up, 400.0, 500.0, 1.0);
+    assert!(s.trim_line().is_none());
+    // the line, meeting nothing, went whole
+    let left = s.edit(|e| {
+        e.current_drawing()
+            .map(|d| d.layers.iter().filter_map(|l| l.vector.as_ref()).map(|a| a.shapes.len()).sum::<usize>())
+    });
+    assert_eq!(left, Some(0));
+    // a brush that cuts by its width shows its outline as before
+    s.tap_tool(Tool::Brush);
+    drag((200.0, 400.0), (600.0, 400.0));
+    pen(&s, Phase::Up, 600.0, 400.0, 1.0);
+    s.tap_tool(Tool::Eraser);
+    s.show_brush_collection(0);
+    s.pick_brush(0);
+    drag((400.0, 300.0), (400.0, 500.0));
+    assert!(s.brush_cursor().is_some() && s.trim_line().is_none());
+}
+
+#[test]
 fn hovering_shows_the_outline_fading_near_the_top_of_the_range() {
     let s = Session::with_canvas(400, 400, 24);
     s.set_viewport(800.0, 800.0, 2.0, 0.0, 0.0, 0.0, 0.0);

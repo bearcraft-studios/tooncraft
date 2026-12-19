@@ -1,6 +1,7 @@
 //! The editor's tools on vector layers: a vector brush's line or traced shape, the eraser's cut,
-//! and the fill tool's recolouring and new shapes. Strokes show as pixels while drawn and become
-//! shapes when the pointer lifts.
+//! its trim (with a Vector Stroke brush), and the fill tool's recolouring and new shapes. Strokes
+//! show as pixels while drawn and become shapes when the pointer lifts; a trim shows its own way
+//! as a line over the canvas.
 
 use tooncraft_engine::brush::{BrushMode, BrushSettings, Dab};
 use tooncraft_engine::colour::Rgba;
@@ -13,7 +14,7 @@ use tooncraft_engine::transform::Transform;
 use tooncraft_engine::vector::live::LiveLine;
 use tooncraft_engine::vector::path::Subpath;
 use tooncraft_engine::vector::path_layer::PathArt;
-use tooncraft_engine::vector::{Paint, VectorArt, VectorShape, tools};
+use tooncraft_engine::vector::{Paint, VectorArt, VectorShape, tools, trim};
 
 use super::Editor;
 
@@ -26,6 +27,21 @@ pub(super) enum VectorKind {
     Shape,
     /// The eraser: the stamped stroke's outline cut out of the shapes.
     Erase,
+    /// The eraser with a Vector Stroke brush: the pieces of line it goes across taken, each up to
+    /// where its line meets the others.
+    Trim,
+}
+
+impl VectorKind {
+    /// Whether it takes from what is there (and draws nothing).
+    pub fn erases(self) -> bool {
+        matches!(self, VectorKind::Erase | VectorKind::Trim)
+    }
+
+    /// Whether it lays stamps, to be traced when the pointer lifts (else it goes by the pen's way).
+    fn stamps(self) -> bool {
+        matches!(self, VectorKind::Shape | VectorKind::Erase)
+    }
 }
 
 /// A stroke on a vector layer under way.
@@ -77,8 +93,8 @@ impl VectorStroke {
         // the pixel eraser does. (Only the tiles the stamps reach are kept and traced: a stroke
         // far off past that lays nothing more there.)
         let stamp = Raster::new(w, h).reaching(quarter_round(w, h).union(layer.reach()));
-        let stamper = (kind != VectorKind::Line)
-            .then(|| StrokePaint::new(&stamp, Rgba::BLACK, 1.0, &dry, PaintMode::Paint).reaching_whole());
+        let stamper =
+            kind.stamps().then(|| StrokePaint::new(&stamp, Rgba::BLACK, 1.0, &dry, PaintMode::Paint).reaching_whole());
         let colour = brush_colour(colours.0, brush, strength);
         VectorStroke {
             kind,
@@ -107,6 +123,7 @@ impl VectorStroke {
     /// The kind a stroke of `tool`'s brush makes on a vector layer.
     pub fn kind_for(erasing: bool, brush: &BrushSettings) -> VectorKind {
         match (erasing, brush.mode) {
+            (true, BrushMode::VectorStroke) => VectorKind::Trim,
             (true, _) => VectorKind::Erase,
             (false, BrushMode::VectorStroke) => VectorKind::Line,
             _ => VectorKind::Shape,
@@ -162,9 +179,6 @@ impl VectorStroke {
     /// holding a lasso fill) takes all it goes round, as the pixel eraser does (a line fills its
     /// own, see [`VectorStroke::line`]).
     pub fn fill_round(&mut self, path: &[Vec2]) {
-        if self.kind == VectorKind::Line {
-            return;
-        }
         let Some(s) = self.stamper.as_mut() else { return };
         let rect = s.fill_path(path);
         if !rect.is_empty() {
@@ -213,6 +227,8 @@ impl VectorStroke {
                 }
                 self.shown = Some(layer.stamp());
             }
+            // (nothing on the layer: its way shows over the canvas, see [`Editor::trim_line`])
+            VectorKind::Trim => {}
             VectorKind::Shape | VectorKind::Erase => {
                 if let Some(s) = self.stamper.as_mut() {
                     let rect = s.add_dabs(dabs);
@@ -281,7 +297,22 @@ impl VectorStroke {
                     .fold(IRect::EMPTY, IRect::union);
                 tools::erase(art, &cut, tolerance).then(|| grown(area))
             }
+            VectorKind::Trim => trim::trim_art(art, &self.swipe()),
         }
+    }
+
+    /// A trim's way, as the pen went (`path`, the layer's pixels).
+    pub fn follow(&mut self, path: &[Vec2]) {
+        if self.kind == VectorKind::Trim {
+            self.points = path.to_vec();
+        }
+    }
+
+    /// A trim's way as the line its brush would draw there: fitted with curves as its vector
+    /// smoothing has it.
+    pub fn swipe(&self) -> Subpath {
+        let points = tools::line_points(&self.points, self.brush.vector_smoothing, self.brush.spacing);
+        Subpath { points, closed: false }
     }
 
     /// The tiles (canvas pixels) of `layer` the stroke's preview changed: those no longer the
@@ -402,6 +433,26 @@ impl Editor {
         let density = self.viewport.density.max(1e-3);
         let screen = lines.iter().map(|l| l.iter().map(|p| m.apply(*p) * (1.0 / density)).collect()).collect();
         Some((screen, (1.0 - gone) as f32))
+    }
+}
+
+/// A trim's way over the canvas: this colour (0xRRGGBB) and this wide (interface units).
+pub const TRIM_LINE_COLOUR: u32 = 0x00BAFF;
+pub const TRIM_LINE_WIDTH: f32 = 1.5;
+
+impl Editor {
+    /// Whether the stroke under way is the eraser's trim.
+    pub(crate) fn trimming(&self) -> bool {
+        self.stroke.as_ref().and_then(|s| s.vector.as_ref()).is_some_and(|v| v.kind == VectorKind::Trim)
+    }
+
+    /// The way of the eraser's trim under way on the screen, in interface units: the lines it
+    /// crosses are trimmed when the pointer lifts. None for any other stroke.
+    pub fn trim_line(&self) -> Option<Vec<Vec2>> {
+        let stroke = self.stroke.as_ref().filter(|_| self.trimming())?;
+        let m = stroke.back.inverse()?.then(self.view().to_screen());
+        let density = self.viewport.density.max(1e-3);
+        Some(stroke.builder.path().iter().map(|p| m.apply(*p) * (1.0 / density)).collect())
     }
 }
 
@@ -534,6 +585,10 @@ mod erase_tests;
 #[cfg(test)]
 #[path = "vector_speed_tests.rs"]
 mod speed_tests;
+
+#[cfg(test)]
+#[path = "vector_trim_tests.rs"]
+mod trim_tests;
 
 #[cfg(test)]
 #[path = "vector_tap_tests.rs"]

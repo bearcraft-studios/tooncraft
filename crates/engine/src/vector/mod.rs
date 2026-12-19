@@ -16,6 +16,7 @@ pub mod render;
 pub mod scan;
 pub mod smudge;
 pub mod tools;
+pub mod trim;
 
 use serde_json::{Map, Value};
 

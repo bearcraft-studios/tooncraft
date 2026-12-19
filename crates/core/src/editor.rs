@@ -3735,9 +3735,10 @@ impl Editor {
         if let Some(v) = stroke.vector.as_mut() {
             let (scene, layer, drawing, target) = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
             let symbol = stroke.symbol;
-            let shows_as_line = v.kind == VectorKind::Line;
+            // (a line shows as it is, a trim over the canvas)
+            let painted = !matches!(v.kind, VectorKind::Line | VectorKind::Trim);
             let rect = match &mut stroke.paint {
-                Painter::Paint(p) if !shows_as_line => p.add_dabs(dabs),
+                Painter::Paint(p) if painted => p.add_dabs(dabs),
                 _ => tooncraft_engine::geom::IRect::EMPTY,
             };
             let raster = open_clip(&mut self.project, scene, symbol)
@@ -3905,7 +3906,7 @@ impl Editor {
         let target = (stroke.scene, stroke.layer, stroke.drawing, stroke.drawing_layer);
         let symbol = stroke.symbol;
         let name = match (&stroke.paint, stroke.vector.as_ref().map(|v| v.kind)) {
-            (_, Some(vector::VectorKind::Erase)) => Step::VectorEraserStroke,
+            (_, Some(kind)) if kind.erases() => Step::VectorEraserStroke,
             (_, Some(_)) => Step::VectorStroke,
             (Painter::Smudge(_), None) => Step::SmudgeStroke,
             _ if self.tool == Tool::Eraser => Step::EraserStroke,
@@ -3914,9 +3915,12 @@ impl Editor {
         self.stroke = Some(stroke);
         self.paint_dabs(&dabs);
         self.auto_fill_stroke();
-        if let Some(stroke) = self.stroke.take()
-            && let Some(v) = &stroke.vector
+        if let Some(mut stroke) = self.stroke.take()
+            && let Some(v) = stroke.vector.as_mut()
         {
+            v.follow(stroke.builder.path());
+            let v = &*v;
+            let placed = if v.kind == VectorKind::Trim { self.placed_for(stroke.back) } else { Default::default() };
             let merge = self.merge_vector_strokes;
             // the layers selected: the one stroked and those beside it
             let mut chosen = self.secondary_layers.clone();
@@ -3929,7 +3933,7 @@ impl Editor {
             if let Some(d) = drawing
                 && let Some(i) = d.layers.iter().position(|l| l.id == stroke.drawing_layer)
             {
-                changed = paths::finish_vector_stroke(v, d, i, merge, only);
+                changed = paths::finish_vector_stroke(v, d, i, merge, only, &placed);
             }
             // (its shapes drawn past the most the picture may reach: said once a stroke)
             if changed && !stroke.told_cut && tooncraft_engine::raster::cut_here() != stroke.cut_at {
@@ -3962,6 +3966,13 @@ impl Editor {
         }
         self.forget_changed_symbols(changed);
         self.changed();
+    }
+
+    /// Where the current drawing's layers lie in the space of the one `back` takes the canvas to.
+    fn placed_for(&self, back: Affine) -> paths::Placed {
+        let layers = self.current_drawing().map(|d| d.layers.as_slice()).unwrap_or_default();
+        let maps = layers.iter().enumerate().filter_map(|(k, l)| Some((l.id, self.drawing_layer_world(k)?.then(back))));
+        paths::Placed { maps: maps.collect(), local: self.local_frame().unwrap_or(0) }
     }
 
     /// Where layer `index` of the current drawing shows on the canvas now: the map from its pixels.

@@ -171,7 +171,8 @@ impl State {
         };
         if self.editor.stroking() {
             let (at, p, tilt, lean) = self.cursor.drawing?;
-            let vector = self.editor.brush().mode == BrushMode::VectorStroke && tool == Tool::Brush;
+            let vector =
+                (self.editor.brush().mode == BrushMode::VectorStroke && tool == Tool::Brush) || self.editor.trimming();
             if !self.prefs.on(switch) || vector {
                 return None;
             }

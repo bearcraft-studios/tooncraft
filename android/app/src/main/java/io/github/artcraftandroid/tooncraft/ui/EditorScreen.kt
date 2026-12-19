@@ -349,6 +349,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         // the outline of the area the selection tool is drawing
         SelectionOutlineOverlay(s, vm)
         FillFlashOverlay(s, vm)
+        // the way of the eraser's trim
+        TrimLineOverlay(s, vm)
         // the path tool's points over the selected path layer
         PathGizmoOverlay(s, vm)
         // the bone tool's bones over the rig's layer

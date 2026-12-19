@@ -28,29 +28,29 @@ const STEPS: usize = 60;
 
 /// A point in doubles.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct P {
-    x: f64,
-    y: f64,
+pub(super) struct P {
+    pub x: f64,
+    pub y: f64,
 }
 
 impl P {
-    fn of(v: Vec2) -> P {
+    pub fn of(v: Vec2) -> P {
         P { x: f64::from(v.x), y: f64::from(v.y) }
     }
 
-    fn vec(self) -> Vec2 {
+    pub fn vec(self) -> Vec2 {
         Vec2::new(self.x as f32, self.y as f32)
     }
 
-    fn dot(self, o: P) -> f64 {
+    pub fn dot(self, o: P) -> f64 {
         self.x * o.x + self.y * o.y
     }
 
-    fn dist(self, o: P) -> f64 {
+    pub fn dist(self, o: P) -> f64 {
         ((self.x - o.x).powi(2) + (self.y - o.y).powi(2)).sqrt()
     }
 
-    fn lerp(self, o: P, t: f64) -> P {
+    pub fn lerp(self, o: P, t: f64) -> P {
         self + (o - self) * t
     }
 }
@@ -79,9 +79,9 @@ impl Mul<f64> for P {
 /// One piece of a run: a cubic curve, or a straight line (its handles then at its ends, and
 /// its points along it in proportion).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Seg {
-    c: [P; 4],
-    straight: bool,
+pub(super) struct Seg {
+    pub c: [P; 4],
+    pub straight: bool,
 }
 
 impl Seg {
@@ -89,15 +89,15 @@ impl Seg {
         Seg { c: [a, a, b, b], straight: true }
     }
 
-    fn start(&self) -> P {
+    pub fn start(&self) -> P {
         self.c[0]
     }
 
-    fn end(&self) -> P {
+    pub fn end(&self) -> P {
         self.c[3]
     }
 
-    fn at(&self, t: f64) -> P {
+    pub fn at(&self, t: f64) -> P {
         let [p0, p1, p2, p3] = self.c;
         if self.straight {
             return p0.lerp(p3, t);
@@ -107,7 +107,7 @@ impl Seg {
     }
 
     /// The part from `t0` to `t1`.
-    fn part(&self, t0: f64, t1: f64) -> Seg {
+    pub fn part(&self, t0: f64, t1: f64) -> Seg {
         if self.straight {
             return Seg::line(self.at(t0), self.at(t1));
         }
@@ -235,7 +235,7 @@ fn roots01(k: [f64; 4]) -> Vec<f64> {
 }
 
 /// Run `sub`'s pieces (a closed run's last back to its first when `closed`).
-fn segs(sub: &Subpath, closed: bool) -> Vec<Seg> {
+pub(super) fn segs(sub: &Subpath, closed: bool) -> Vec<Seg> {
     let n = sub.points.len();
     let pieces = if closed { n } else { n.saturating_sub(1) };
     (0..pieces)
@@ -249,9 +249,25 @@ fn segs(sub: &Subpath, closed: bool) -> Vec<Seg> {
         .collect()
 }
 
+/// Run `sub`'s pieces as a fill takes it: an open run closed by a straight piece.
+pub(super) fn filled_segs(sub: &Subpath) -> Vec<Seg> {
+    if sub.closed {
+        return segs(sub, true);
+    }
+    let mut closed = sub.clone();
+    if let Some(first) = closed.points.first_mut() {
+        first.inward = None;
+    }
+    if let Some(last) = closed.points.last_mut() {
+        last.outward = None;
+    }
+    closed.closed = true;
+    segs(&closed, true)
+}
+
 /// Pieces back into an open run: a point at each piece's start and one at the last one's end,
 /// each with the handles of the curves meeting there.
-fn open_run(pieces: &[Seg]) -> Subpath {
+pub(super) fn open_run(pieces: &[Seg]) -> Subpath {
     let handle = |h: P, at: P| (h != at).then(|| h.vec());
     let mut points: Vec<PathPoint> = Vec::with_capacity(pieces.len() + 1);
     let mut inward: Option<Vec2> = None;
@@ -285,7 +301,7 @@ fn closed_run(pieces: &[Seg]) -> Subpath {
 
 /// The part of pieces `segs` from place `g0` to `g1` (a piece's number and how far along it;
 /// past the last piece going round again from the first).
-fn stretch(segs: &[Seg], g0: f64, g1: f64) -> Vec<Seg> {
+pub(super) fn stretch(segs: &[Seg], g0: f64, g1: f64) -> Vec<Seg> {
     let n = segs.len();
     let mut out = Vec::new();
     if n == 0 {
@@ -307,7 +323,7 @@ fn stretch(segs: &[Seg], g0: f64, g1: f64) -> Vec<Seg> {
 }
 
 /// The point at place `g` of pieces `segs`.
-fn point_at(segs: &[Seg], g: f64) -> Option<P> {
+pub(super) fn point_at(segs: &[Seg], g: f64) -> Option<P> {
     let n = segs.len();
     if n == 0 {
         return None;
@@ -598,23 +614,7 @@ fn settle(runs: &[Subpath], inside: Vec<Subpath>, outside: Vec<Subpath>, cut: bo
 /// their own curves and the region's outline.
 pub fn cut_area(runs: &[Subpath], region: &Region) -> Split {
     // each run closed as the fill takes it
-    let loops: Vec<Vec<Seg>> = runs
-        .iter()
-        .filter(|s| s.points.len() >= 2)
-        .map(|s| {
-            let mut closed = s.clone();
-            if !s.closed {
-                if let Some(first) = closed.points.first_mut() {
-                    first.inward = None;
-                }
-                if let Some(last) = closed.points.last_mut() {
-                    last.outward = None;
-                }
-                closed.closed = true;
-            }
-            segs(&closed, true)
-        })
-        .collect();
+    let loops: Vec<Vec<Seg>> = runs.iter().filter(|s| s.points.len() >= 2).map(filled_segs).collect();
     let flat: Vec<Vec<P>> = runs
         .iter()
         .map(|s| s.flatten(INSIDE_FLATNESS).into_iter().map(P::of).collect::<Vec<P>>())
@@ -702,7 +702,7 @@ pub fn cut_area(runs: &[Subpath], region: &Region) -> Split {
 /// Pieces (each the path's own, or the outline's) joined end to start into closed runs: each run
 /// goes on from where it ends with the piece starting (or, turned round, ending) there, the
 /// other kind first; a run that can't go on is closed where it is.
-fn stitch(mut pieces: Vec<(Vec<Seg>, bool)>) -> Vec<Subpath> {
+pub(super) fn stitch(mut pieces: Vec<(Vec<Seg>, bool)>) -> Vec<Subpath> {
     // the path's own pieces first, so each run starts on one
     pieces.sort_by_key(|(_, own)| !*own);
     let mut used = vec![false; pieces.len()];

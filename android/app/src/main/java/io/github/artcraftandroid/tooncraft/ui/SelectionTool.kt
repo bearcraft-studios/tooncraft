@@ -225,6 +225,28 @@ fun SelectionOutlineOverlay(s: Session, vm: CanvasViewModel) {
     }
 }
 
+/** The way of the eraser's trim while it is drawn: the lines it crosses go as it lifts. */
+@Composable
+fun TrimLineOverlay(s: Session, vm: CanvasViewModel) {
+    val active = remember(vm.version, vm.moves) { s.trimLine() != null }
+    var frame by remember { mutableDoubleStateOf(0.0) }
+    LaunchedEffect(active) {
+        while (active) withFrameNanos { frame = it / 1e9 }
+    }
+    // (read each frame: the line grows with the pen)
+    if (!active || frame < 0.0) return
+    val l = s.trimLine() ?: return
+    if (l.points.size < 4) return
+    Canvas(Modifier.fillMaxSize()) {
+        val u = density
+        val path = Path().apply {
+            moveTo(l.points[0] * u, l.points[1] * u)
+            for (i in 2 until l.points.size - 1 step 2) lineTo(l.points[i] * u, l.points[i + 1] * u)
+        }
+        drawPath(path, rgb(l.colour), style = Stroke(l.width * u, cap = StrokeCap.Butt, join = StrokeJoin.Round))
+    }
+}
+
 /** The fill tool's flash round an area it found open: the lines round it, fading out (drawn each frame until gone). */
 @Composable
 fun FillFlashOverlay(s: Session, vm: CanvasViewModel) {

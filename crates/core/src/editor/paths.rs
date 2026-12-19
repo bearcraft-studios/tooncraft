@@ -5,7 +5,7 @@
 use crate::editor::Step;
 use tooncraft_engine::brush::{LineCap, LineJoin};
 use tooncraft_engine::colour::Rgba;
-use tooncraft_engine::geom::IRect;
+use tooncraft_engine::geom::{Affine, IRect};
 use tooncraft_engine::keyframes::{KeyValue, Keyframes};
 use tooncraft_engine::project::DrawingLayer;
 use tooncraft_engine::vector::path_layer::{self, PathArt};
@@ -13,6 +13,7 @@ use tooncraft_engine::vector::{Paint, StrokeAlign};
 
 use tooncraft_engine::groups::{self, Group};
 use tooncraft_engine::project::{Drawing, Id, Project};
+use tooncraft_engine::vector::trim::{self, Item, Trimmed};
 use tooncraft_engine::vector::{VectorArt, VectorShape};
 
 use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, colour, row, slider};
@@ -137,19 +138,105 @@ fn erased_in_group(layers: &[DrawingLayer], g: usize, only: Option<&[Id]>) -> Ve
     out
 }
 
+/// Where a drawing's layers lie for a stroke on one of them: each one's map into the stroked one's
+/// space, at `local` frames into the drawing.
+#[derive(Default)]
+pub(super) struct Placed {
+    pub maps: Vec<(Id, Affine)>,
+    pub local: i64,
+}
+
+/// The eraser's trim `v` over layers `targets` of drawing `d` (path layers and vector layers, in
+/// their order): all their lines looked at together, each where it shows, so a line of one layer is
+/// trimmed back to where it meets another's. A path left with nothing goes; one whose points are
+/// keyed stays as it is (its keys would no longer meet them), but closes the others off all the
+/// same; what shows nothing does neither. Whether anything changed.
+fn trim_layers(v: &VectorStroke, d: &mut Drawing, targets: &[usize], placed: &Placed) -> bool {
+    struct Part {
+        layer: usize,
+        shape: usize,
+        look: VectorShape,
+        map: Affine,
+        trims: bool,
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    // (the layers are listed from the top: the bottom one first)
+    for &layer in targets.iter().rev() {
+        let Some(l) = d.layers.get(layer).filter(|l| l.opacity_at(placed.local) > 0.0) else { continue };
+        let map = placed.maps.iter().find(|(id, _)| *id == l.id).map_or(Affine::IDENTITY, |(_, m)| *m);
+        if let Some(art) = &l.vector {
+            let shapes = art.shapes.iter().cloned().enumerate();
+            parts.extend(shapes.map(|(shape, look)| Part { layer, shape, look, map, trims: true }));
+        } else if let Some(path) = &l.path {
+            let (mut look, corners, _, _) = path.keyed_at(&l.keyframes, placed.local);
+            let round = |s: usize, p: usize| corners.get(&(s, p)).copied().unwrap_or(0.0);
+            look.subpaths =
+                look.subpaths.iter().enumerate().map(|(s, sub)| path_layer::rounded(sub, |p| round(s, p))).collect();
+            parts.push(Part { layer, shape: 0, look, map, trims: !points_keyed(l) });
+        }
+    }
+    let (kept, items): (Vec<usize>, Vec<Item>) = parts
+        .iter()
+        .enumerate()
+        .filter_map(|(k, p)| Some((k, Item::of(&p.look, &p.look.subpaths, p.map, p.trims)?)))
+        .unzip();
+    let trimmed = trim::trim(&items, &v.swipe());
+    let changed = !trimmed.is_empty();
+    let (mut emptied, mut cut) = (Vec::new(), Vec::new());
+    // (the last first, so that those before it keep their numbers when one goes)
+    for Trimmed { item, runs, .. } in trimmed.into_iter().rev() {
+        let Some(part) = kept.get(item).and_then(|k| parts.get(*k)) else { continue };
+        let Some(l) = d.layers.get_mut(part.layer) else { continue };
+        if let Some(art) = l.vector.as_mut() {
+            if runs.is_empty() && part.shape < art.shapes.len() {
+                art.shapes.remove(part.shape);
+            } else if let Some(s) = art.shapes.get_mut(part.shape) {
+                s.subpaths = runs;
+            }
+        } else if let Some(path) = l.path.as_mut() {
+            if runs.is_empty() {
+                emptied.push(part.layer);
+                continue;
+            }
+            path.shape.subpaths = runs;
+            // the points are new, its rounded corners among them
+            path.corners.clear();
+        }
+        cut.push(part.layer);
+    }
+    cut.sort_unstable();
+    cut.dedup();
+    for t in cut {
+        if let Some(l) = d.layers.get_mut(t) {
+            l.redraw();
+            l.settle_pivot();
+        }
+    }
+    emptied.sort_unstable();
+    for t in emptied.into_iter().rev() {
+        d.layers.remove(t);
+    }
+    if changed {
+        d.settle_groups();
+    }
+    changed
+}
+
 /// The vector stroke `v` done on layer `i` of drawing `d`: into a vector layer's shapes; a line
 /// or shape made into a path layer's empty path; erasing, cut out of what the eraser reaches (a
 /// path left with nothing goes): a vector group's paths and vector layers (see
 /// [`erased_in_group`]), a path layer's group's in the same way (a path layer in no group alone),
-/// a vector layer's shapes. Whether anything changed.
+/// a vector layer's shapes; a trim takes pieces of the lines there (see [`trim_layers`], which
+/// `placed` is for). Whether anything changed.
 pub(super) fn finish_vector_stroke(
     v: &VectorStroke,
     d: &mut Drawing,
     i: usize,
     merge: bool,
     only: Option<&[Id]>,
+    placed: &Placed,
 ) -> bool {
-    let erasing = v.kind == VectorKind::Erase;
+    let erasing = v.kind.erases();
     let Some(l) = d.layers.get_mut(i) else { return false };
     if l.vector.is_some() {
         // drawn again only where the stroke's preview showed and what it changed lies (the whole
@@ -174,6 +261,9 @@ pub(super) fn finish_vector_stroke(
     } else {
         return false;
     };
+    if v.kind == VectorKind::Trim {
+        return trim_layers(v, d, &targets, placed);
+    }
     let mut changed = false;
     let mut emptied = Vec::new();
     for t in targets {

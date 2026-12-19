@@ -243,6 +243,14 @@ pub struct FillFlash {
     pub alpha: f32,
 }
 
+/// The way of the eraser's trim under way (see [`Session::trim_line`]).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TrimLine {
+    pub points: Vec<f32>,
+    pub colour: u32,
+    pub width: f32,
+}
+
 /// One place a pointer moved through (see [`Session::pointer_moves`]): screen units, its pressure
 /// (0..1), the touch's larger radius, a pen's tilt and orientation (as [`PointerEvent`] has them),
 /// and how long before it was handed over the pointer was there (seconds; 0 when not known).
@@ -2982,6 +2990,18 @@ impl Session {
             colour: editor::vector::FILL_FLASH_COLOUR,
             width: editor::vector::FILL_FLASH_WIDTH,
             alpha,
+        })
+    }
+
+    /// The way of the eraser's stroke over vectors with a Vector Stroke brush, while it is drawn:
+    /// screen points (x, y after each other) of an open line, drawn
+    /// [`editor::vector::TRIM_LINE_COLOUR`] at [`editor::vector::TRIM_LINE_WIDTH`] over the canvas.
+    /// The lines it crosses are trimmed as it lifts. None for any other stroke.
+    pub fn trim_line(&self) -> Option<TrimLine> {
+        self.with(|st| st.editor.trim_line()).map(|points| TrimLine {
+            points: points.into_iter().flat_map(|p| [p.x, p.y]).collect(),
+            colour: editor::vector::TRIM_LINE_COLOUR,
+            width: editor::vector::TRIM_LINE_WIDTH,
         })
     }
 

@@ -195,6 +195,14 @@ pub fn fill_flash(ui: &Ui, session: &Session, canvas: Rect) {
     }
 }
 
+/// The way of the eraser's trim being drawn.
+pub fn trim_line(ui: &Ui, session: &Session, canvas: Rect) {
+    let Some(l) = session.trim_line() else { return };
+    ui.ctx().request_repaint();
+    let points: Vec<egui::Pos2> = l.points.as_chunks::<2>().0.iter().map(|&[x, y]| pos2(x, y)).collect();
+    ui.painter().with_clip_rect(canvas).add(Shape::line(points, Stroke::new(l.width, c(l.colour))));
+}
+
 /// The outline of the area being drawn, and the handle closing a lasso (`canvas`: the part of the
 /// screen the canvas shows in; `time`: seconds, the dashes move).
 pub fn overlay(ui: &Ui, session: &Session, canvas: Rect, time: f64) {
