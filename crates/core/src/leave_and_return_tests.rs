@@ -203,6 +203,43 @@ fn a_project_left_in_an_animation_clip_opens_in_it_from_the_projects_screen() {
     assert_eq!((open_clip(&scene), shown(&scene)), (None, 1));
 }
 
+/// A project left by Projects with its timeline expanded: the next one opened in the same session
+/// (as the app keeps one) opens with its timeline collapsed, as does the same one opened again. It
+/// opened expanded, the editor's first frames slowed by the timeline's rows and pictures, and the
+/// canvas's window showed its first frame before the interface looked: the page that covers the
+/// window until then stayed over the canvas, every layer hidden (#106).
+#[test]
+fn a_project_left_with_its_timeline_expanded_leaves_the_next_one_opened_collapsed() {
+    let dir = folder("expanded");
+    let (library, first, s) = started(&dir, "First");
+    let second = library.create(config("Second")).unwrap();
+    s.add_drawing();
+    stroke(&s, 50.0);
+    s.set_timeline_expanded(true);
+    assert!(s.timeline().expanded);
+    s.close_project().unwrap();
+    library.closed();
+    // the next project, in the same session
+    s.open_project(second).unwrap();
+    library.settled();
+    let next = s.timeline().expanded;
+    s.add_drawing();
+    stroke(&s, 60.0);
+    let drawn = s.with(|st| crate::gather(st, 0.0).pictures());
+    s.set_timeline_expanded(true);
+    s.close_project().unwrap();
+    library.closed();
+    // the first again: collapsed too, its drawing there
+    s.open_project(first).unwrap();
+    let again = s.timeline().expanded;
+    let first_shown = shown(&s);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!next, "the next project opened with the timeline the last one left expanded");
+    assert!(drawn > 0, "the next project's drawing is in its frame");
+    assert!(!again, "a project opened again opens collapsed");
+    assert_eq!(first_shown, 1);
+}
+
 /// The project is saved whenever another clip opens (an animation clip made or entered, left by
 /// its breadcrumb) and after an import put something in: a save is due at once then, not five
 /// seconds after the change is seen (or half a minute later).

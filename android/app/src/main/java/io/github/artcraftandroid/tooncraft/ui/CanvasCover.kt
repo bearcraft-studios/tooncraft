@@ -19,21 +19,12 @@ import io.github.artcraftandroid.tooncraft.core.Session
  * a slow tablet as a project opens or is made): the surround and the page, as that frame lays them,
  * cover it until the core says the window has shown a frame of its own, and one frame more (so that
  * frame reaches the screen first). Looked at each frame only while it covers, again as each window
- * comes and goes.
+ * comes and goes (see [followCover]).
  */
 @Composable
 fun CanvasCoverOverlay(s: Session, vm: CanvasViewModel) {
     var cover by remember { mutableStateOf(s.canvasCover()) }
-    LaunchedEffect(vm.canvasWindows) {
-        cover = s.canvasCover() ?: return@LaunchedEffect
-        while (true) {
-            withFrameNanos { }
-            // (following the view while it waits: the bars' room, a turned screen)
-            cover = s.canvasCover() ?: break
-        }
-        withFrameNanos { }
-        cover = null
-    }
+    LaunchedEffect(vm.canvasWindows) { followCover({ s.canvasCover() }) { cover = it } }
     val c = cover ?: return
     Canvas(Modifier.fillMaxSize()) {
         drawRect(rgb(c.surround))
@@ -53,4 +44,21 @@ fun CanvasCoverOverlay(s: Session, vm: CanvasViewModel) {
         }
         drawPath(page, rgb(paper))
     }
+}
+
+/**
+ * Shows the cover [look] says is due through [show], looking again each frame (following the view
+ * while it waits: the bars' room, a turned screen), until none is due; then, one frame more (so the
+ * window's own frame reaches the screen first), none. A window that showed its first frame before
+ * the first look (the GPU device kept from the window before draws at once, while the editor's
+ * first frames are slow, as with its timeline expanded) has its cover taken off all the same: left
+ * as it was, the page covered the canvas for good, every layer hidden.
+ */
+internal suspend fun <T : Any> followCover(look: () -> T?, show: (T?) -> Unit) {
+    while (true) {
+        show(look() ?: break)
+        withFrameNanos { }
+    }
+    withFrameNanos { }
+    show(null)
 }

@@ -5476,6 +5476,9 @@ impl Editor {
         self.drawing_length = own.drawing_length.max(1);
         self.first_frame_start = own.first_frame_start;
         self.header_press = None;
+        // a project opens with its timeline collapsed, however the project before left it (it isn't
+        // kept with the project: opened again, it is collapsed)
+        self.timeline_expanded = false;
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
         // keyframe mode's hidden rows and open groups as the file keeps them; the effect, rows and
