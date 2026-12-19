@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, mpsc};
 
 use tooncraft_engine::geom::{Affine, Vec2};
+use tooncraft_engine::layered::Layered;
 use tooncraft_engine::raster::Raster;
+use tooncraft_engine::transform::mapped_bounds;
 use tooncraft_engine::vector::VectorArt;
 
 use crate::{Area, Frame, FrameLayer, FrameSelection, NEAREST_ABOVE, UNMOVED, ViewMap};
@@ -60,13 +62,26 @@ pub fn let_go<T: Send + 'static>(t: T) {
 
 /// One vector layer's shapes drawn in a plane: the picture, its corner in the plane's pixels, and
 /// the stamp of the layer's own picture and its map to the canvas it was drawn for (a layer
-/// changed or moved since shows its own picture until it is drawn again).
+/// changed or moved since shows its own picture until it is drawn again); the part of the canvas
+/// `[x0, y0, x1, y1]` the picture holds, and the one the shapes reach there.
 #[derive(Clone, Debug)]
 pub struct SharpLayer {
     pub pixels: Raster,
     pub at: (i32, i32),
     pub stamp: u64,
     pub transform: [f32; 6],
+    pub holds: [f32; 4],
+    pub reach: [f32; 4],
+}
+
+impl SharpLayer {
+    /// Whether it holds all of its layer that shows where the part `sight` of the canvas is in
+    /// sight: a picture that doesn't would show its layer cut, its layer's own picture whole.
+    fn serves(&self, sight: [f32; 4]) -> bool {
+        let ([a, b, c, d], [x0, y0, x1, y1]) = (self.reach, sight);
+        let part = [a.max(x0), b.max(y0), c.min(x1), d.min(y1)];
+        part[0] >= part[2] || part[1] >= part[3] || holds(self.holds, part)
+    }
 }
 
 /// Vector layers' sharp pictures: the plane they were drawn in (canvas pixels to it, a scale and a
@@ -86,14 +101,16 @@ impl Sharp {
         Sharp { plane, holds, layers, generation: GENERATION.fetch_add(1, Ordering::Relaxed) }
     }
 
-    /// The one usable for `layer`: drawn for its picture as it is, where it is (or, while its
-    /// picture is still being unpacked and a clear one stands in, the one it showed: see
-    /// [`Raster::is_placeholder`]).
-    fn for_layer(&self, layer: &FrameLayer<'_>) -> Option<&SharpLayer> {
+    /// The one usable for `layer` where the part `sight` of the canvas is in sight: drawn for its
+    /// picture as it is, where it is (or, while its picture is still being unpacked and a clear
+    /// one stands in, the one it showed: see [`Raster::is_placeholder`]), holding all that shows
+    /// of it.
+    fn for_layer(&self, layer: &FrameLayer<'_>, sight: [f32; 4]) -> Option<&SharpLayer> {
         self.layers.get(&layer.id).filter(|s| {
             layer.nested.is_none()
                 && (s.stamp == layer.pixels.stamp() || layer.pixels.is_placeholder())
                 && s.transform == layer.transform
+                && s.serves(sight)
         })
     }
 
@@ -149,11 +166,32 @@ pub fn resized(transform: [f32; 6]) -> bool {
 }
 
 /// What pictures drawn in the canvas's own plane hold for a page `canvas` pixels: as far as a
-/// composite reaches, a page past each edge, within [`SHARP_MOST_SIDE`] a side.
+/// composite round the page reaches, a page past each edge, within [`SHARP_MOST_SIDE`] a side (a
+/// layer reaching farther: see [`canvas_holds_of`]).
 pub fn canvas_holds(canvas: (u32, u32)) -> [f32; 4] {
     let past = |side: f32| ((SHARP_MOST_SIDE as f32 - side) / 2.0).clamp(0.0, side).floor();
     let (w, h) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
     [-past(w), -past(h), w + past(w), h + past(h)]
+}
+
+/// The part of the canvas `[x0, y0, x1, y1]` the shapes of `art`, placed by `transform`, may reach.
+fn shapes_reach(art: &VectorArt, transform: [f32; 6]) -> [f32; 4] {
+    let r = mapped_bounds(affine(transform), art.bounds());
+    [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32]
+}
+
+/// What the picture of the shapes of `art`, placed by `transform`, is to hold when it is drawn in
+/// the canvas's own plane for a page `canvas` pixels: [`canvas_holds`], or where the shapes reach
+/// past that (a layer laid out farther than a page from the page) all they reach while that takes
+/// no more than it: the picture then shows wherever the view looks. Shapes reaching over more are
+/// held within it alone; where more of them shows, their layer's own picture does.
+pub fn canvas_holds_of(art: &VectorArt, transform: [f32; 6], canvas: (u32, u32)) -> [f32; 4] {
+    let (round, reach) = (canvas_holds(canvas), shapes_reach(art, transform));
+    let size = |r: [f32; 4]| (r[2] - r[0], r[3] - r[1]);
+    let ((w, h), (most_w, most_h)) = (size(reach), size(round));
+    let side = SHARP_MOST_SIDE as f32;
+    let small = w > 0.0 && h > 0.0 && w <= side && h <= side && w * h <= most_w * most_h;
+    if small && !holds(round, reach) { reach } else { round }
 }
 
 /// The part of the canvas `[x0, y0, x1, y1]` a target `target` pixels shows through `view`.
@@ -191,7 +229,7 @@ pub fn draw_sharp(art: &VectorArt, transform: [f32; 6], stamp: u64, plane: [f32;
     let (w, h) = (side(a.x.max(b.x) - x0), side(a.y.max(b.y) - y0));
     let m = then(then(transform, plane), [1.0, 0.0, 0.0, 1.0, -x0, -y0]);
     let pixels = art.mapped(affine(m)).render(w, h);
-    SharpLayer { pixels, at: (x0 as i32, y0 as i32), stamp, transform }
+    SharpLayer { pixels, at: (x0 as i32, y0 as i32), stamp, transform, holds, reach: shapes_reach(art, transform) }
 }
 
 /// The plane to composite `frame` in for `view` in a target `target` pixels with `sharp`'s
@@ -210,13 +248,14 @@ pub(crate) fn engage(
     target: (u32, u32),
 ) -> Option<([f32; 6], Option<Area>, bool)> {
     let leaves = frame.leaves();
+    let sight = in_sight(view, target)?;
     if sharp.plane == UNMOVED {
-        let any = at_most_100(view) && leaves.iter().any(|l| sharp.for_layer(l).is_some());
+        let any = at_most_100(view) && leaves.iter().any(|l| sharp.for_layer(l, sight).is_some());
         return any.then_some((UNMOVED, None, true));
     }
     let now = plane_for(view)?;
-    let held = holds(sharp.holds, in_sight(view, target)?);
-    let pictures = held && leaves.iter().any(|l| sharp.for_layer(l).is_some());
+    let held = holds(sharp.holds, sight);
+    let pictures = held && leaves.iter().any(|l| sharp.for_layer(l, sight).is_some());
     if !pictures && (held || !leaves.iter().any(|l| sharp.vector(l))) {
         return None;
     }
@@ -268,13 +307,22 @@ fn past_nearest(transform: [f32; 6]) -> bool {
 /// or scaled up past [`NEAREST_ABOVE`] taking the nearest pixel (as the screen shows the canvas's
 /// when zoomed in). Without `pictures` (they don't hold what shows) the vector layers they are for
 /// show their own pictures blended however far they are scaled up: soft for a moment, not blocky.
-pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6], pictures: bool) -> Frame<'c> {
+/// Of the pictures, only those holding what shows of their layers in `sight`, the part of the
+/// canvas in sight, show.
+pub(crate) fn in_plane<'c>(
+    frame: &Frame<'c>,
+    sharp: &'c Sharp,
+    plane: [f32; 6],
+    pictures: bool,
+    sight: Option<[f32; 4]>,
+) -> Frame<'c> {
+    let usable = |l: &FrameLayer<'c>| sight.filter(|_| pictures).and_then(|sight| sharp.for_layer(l, sight));
     let back = invert(sharp.plane).unwrap_or(UNMOVED);
-    let layers = frame
+    let layers: Vec<_> = frame
         .layers
         .iter()
         .map(|item| {
-            item.map(&mut |l: &FrameLayer<'c>| match sharp.for_layer(l).filter(|_| pictures) {
+            item.map(&mut |l: &FrameLayer<'c>| match usable(l) {
                 Some(s) => {
                     let at = [1.0, 0.0, 0.0, 1.0, s.at.0 as f32, s.at.1 as f32];
                     let transform = if plane == sharp.plane { at } else { then(then(at, back), plane) };
@@ -301,12 +349,42 @@ pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6],
     let scaled = |v: u32| ((v as f32 * k).ceil() as u32).max(1);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (frame.revision, sharp.generation, plane.map(f32::to_bits), pictures).hash(&mut h);
+    // (which of the pictures show: the same frame in another sight may show others)
+    layers.iter().flat_map(Layered::leaves).for_each(|l| l.id.hash(&mut h));
     Frame {
         canvas: (scaled(frame.canvas.0), scaled(frame.canvas.1)),
         paper: frame.paper,
         paper_infinite: frame.paper_infinite,
         layers,
         selection,
+        revision: h.finish(),
+    }
+}
+
+/// The map scaling the canvas by `k` about its corner.
+pub(crate) fn scaling(k: f32) -> [f32; 6] {
+    [k, 0.0, 0.0, k, 0.0, 0.0]
+}
+
+/// `frame` carried into the plane scaling the canvas by `k`, under 1 (see `wide_area`): every map
+/// carried into it, each picture saying itself whether it takes the nearest pixel (see
+/// `Corners::said_nearest`), as those still scaled up past [`NEAREST_ABOVE`] there do.
+pub(crate) fn scaled_down<'c>(frame: &Frame<'c>, k: f32) -> Frame<'c> {
+    let plane = scaling(k);
+    let carried = |l: &FrameLayer<'c>| {
+        let transform = then(l.transform, plane);
+        FrameLayer { transform, nearest: l.nearest || past_nearest(transform), ..*l }
+    };
+    let layers = frame.layers.iter().map(|item| item.map(&mut |l: &FrameLayer<'c>| carried(l))).collect();
+    let scaled = |v: u32| ((v as f32 * k).ceil() as u32).max(1);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (frame.revision, k.to_bits(), "scaled down").hash(&mut h);
+    Frame {
+        canvas: (scaled(frame.canvas.0), scaled(frame.canvas.1)),
+        paper: frame.paper,
+        paper_infinite: frame.paper_infinite,
+        layers,
+        selection: frame.selection.map(|s| FrameSelection { transform: then(s.transform, plane), ..s }),
         revision: h.finish(),
     }
 }

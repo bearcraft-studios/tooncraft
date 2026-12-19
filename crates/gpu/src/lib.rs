@@ -9,8 +9,11 @@
 //! The composite covers the page and, past its edges, whatever of the layers reaches into the
 //! part of the plane the view shows: layers moved or scaled past the page show over the surround,
 //! the paper only on the page (or, an infinite paper, everywhere: the screen round the canvas then
-//! takes its colour in place of the surround and the grid). While there is a selection, the screen
-//! outside it is hatched over everything.
+//! takes its colour in place of the surround and the grid). Where the page and a page's size past
+//! each edge don't hold all that the view shows (layers laid out far from the page, the view off
+//! it or zoomed out over them), the composite covers what is in sight in place of round the page,
+//! made smaller as a view zoomed out shows it (see [`wide_area`]): nothing in sight is left out.
+//! While there is a selection, the screen outside it is hatched over everything.
 //!
 //! Groups are laid together in a scratch texture and then laid on as one: a masked group (a base
 //! and the layers clipped to it, its base alone in a second texture, laid on through its alpha) and
@@ -26,7 +29,7 @@
 //! picture, so that while it changes (a stroke, a drag) only it and what is over it are drawn
 //! again. The composite's own textures (its smaller copies, the groups' scratch textures, the
 //! copy under a blend mode, that picture) keep within [`COMPOSITE_BUDGET`]: the composite reaches
-//! no further past the page than they fit.
+//! no further past the page than they fit, and is made smaller where more than that shows.
 //!
 //! A symbol layer's frame laid out (see `tooncraft_engine::nested`) is composited first in a
 //! texture of its own, the frames inside it before it, and laid in place of its picture. These
@@ -74,8 +77,8 @@ pub use lost::{
     lost_device_call,
 };
 pub use sharp::{
-    SHARP_SEND_TILES, Sharp, SharpLayer, at_most_100, canvas_holds, draw_sharp, holds, holds_for, in_sight, let_go,
-    plane_for, resized,
+    SHARP_SEND_TILES, Sharp, SharpLayer, at_most_100, canvas_holds, canvas_holds_of, draw_sharp, holds, holds_for,
+    in_sight, let_go, plane_for, resized,
 };
 pub use smooth::Smoother;
 use stale::NewTextures;
@@ -131,7 +134,8 @@ pub fn nested_budget_for(total: Option<u64>) -> u64 {
 
 /// The most bytes the composite (with its smaller copies), the groups' scratch textures, the copy
 /// under a blend mode and the picture kept under the item changing take together: the composite
-/// reaches no further past the page than they fit (the page always whole, as the device allows).
+/// reaches no further past the page than they fit (the page always whole, as the device allows),
+/// and is made smaller where more than that shows (see [`wide_area`]).
 /// The most of [`composite_budget_for`], and the budget where the device's memory isn't known.
 pub const COMPOSITE_BUDGET: u64 = 768 << 20;
 
@@ -588,7 +592,8 @@ pub struct Area {
 /// zooms keep the composite.
 pub const AREA_STEP: f64 = 256.0;
 
-/// A composite for a view far off the page reaches this far past the view's edges (canvas pixels).
+/// A composite of what is in sight alone (see [`wide_area`]) reaches this far past the view's edges
+/// (its own pixels), so that small pans keep it.
 pub const FAR_MARGIN: f64 = 64.0;
 
 /// A composite made for a view of the plane holds what a view zoomed out this many times as far
@@ -622,11 +627,10 @@ impl Area {
 /// view needs and is no larger than four times that or the roomy one; else the roomy one
 /// (`roomy`: the area for the view zoomed out [`AREA_ROOM`] times, when it holds what is needed).
 /// Pans and pinches over layers reaching past the page then make the composite again now and then
-/// rather than at every step of the plane. A view far off the page (`need` without the page) has
-/// its own area alone: a roomier one would hold many times what it shows.
+/// rather than at every step of the plane.
 fn kept_area(kept: Option<(Area, (u32, u32))>, need: Area, roomy: Area, page: (u32, u32)) -> Area {
     let whole = Area { x: 0, y: 0, width: page.0, height: page.1 };
-    if need == whole || !need.holds(whole) {
+    if need == whole {
         return need;
     }
     let fresh = if roomy.holds(need) { roomy } else { need };
@@ -650,16 +654,9 @@ fn bounds_of(points: impl IntoIterator<Item = (f64, f64)>) -> Option<[f64; 4]> {
     })
 }
 
-/// Where the composite of `frame` reaches: the page (the canvas's size cut to `max_side`), and
-/// past it whatever the layers cover within the plane's part that `view` shows in a target of
-/// `target` pixels (taken in steps of [`AREA_STEP`]), at most a page's size beyond each edge and
-/// `max_side` across.
-pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_side: u32) -> Area {
-    let max_side = max_side.max(1);
-    let (pw, ph) = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
-    let page = Area { x: 0, y: 0, width: pw, height: ph };
-    let (pw, ph) = (f64::from(pw), f64::from(ph));
-    // where the layers reach
+/// Where the layers of `frame` reach on the canvas (`[x0, y0, x1, y1]`, canvas pixels): their painted
+/// tiles, and the symbol frames' areas, where their maps put them. None when nothing is painted.
+fn layers_reach(frame: &Frame<'_>) -> Option<[f64; 4]> {
     let corners = frame.leaves().into_iter().flat_map(|layer| {
         let b = match layer.nested {
             Some(n) => n.area,
@@ -673,26 +670,57 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
             (a * x + c * y + e, bb * x + d * y + f)
         })
     });
-    let Some(reach) = bounds_of(corners) else { return page };
-    if reach[0] >= 0.0 && reach[1] >= 0.0 && reach[2] <= pw && reach[3] <= ph {
-        return page;
-    }
-    // the part of the plane the target shows
+    bounds_of(corners)
+}
+
+/// The part of the plane (`[x0, y0, x1, y1]`, canvas pixels) a target of `target` pixels shows
+/// through `view`; none when the view folds the plane flat or isn't numbers.
+fn part_shown(view: ViewMap, target: (u32, u32)) -> Option<[f64; 4]> {
     let [va, vb, vc, vd, ve, vf] = view.map(f64::from);
     let det = va * vd - vb * vc;
     if !view.iter().all(|v| v.is_finite()) || det.abs() < 1e-12 {
-        return page;
+        return None;
     }
     let (tw, th) = (f64::from(target.0), f64::from(target.1));
     let back = |(sx, sy): (f64, f64)| {
         let (dx, dy) = (sx - ve, sy - vf);
         ((vd * dx - vc * dy) / det, (va * dy - vb * dx) / det)
     };
-    let Some(shown) = bounds_of([(0.0, 0.0), (tw, 0.0), (tw, th), (0.0, th)].map(back)) else { return page };
-    // a view showing none of the page (a camera gone far off it while playing, or the plane panned
-    // away): the part of it the layers reach, as large at most as round the page
+    bounds_of([(0.0, 0.0), (tw, 0.0), (tw, th), (0.0, th)].map(back))
+}
+
+/// What both of `a` and `b` (`[x0, y0, x1, y1]`) hold; none when that is nothing.
+fn both_hold(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    (r[0] < r[2] && r[1] < r[3]).then_some(r)
+}
+
+/// `r` (`[x0, y0, x1, y1]`) grown out to whole pixels; none when it is nothing, or more than an
+/// area's numbers hold.
+fn whole_pixels(r: [f64; 4]) -> Option<Area> {
+    let [x0, y0, x1, y1] = [r[0].floor(), r[1].floor(), r[2].ceil(), r[3].ceil()];
+    let most = f64::from(i32::MAX / 4);
+    let holds = [x0, y0, x1, y1].iter().all(|v| v.abs() <= most) && x0 < x1 && y0 < y1;
+    holds.then_some(Area { x: x0 as i32, y: y0 as i32, width: (x1 - x0) as u32, height: (y1 - y0) as u32 })
+}
+
+/// Where the composite of `frame` round the page reaches: the page (the canvas's size cut to
+/// `max_side`), and past it whatever the layers cover within the plane's part that `view` shows in
+/// a target of `target` pixels (taken in steps of [`AREA_STEP`]), at most a page's size beyond each
+/// edge and `max_side` across. Where that doesn't hold all that shows, see [`wide_area`].
+pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_side: u32) -> Area {
+    let max_side = max_side.max(1);
+    let (pw, ph) = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
+    let page = Area { x: 0, y: 0, width: pw, height: ph };
+    let (pw, ph) = (f64::from(pw), f64::from(ph));
+    let Some(reach) = layers_reach(frame) else { return page };
+    if reach[0] >= 0.0 && reach[1] >= 0.0 && reach[2] <= pw && reach[3] <= ph {
+        return page;
+    }
+    let Some(shown) = part_shown(view, target) else { return page };
+    // (none of the page in sight: what shows there isn't round it)
     if shown[2] <= 0.0 || shown[0] >= pw || shown[3] <= 0.0 || shown[1] >= ph {
-        return far_area(reach, shown, (pw, ph), tw * th, max_side).unwrap_or(page);
+        return page;
     }
     let down = |v: f64| (v / AREA_STEP).floor() * AREA_STEP;
     let up = |v: f64| (v / AREA_STEP).ceil() * AREA_STEP;
@@ -714,34 +742,77 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
     Area { x: -(left as i32), y: -(top as i32), width: (pw + left + right) as u32, height: (ph + top + bottom) as u32 }
 }
 
-/// [`composite_area`] for a view showing none of the page (`shown`, the part of the plane it
-/// shows; `reach`, where the layers reach): what the layers reach of it and of [`FAR_MARGIN`] round
-/// it, as many pixels at most as the page or the target (`target_px` pixels) holds, whichever is
-/// more (a view zoomed out far keeps its middle), and `max_side` across; none when they reach
-/// nothing there.
-fn far_area(reach: [f64; 4], shown: [f64; 4], (pw, ph): (f64, f64), target_px: f64, max_side: u32) -> Option<Area> {
-    // (cut to what an i32 holds with room: a picture laid everywhere reaches very far)
-    let room = f64::from(i32::MAX / 4);
-    let span = |lo: f64, hi: f64, s0: f64, s1: f64| -> Option<(f64, f64)> {
-        let (a, b) = (lo.max(s0 - FAR_MARGIN).max(-room).floor(), hi.min(s1 + FAR_MARGIN).min(room).ceil());
-        (!a.is_nan() && !b.is_nan() && a < b).then_some((a, b))
+/// How a frame is composited where the composite round the page would leave out some of what the
+/// view shows (see [`wide_area`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WideArea {
+    /// The pixels of the plane it is composited in to a canvas pixel, 1 at most.
+    pub scale: f32,
+    /// What the view shows of the frame, in that plane's pixels: an older composite made in the
+    /// plane serves while it holds this.
+    pub need: Area,
+    /// The part of that plane to composite in.
+    pub area: Area,
+}
+
+/// The composite `frame` needs in place of the one round the page ([`composite_area`] within
+/// `max_side` across) where that leaves out some of what `view` shows in a target of `target`
+/// pixels: layers farther than a page's size from it, a view showing none of it, or no room for
+/// them round it. None where the one round the page holds all of it.
+///
+/// It holds all that shows, whatever that takes: made at the canvas's pixels, or in a plane scaled
+/// down (in steps of √2) where the view is zoomed out to under half, of √2 to twice as many pixels
+/// each way as the screen shows it with (so that layers look as smooth as round the page, where
+/// the composite's smaller copies show), and scaled down further until it fits `device_side`
+/// across and the pixels of a square `max_side` a side. All the frame reaches when that is no more
+/// than the target's pixels or the page's (a pan then keeps it), else what shows of it and
+/// [`FAR_MARGIN`] round it.
+pub fn wide_area(
+    frame: &Frame<'_>,
+    view: ViewMap,
+    target: (u32, u32),
+    max_side: u32,
+    device_side: u32,
+) -> Option<WideArea> {
+    let shown = part_shown(view, target)?;
+    let (pw, ph) = (f64::from(frame.canvas.0.max(1)), f64::from(frame.canvas.1.max(1)));
+    let page = both_hold([0.0, 0.0, pw, ph], shown).map(|_| [0.0, 0.0, pw, ph]);
+    let all = match (layers_reach(frame), page) {
+        (Some(r), Some(p)) => [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[2]), r[3].max(p[3])],
+        (Some(r), None) => r,
+        (None, p) => p?,
     };
-    let (x0, x1) = span(reach[0], reach[2], shown[0], shown[2])?;
-    let (y0, y1) = span(reach[1], reach[3], shown[1], shown[3])?;
-    let (mut w, mut h) = (x1 - x0, y1 - y0);
-    let most = (pw * ph).max(target_px).max(1.0);
-    if w * h > most {
-        let k = (most / (w * h)).sqrt();
-        (w, h) = ((w * k).floor().max(1.0), (h * k).floor().max(1.0));
+    let sight = both_hold(all, shown)?;
+    if page.is_some()
+        && whole_pixels(sight).is_some_and(|sight| composite_area(frame, view, target, max_side).holds(sight))
+    {
+        return None;
     }
-    let side = f64::from(max_side.max(1));
-    (w, h) = (w.min(side), h.min(side));
-    // round the middle of what shows, within where they reach
-    let middle =
-        |lo: f64, hi: f64, len: f64, s0: f64, s1: f64| ((s0 + s1) / 2.0 - len / 2.0).floor().clamp(lo, hi - len);
-    let x = middle(x0, x1, w, shown[0], shown[2]);
-    let y = middle(y0, y1, h, shown[1], shown[3]);
-    Some(Area { x: x as i32, y: y as i32, width: w as u32, height: h as u32 })
+    let [a, b, c, d, ..] = view.map(f64::from);
+    let twice = 2.0 * (a * d - b * c).abs().sqrt();
+    let first = if twice >= 1.0 { 0 } else { (-2.0 * twice.log2()).ceil() as i32 };
+    let (device_side, most) = (device_side.max(1), u64::from(max_side.max(1)).pow(2));
+    let target_px = f64::from(target.0) * f64::from(target.1);
+    (first..first + 64).find_map(|n| {
+        let scale = 2.0f64.powf(-f64::from(n) / 2.0) as f32;
+        let k = f64::from(scale);
+        let [all, sight, shown] = [all, sight, shown].map(|r| r.map(|v| v * k));
+        let page_px = page.map_or(0.0, |_| pw * k * ph * k);
+        let side = f64::from(device_side);
+        let (w, h) = (all[2] - all[0], all[3] - all[1]);
+        let roomy = if w * h <= target_px.max(page_px).min(most as f64) && w < side && h < side {
+            all
+        } else {
+            let round = [shown[0] - FAR_MARGIN, shown[1] - FAR_MARGIN, shown[2] + FAR_MARGIN, shown[3] + FAR_MARGIN];
+            both_hold(all, round)?
+        };
+        // (from a whole step of the smaller copies on, so that they fall the same wherever it begins)
+        let step = |v: f64| (v / 8.0).floor() * 8.0;
+        let roomy = [step(roomy[0]), step(roomy[1]), roomy[2], roomy[3]];
+        let (need, area) = (whole_pixels(sight)?, whole_pixels(roomy)?);
+        let fits = area.width <= device_side && area.height <= device_side && area.pixels() <= most;
+        fits.then_some(WideArea { scale, need, area })
+    })
 }
 
 #[repr(C)]
@@ -1769,8 +1840,9 @@ pub struct Renderer {
     sharp_spare: Vec<LayerTex>,
     /// The most tiles [`Renderer::sync_layer`] sends, while sending sharp pictures.
     tile_allowance: Option<usize>,
-    /// Whether the frame being composited was carried into a sharp plane: each of its pictures
-    /// says itself whether it takes the nearest pixel (see [`Corners::said_nearest`]).
+    /// Whether the frame being composited was carried into a sharp plane, or one scaled down (see
+    /// [`wide_area`]): each of its pictures says itself whether it takes the nearest pixel (see
+    /// [`Corners::said_nearest`]).
     in_sharp_plane: bool,
     sampler: wgpu::Sampler,
     /// Bound in place of a picture where none is read (the paper).
@@ -2535,18 +2607,59 @@ impl Renderer {
         if let Some(sharp) = self.sharp.clone()
             && let Some((plane, area, pictures)) = sharp::engage(&sharp, frame, view, target_size)
         {
-            let planed = sharp::in_plane(frame, &sharp, plane, pictures);
+            let sight = sharp::in_sight(view, target_size);
+            let planed = sharp::in_plane(frame, &sharp, plane, pictures, sight);
             let view = sharp::view_in(view, plane);
             self.in_sharp_plane = true;
-            let done = self.render_in(device, queue, &planed, target, target_size, view, surround, area);
+            let done = match area {
+                Some(_) => self.render_in(device, queue, &planed, target, target_size, view, surround, area),
+                None => self.render_whole(device, queue, &planed, target, target_size, view, surround),
+            };
             self.in_sharp_plane = false;
             return done;
         }
-        self.render_in(device, queue, frame, target, target_size, view, surround, None)
+        self.render_whole(device, queue, frame, target, target_size, view, surround)
+    }
+
+    /// As [`Renderer::render`], composited round the page while that holds all that the view shows,
+    /// else over what it shows, in a plane scaled down when the view is zoomed out far (see
+    /// [`wide_area`]).
+    fn render_whole(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &Frame<'_>,
+        target: &wgpu::TextureView,
+        target_size: (u32, u32),
+        view: ViewMap,
+        surround: [f32; 4],
+    ) -> wgpu::CommandBuffer {
+        let device_side = device.limits().max_texture_dimension_2d;
+        // (the room there is when it is laid in turns: whether it will be isn't known yet)
+        let side = composite_side(frame, device_side, true, self.composite_budget);
+        let Some(wide) = wide_area(frame, view, target_size, side, device_side) else {
+            return self.render_in(device, queue, frame, target, target_size, view, surround, None);
+        };
+        let kept_in = |canvas: Option<&CanvasTex>, page: (u32, u32)| {
+            let kept = canvas.filter(|c| c.page == (page.0.max(1), page.1.max(1)) && c.area.holds(wide.need));
+            let most = (4 * wide.area.pixels()).min(u64::from(side).pow(2).max(wide.area.pixels()));
+            kept.map(|c| c.area).filter(|a| a.pixels() <= most).unwrap_or(wide.area)
+        };
+        if wide.scale >= 1.0 {
+            let area = kept_in(self.canvas.as_ref(), frame.canvas);
+            return self.render_in(device, queue, frame, target, target_size, view, surround, Some(area));
+        }
+        let planed = sharp::scaled_down(frame, wide.scale);
+        let area = kept_in(self.canvas.as_ref(), planed.canvas);
+        let view = sharp::view_in(view, sharp::scaling(wide.scale));
+        let said = std::mem::replace(&mut self.in_sharp_plane, true);
+        let done = self.render_in(device, queue, &planed, target, target_size, view, surround, Some(area));
+        self.in_sharp_plane = said;
+        done
     }
 
     /// As [`Renderer::render`], composited over `in_plane` (in a frame carried into a sharp plane:
-    /// its part in sight) when given.
+    /// its part in sight; see [`wide_area`] too) when given, else round the page.
     #[allow(clippy::too_many_arguments)]
     fn render_in(
         &mut self,
@@ -2651,7 +2764,8 @@ impl Renderer {
                 // what lies under the item changing kept as one picture while it fits the budget
                 // (not while symbol frames were composited again: their numbers stay)
                 let most = device.limits().max_texture_dimension_2d;
-                let keeps = !made && composite_side(frame, most, true, self.composite_budget) >= wanted.0.max(wanted.1);
+                let side = composite_side(frame, most, true, self.composite_budget);
+                let keeps = !made && u64::from(wanted.0) * u64::from(wanted.1) <= u64::from(side).pow(2);
                 self.compose(device, queue, &mut encoder, frame, &corners, keeps);
                 self.composed = Some(frame.revision);
                 self.turns = 1;
@@ -4660,27 +4774,35 @@ mod tests {
         assert_eq!(composite_area(&f, FAR, (1000, 1000), 2000), Area { x: -500, y: -600, width: 2000, height: 1800 });
     }
 
-    /// A view showing none of the page (a camera flown far off it, followed while playing): the
-    /// area is where the view shows what the layers reach there, so they show; at most three pages
-    /// each way (as round the page) round the middle of what shows, and the largest texture;
-    /// nothing reaching there, the page.
+    /// A view showing none of the page (a camera flown far off it, followed while playing, or the
+    /// canvas panned away): the composite is where the view shows what the layers reach there, so
+    /// they show; zoomed out, all of it in a smaller plane; nothing reaching there, the page.
     #[test]
     fn a_view_far_off_the_page_has_the_area_where_it_shows_the_layers() {
+        let page = Area { x: 0, y: 0, width: 1000, height: 600 };
         // a dot in the tile at (0..64, 0..64), moved 6000 left and 1500 down; one on the page
         let ink = painted(1000, 600, 0, 0);
         let f = frame((1000, 600), &[(&ink, [1.0, 0.0, 0.0, 1.0, -6000.0, 1500.0]), (&ink, UNMOVED)]);
         // 1:1 on a 1000 × 1000 target, showing (-6400..-5400, 1200..2200)
         let camera = [1.0, 0.0, 0.0, 1.0, 6400.0, -1200.0];
-        let a = composite_area(&f, camera, (1000, 1000), 8192);
-        assert!(a.holds(Area { x: -6000, y: 1500, width: 64, height: 64 }), "{a:?}");
+        let w = wide_area(&f, camera, (1000, 1000), 8192, 8192).unwrap();
+        assert!(w.area.holds(Area { x: -6000, y: 1500, width: 64, height: 64 }), "{w:?}");
         // (where the two reach together, -6000..64 by 0..1564, within the view and its margin)
-        assert_eq!(a, Area { x: -6000, y: 1136, width: 664, height: 428 });
-        // the view a little off: only what it shows of them
+        let want = WideArea {
+            scale: 1.0,
+            need: Area { x: -6000, y: 1200, width: 600, height: 364 },
+            area: Area { x: -6000, y: 1136, width: 664, height: 428 },
+        };
+        assert_eq!(w, want);
+        // the view a little off, showing none of them: the page's composite
         let off = [1.0, 0.0, 0.0, 1.0, 8000.0, -1200.0];
-        assert_eq!(composite_area(&f, off, (1000, 1000), 8192), Area { x: 0, y: 0, width: 1000, height: 600 });
-        // a picture scaled ten times far off, a view a twentieth of the size showing (-25000..-5000,
-        // -10000..10000): as many pixels as the target holds (more than the page) round the middle
-        // of what shows, cut to the largest texture
+        assert_eq!(wide_area(&f, off, (1000, 1000), 8192, 8192), None);
+        assert_eq!(composite_area(&f, off, (1000, 1000), 8192), page);
+        // over the page, the dot far off it out of sight: the page's composite too
+        let over = [1.0, 0.0, 0.0, 1.0, 0.0, 200.0];
+        assert_eq!(wide_area(&f, over, (1000, 1000), 8192, 8192), None);
+        // a picture scaled ten times far off (-20000..-10000 by -3000..3000), a view a twentieth of
+        // the size showing all of it: all of it, at a scale of 2^-3.5, under twice the view's
         let mut big = Raster::new(1000, 600);
         for (x, y) in [(0, 0), (999, 599)] {
             if let Some(t) = big.tile_mut(x / TILE, y / TILE) {
@@ -4688,17 +4810,23 @@ mod tests {
             }
         }
         let f = frame((1000, 600), &[(&big, [10.0, 0.0, 0.0, 10.0, -20000.0, -3000.0])]);
-        let wide = [0.05, 0.0, 0.0, 0.05, 1250.0, 500.0];
-        assert_eq!(composite_area(&f, wide, (1000, 1000), 8192), Area { x: -15645, y: -387, width: 1290, height: 774 });
-        assert_eq!(composite_area(&f, wide, (1000, 1000), 1000), Area { x: -15500, y: -387, width: 1000, height: 774 });
+        let small = [0.05, 0.0, 0.0, 0.05, 1250.0, 500.0];
+        let w = wide_area(&f, small, (1000, 1000), 8192, 8192).unwrap();
+        assert!((w.scale - 2.0f32.powf(-3.5)).abs() < 1e-6, "{w:?}");
+        assert_eq!(w.area, Area { x: -1768, y: -272, width: 885, height: 538 });
+        assert!(w.area.holds(w.need), "{w:?}");
+        // the device's textures 500 across: all of it still, smaller
+        let w = wide_area(&f, small, (1000, 1000), 8192, 500).unwrap();
+        assert!((w.scale - 2.0f32.powf(-4.5)).abs() < 1e-6 && w.area.width <= 500, "{w:?}");
+        assert!(f64::from(w.area.width) >= 10000.0 * f64::from(w.scale), "{w:?}");
     }
 
     /// A camera far off a 1920 × 1080 page among layers reaching over many pages, played on a
     /// 2560 × 1600 screen at 121 % (a tablet's composite there took 267 MB, some twenty times what
     /// the page's takes, for reaching up to three pages each way and keeping a roomier one): the
     /// composite holds what the view shows of them and no more than the view and a margin of
-    /// [`FAR_MARGIN`] round it, and no roomier or older composite is kept for it; zoomed out to a
-    /// quarter, no more pixels than the screen holds, round the middle of what shows.
+    /// [`FAR_MARGIN`] round it; zoomed out to a quarter, all of it at half the canvas's pixels, no
+    /// more than twice as many as the screen holds each way and the margin.
     #[test]
     fn a_far_views_composite_is_no_larger_than_the_view_and_its_margin() {
         // a picture scaled ten times, reaching over -30000..-10000 by -5000..5000
@@ -4710,40 +4838,109 @@ mod tests {
         }
         let f = frame((1920, 1080), &[(&big, [10.0, 0.0, 0.0, 10.0, -30000.0, -5000.0])]);
         let (tw, th) = (2560u32, 1600u32);
-        let page = Area { x: 0, y: 0, width: 1920, height: 1080 };
         let looking_at = |z: f32, (cx, cy): (f32, f32)| -> ViewMap {
             [z, 0.0, 0.0, z, tw as f32 / 2.0 - z * cx, th as f32 / 2.0 - z * cy]
         };
-        for (z, at) in [(1.21, (-20000.0, 0.0)), (1.21, (-12345.0, 2222.0)), (2.0, (-29000.0, -4500.0))] {
+        for (z, at, scale) in [
+            (1.21, (-20000.0, 0.0), 1.0),
+            (1.21, (-12345.0, 2222.0), 1.0),
+            (2.0, (-29000.0, -4500.0), 1.0),
+            (0.25, (-20000.0, 0.0), 0.5),
+        ] {
             let view = looking_at(z, at);
             let (vw, vh) = (f64::from(tw) / f64::from(z), f64::from(th) / f64::from(z));
             let shows = |x: f64, y: f64| {
                 let (x0, y0) = (f64::from(at.0) - vw / 2.0, f64::from(at.1) - vh / 2.0);
                 (x0 + x * vw, y0 + y * vh)
             };
-            let a = composite_area(&f, view, (tw, th), 8192);
+            let w = wide_area(&f, view, (tw, th), 8192, 8192).unwrap();
+            assert_eq!(w.scale, scale, "{z} {at:?}");
             // what shows of the picture is in it: the view's corners, within the picture
-            for (u, v) in [(0.02, 0.02), (0.98, 0.02), (0.98, 0.98), (0.02, 0.98)] {
+            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
                 let (x, y) = shows(u, v);
-                let (x, y) = (x.clamp(-30000.0, -10001.0), y.clamp(-5000.0, 4999.0));
-                assert!(a.holds(Area { x: x as i32, y: y as i32, width: 1, height: 1 }), "{z} {at:?}: {a:?}");
+                let k = f64::from(scale);
+                let (x, y) = (x.clamp(-30000.0, -10001.0) * k, y.clamp(-5000.0, 4999.0) * k);
+                assert!(w.area.holds(Area { x: x as i32, y: y as i32, width: 1, height: 1 }), "{z} {at:?}: {w:?}");
             }
-            let most = (vw + 2.0 * FAR_MARGIN + 2.0) * (vh + 2.0 * FAR_MARGIN + 2.0);
-            assert!(a.pixels() as f64 <= most, "{z} {at:?}: {a:?} ({} px against {most:.0})", a.pixels());
-            // neither a roomier one nor the last, larger, is kept for it
-            let roomy = composite_area(&f, widened(view, (tw, th), AREA_ROOM), (tw, th), 8192);
-            assert!(roomy.pixels() > a.pixels());
-            assert_eq!(kept_area(None, a, roomy, (1920, 1080)), a);
-            assert_eq!(kept_area(Some((roomy, (1920, 1080))), a, roomy, (1920, 1080)), a);
+            let side = |v: f64| v * f64::from(scale) + 2.0 * FAR_MARGIN + 10.0;
+            let most = side(vw) * side(vh);
+            assert!(w.area.pixels() as f64 <= most, "{z} {at:?}: {w:?} ({} px against {most:.0})", w.area.pixels());
         }
-        // zoomed out to a quarter (the view 10240 × 6400): the screen's pixels at most, round the
-        // middle
-        let a = composite_area(&f, looking_at(0.25, (-20000.0, 0.0)), (tw, th), 8192);
-        assert!(a.pixels() <= u64::from(tw) * u64::from(th), "{a:?}");
-        assert!(a.holds(Area { x: -20000, y: 0, width: 1, height: 1 }), "{a:?}");
-        // back over the page: round the page as before (the far rule not taken)
-        let a = composite_area(&f, looking_at(1.21, (960.0, 540.0)), (tw, th), 8192);
-        assert!(a.holds(page), "{a:?}");
+        // back over the page: round the page as before
+        let page = Area { x: 0, y: 0, width: 1920, height: 1080 };
+        let over = looking_at(1.21, (960.0, 540.0));
+        assert_eq!(wide_area(&f, over, (tw, th), 8192, 8192), None);
+        assert!(composite_area(&f, over, (tw, th), 8192).holds(page));
+    }
+
+    /// Whatever the layers, the view and the room: what the view shows of the page and the layers
+    /// lies in the composite, the one round the page or the wide one, which keeps within the
+    /// device's textures and the room given, and (given room) has more pixels than the screen
+    /// shows it with.
+    #[test]
+    fn the_composite_holds_all_that_shows_wherever_the_layers_lie() {
+        // (numbers drawn by a small generator, the same every run)
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |lo: f64, hi: f64| -> f64 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            lo + (hi - lo) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let (mut round, mut wide, mut small) = (0, 0, 0);
+        for case in 0..4000 {
+            let canvas = (next(64.0, 4000.0) as u32, next(64.0, 4000.0) as u32);
+            let target = (next(300.0, 2600.0) as u32, next(300.0, 2600.0) as u32);
+            let ink = painted(canvas.0, canvas.1, (next(0.0, 1.0) * f64::from(canvas.0 - 1)) as u32, 0);
+            let far = if next(0.0, 1.0) < 0.5 { 800.0 } else { 20000.0 };
+            let mut map = || {
+                let (s, t) = (2.0f64.powf(next(-3.0, 3.0)), next(-0.3, 0.3));
+                let (sin, cos) = (t.sin() * s, t.cos() * s);
+                [cos, sin, -sin, cos, next(-far, far), next(-far, far)].map(|v| v as f32)
+            };
+            let f = frame(canvas, &[(&ink, map()), (&ink, map()), (&ink, map())]);
+            let z = 2.0f64.powf(next(-5.0, 2.0)) as f32;
+            let at = (next(-far, far) as f32, next(-far, far) as f32);
+            let view = [z, 0.0, 0.0, z, target.0 as f32 / 2.0 - z * at.0, target.1 as f32 / 2.0 - z * at.1];
+            let device = 8192u32;
+            let side = (next(1000.0, 8192.0) as u32).max(canvas.0).max(canvas.1);
+            // what shows of the page and of the layers
+            let shown = part_shown(view, target).unwrap();
+            let page = both_hold([0.0, 0.0, f64::from(canvas.0), f64::from(canvas.1)], shown);
+            let ink_shows = layers_reach(&f).and_then(|r| both_hold(r, shown));
+            let parts = [page, ink_shows.filter(|_| page.is_none())];
+            let held = |area: Area, k: f64| {
+                parts.iter().flatten().all(|p| whole_pixels(p.map(|v| v * k)).is_some_and(|p| area.holds(p)))
+            };
+            match wide_area(&f, view, target, side, device) {
+                None => {
+                    round += 1;
+                    let a = composite_area(&f, view, target, side);
+                    assert!(held(a, 1.0), "{case}: {a:?} holds {parts:?}");
+                    if let Some(r) = ink_shows.and_then(whole_pixels) {
+                        assert!(page.is_none() || a.holds(r), "{case}: {a:?} holds the layers' {r:?}");
+                    }
+                }
+                Some(w) => {
+                    wide += 1;
+                    small += usize::from(w.scale < 1.0);
+                    let k = f64::from(w.scale);
+                    assert!(w.area.holds(w.need) && held(w.area, k), "{case}: {w:?} holds {parts:?}");
+                    if let Some(r) = ink_shows.map(|r| r.map(|v| v * k)).and_then(whole_pixels) {
+                        assert!(w.area.holds(r), "{case}: {w:?} holds the layers' {r:?}");
+                    }
+                    assert!(w.area.width <= device && w.area.height <= device, "{case}: {w:?}");
+                    assert!(w.area.pixels() <= u64::from(side).pow(2), "{case}: {w:?} in {side}");
+                    // sharper than the screen shows it, where there is room for that
+                    let wants = 4 * u64::from(target.0 + 128) * u64::from(target.1 + 128);
+                    let room = wants.min(16 << 20) == wants && u64::from(side).pow(2) >= wants;
+                    let sharp = w.scale >= 1.0 || w.scale > 1.41 * z;
+                    assert!(sharp || !room, "{case}: {w:?} at {z} in {side}");
+                }
+            }
+        }
+        println!("{round} round the page, {wide} wide ({small} of them scaled down)");
+        assert!(round > 200 && wide > 1000 && small > 500, "{round} {wide} {small}");
     }
 
     /// As a tablet's log had it: a configure refused for the GPU not coming idle is tried again at

@@ -328,6 +328,71 @@ fn a_vector_layer_scaled_down_settles_smooth_at_100_percent_through_the_apps_fra
     }
 }
 
+/// Scaled vector layers laid out far from the page still show once their smoother pictures come, at
+/// 100 % and zoomed out: those pictures held the page and a page's size past each edge of it and no
+/// more, so a layer farther off was gone as soon as its own came.
+#[test]
+fn scaled_vector_layers_far_from_the_page_still_show_once_settled() {
+    use tooncraft_engine::transform::Transform;
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (512, 512);
+    let mut p = Project::new("far", 256, 256, 24);
+    let mut row = p.new_animation_layer("Row");
+    let mut d = p.new_drawing(1, 1);
+    // 100 × 100 squares at half size: 50 across at x 900 and, partly a page's size from the page
+    // and partly farther, at x 490 (the page ends at 256, a page's size past it at 512)
+    for (i, x) in [900.0, 490.0].into_iter().enumerate() {
+        let mut l = p.new_vector_layer(&format!("Square {i}"));
+        l.vector = Some(VectorArt { shapes: vec![quad(0.0, 0.0, 100.0, 100.0, 0xCC2020)] });
+        l.transform = Transform {
+            position: Vec2::new(x, 100.0),
+            scale: Vec2::new(0.5, 0.5),
+            pivot: Some(Vec2::ZERO),
+            auto_pivot: false,
+            ..Transform::default()
+        };
+        l.redraw();
+        d.layers.push(l);
+    }
+    row.drawings = vec![d];
+    p.scenes[0].layers = vec![row];
+    let mut cut = Vec::new();
+    for zoom in [1.0f32, 0.4] {
+        let s = session_at(p.clone(), size, zoom);
+        // the plane's (700, 128) in the middle
+        s.with(|st| {
+            let pan = Vec2::new((128.0 - 700.0) * zoom, 0.0);
+            st.editor.gesture(Vec2::new(256.0, 256.0), pan, 1.0, 0.0);
+        });
+        let m = s.view_map();
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let out = target(&gpu, size);
+        // how many pixels of the squares' middle row show ink, within each
+        let across = |px: &[u8], x: f32| {
+            let y = (m[3] * 125.0 + m[5]) as u32;
+            let (from, to) = ((m[0] * x + m[4]) as u32, (m[0] * (x + 50.0) + m[4]) as u32);
+            // (red against the grey round the page, dark or light)
+            let red = |x: u32| {
+                let at = ((y * size.0 + x) * 4) as usize;
+                px[at].saturating_sub(px[at + 1]) > 100
+            };
+            (from..to).filter(|x| red(*x)).count()
+        };
+        frame(&s, &gpu, &mut r, &out, size);
+        let px = read_texture(&gpu, &out, size.0, size.1).unwrap();
+        let first = [across(&px, 900.0), across(&px, 490.0)];
+        until_settled(&s, &gpu, &mut r, &out, size);
+        let px = read_texture(&gpu, &out, size.0, size.1).unwrap();
+        let settled = [across(&px, 900.0), across(&px, 490.0)];
+        println!("at {zoom}: {first:?} pixels across the squares at first, {settled:?} settled");
+        let wants = (50.0 * zoom) as usize - 2;
+        if first.iter().chain(&settled).any(|n| *n < wants) {
+            cut.push(format!("at {zoom}: {first:?} at first, {settled:?} settled, of {wants}"));
+        }
+    }
+    assert!(cut.is_empty(), "the squares cut or gone: {cut:?}");
+}
+
 /// A tester's vector strokes flickered past 100 %: while one was drawn, frame after frame showed
 /// the layer without it. A layer's picture runs ahead of its shapes while a stroke is under way
 /// (the stroke becomes a shape when the pen lifts), and the sharp picture drawn from its shapes was
@@ -379,6 +444,62 @@ fn a_vector_stroke_under_way_past_100_percent_shows_on_every_frame() {
     eprintln!("a line held under way at 200 %: {without} of {frames} frames without it");
     assert_eq!(without, 0, "frames showing the layer without the line under way");
     assert!(red(&after, 175.0, 100.0) < 128 && red(&after, 40.0, 40.0) < 128, "the line and the square, lifted");
+}
+
+/// A tester drew round a page of one pixel, zoomed in on it: while the pen was down the canvas
+/// showed only the page and a pixel past each edge of it, everything drawn farther off gone until
+/// the pen lifted (the composite reached a page's size past the page and no more, and while a
+/// stroke is under way past 100 % its layer's sharp picture, which held all of it, is left out).
+/// Every frame while a line is drawn shows the line and the shape farther off, the page in sight.
+#[test]
+fn a_vector_stroke_round_a_tiny_page_shows_past_it_while_it_is_drawn() {
+    use tooncraft_engine::brush::BrushMode;
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (512, 512);
+    // the page, and a shape three pixels off it
+    let p = vector_project((1, 1), &[([-4.0, -4.0, -2.0, -2.0], 0xFF0000)]);
+    let s = session_at(p, size, 50.0);
+    assert!(s.open_brush_editor());
+    s.with(|st| st.editor.edit_brush(|b| b.working.mode = BrushMode::VectorStroke));
+    s.close_brush_editor(true);
+    s.with(|st| {
+        st.editor.set_colour(Rgba::from_rgb_hex(0xFF0000));
+        st.editor.set_brush_size_px(1.0);
+    });
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, size);
+    until_settled(&s, &gpu, &mut r, &out, size);
+    let m = s.view_map();
+    assert!((m[0] - 50.0).abs() < 1e-2 && m[1] == 0.0, "the view at 5000 %: {m:?}");
+    let screen = |x: f32, y: f32| Vec2::new(m[0] * x + m[4], m[3] * y + m[5]);
+    // (red against the grey round the page)
+    let inked = |px: &[u8], x: f32, y: f32| {
+        let p = screen(x, y);
+        let at = ((p.y as u32 * size.0 + p.x as u32) * 4) as usize;
+        px[at].saturating_sub(px[at + 1]) > 100
+    };
+    let shape = (-3.0, -3.0);
+    // a line two pixels under the page, from well left of it to well right, a frame a sample
+    s.with(|st| assert!(st.editor.stroke_begin(screen(-3.5, 3.5), 1.0)));
+    let (mut frames, mut without) = (0, Vec::new());
+    for i in 1..=32 {
+        let x = -3.5 + i as f32 * 0.25;
+        s.with(|st| st.editor.stroke_to(screen(x, 3.5), 1.0));
+        frame(&s, &gpu, &mut r, &out, size);
+        let px = read_texture(&gpu, &out, size.0, size.1).unwrap();
+        frames += 1;
+        // (what was laid two pixels behind the pen, past where smoothing holds it back)
+        let line = i < 12 || inked(&px, x - 2.0, 3.5);
+        if !line || !inked(&px, shape.0, shape.1) {
+            without.push(i);
+        }
+    }
+    s.with(|st| st.editor.stroke_end());
+    until_settled(&s, &gpu, &mut r, &out, size);
+    let after = read_texture(&gpu, &out, size.0, size.1).unwrap();
+    println!("a line drawn under a page of one pixel: {} of {frames} frames cut: {without:?}", without.len());
+    assert!(inked(&after, 0.5, 3.5) && inked(&after, shape.0, shape.1), "the line and the shape, lifted");
+    assert!(without.is_empty(), "frames without the line or the shape: {without:?} of {frames}");
 }
 
 /// A tester's vector strokes flickered: as one lifted, the shapes it merged into vanished for a few

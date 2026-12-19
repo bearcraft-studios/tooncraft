@@ -26,6 +26,8 @@ struct Job {
     art: VectorArt,
     stamp: u64,
     transform: [f32; 6],
+    /// The part of the canvas its picture is to hold.
+    holds: [f32; 4],
 }
 
 /// A batch being drawn on the worker.
@@ -77,13 +79,8 @@ fn vector_layers(editor: &Editor) -> HashMap<u64, (&VectorArt, u64)> {
     out
 }
 
-/// `jobs` drawn in `plane` over `holds` on a worker, each sent when drawn, until `stop`.
-fn draw_away(
-    jobs: Vec<Job>,
-    plane: [f32; 6],
-    holds: [f32; 4],
-    stop: Arc<AtomicBool>,
-) -> Option<mpsc::Receiver<(u64, SharpLayer)>> {
+/// `jobs` drawn in `plane` on a worker, each sent when drawn, until `stop`.
+fn draw_away(jobs: Vec<Job>, plane: [f32; 6], stop: Arc<AtomicBool>) -> Option<mpsc::Receiver<(u64, SharpLayer)>> {
     let (send, drawn) = mpsc::channel();
     std::thread::Builder::new()
         .name("sharp vectors".into())
@@ -92,7 +89,7 @@ fn draw_away(
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                let s = gpu::draw_sharp(&job.art, job.transform, job.stamp, plane, holds);
+                let s = gpu::draw_sharp(&job.art, job.transform, job.stamp, plane, job.holds);
                 if send.send((job.id, s)).is_err() {
                     return;
                 }
@@ -119,7 +116,8 @@ impl SharpVectors {
     pub(crate) fn step(&mut self, editor: &Editor, shown: &[Shown], view: [f32; 6]) -> Option<Arc<Sharp>> {
         let still = !editor.playing();
         // past 100 %: the view's plane over the part in sight; at 100 % or less: the canvas's own,
-        // over all a composite reaches, for the vector layers placed scaled or turned
+        // over all a composite round the page reaches (a layer laid out farther off: where it
+        // lies), for the vector layers placed scaled or turned
         let in_canvas = still && gpu::at_most_100(view);
         let found = match gpu::plane_for(view).filter(|_| still) {
             Some(plane) => gpu::holds_for(view, self.target)
@@ -178,7 +176,12 @@ impl SharpVectors {
             .iter()
             .filter(|(_, stamp, _)| !standing_in(*stamp))
             .filter(|(id, stamp, t)| done.get(id).is_none_or(|s| s.stamp != *stamp || s.transform != *t))
-            .filter_map(|&(id, stamp, transform)| Some(Job { id, art: arts.get(&id)?.0.clone(), stamp, transform }))
+            .filter_map(|&(id, stamp, transform)| {
+                let art = arts.get(&id)?.0.clone();
+                let canvas = editor.canvas_size();
+                let holds = if in_canvas { gpu::canvas_holds_of(&art, transform, canvas) } else { holds };
+                Some(Job { id, art, stamp, transform, holds })
+            })
             .collect();
         if jobs.is_empty() {
             if kept.is_some() && done.len() != before {
@@ -190,7 +193,7 @@ impl SharpVectors {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let left = jobs.len();
-        if let Some(drawn) = draw_away(jobs, plane, holds, stop.clone()) {
+        if let Some(drawn) = draw_away(jobs, plane, stop.clone()) {
             self.making = Some(Making { plane, holds, stop, drawn, left, done });
         }
         self.shown.clone()
