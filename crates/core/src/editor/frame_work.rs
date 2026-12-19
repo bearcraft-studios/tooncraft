@@ -104,6 +104,12 @@ impl FrameWork {
         self.revision
     }
 
+    /// Whether anything of the frame is made away from the session: it shows the session as it was
+    /// when the work was taken, not what came meanwhile.
+    pub(crate) fn makes_any(&self) -> bool {
+        self.pictures.is_some() || self.liquify.is_some() || self.lift.is_some()
+    }
+
     /// Whether it makes pictures (else the last frame's are all there for it).
     #[cfg(test)]
     pub(crate) fn makes_pictures(&self) -> bool {

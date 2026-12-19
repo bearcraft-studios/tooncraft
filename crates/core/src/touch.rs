@@ -225,9 +225,14 @@ pub struct Touches {
 }
 
 impl Touches {
-    /// The strokes' lines in the log end with what `lag` (the session's) makes of them.
-    pub(crate) fn watch_lag(&mut self, lag: std::sync::Arc<parking_lot::Mutex<crate::applog::stroke_lag::StrokeLag>>) {
-        self.log.watch_lag(lag);
+    /// The strokes' lines in the log end with what `lag` (the session's, whose clock began at
+    /// `clock`) makes of them.
+    pub(crate) fn watch_lag(
+        &mut self,
+        lag: std::sync::Arc<parking_lot::Mutex<crate::applog::stroke_lag::StrokeLag>>,
+        clock: std::time::Instant,
+    ) {
+        self.log.watch_lag(lag, clock);
     }
 
     /// Takes one event; returns what it did beyond drawing and moving the canvas.

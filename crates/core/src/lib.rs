@@ -1459,8 +1459,12 @@ impl Shared {
         on_screen: Option<applog::on_screen::OnScreen>,
     ) {
         self.drawn_opens.store(g.opens, std::sync::atomic::Ordering::Release);
-        // (the stroke under way's samples it shows, and its time from gathering to shown)
-        self.stroke_lag.lock().shown(self.now(), g.began.elapsed(), on_screen);
+        // (the stroke under way's samples it shows, and its time from gathering to shown; the end
+        // of one whose pen has lifted, told where it took long)
+        let late = self.stroke_lag.lock().shown(self.now(), g.began.elapsed(), on_screen);
+        if let Some(ms) = late {
+            applog::input::end_showed_late(ms);
+        }
         *self.last_frame.lock() = FrameTimes { held: g.took, worked: g.worked, drawn };
         let line = self.slow.lock().look(g.took, drawn, g);
         if let Some(line) = line {
@@ -1611,10 +1615,23 @@ impl Session {
                 pointer_held(&self.shared, st, now, (now, age), event)
             });
         }
+        // (a lift: how much of its stroke is still to be laid, for the stroke's line)
+        let moves = &self.shared.moves;
+        let lift = event.phase == Phase::Up;
+        let queued = if lift { moves.lock().iter().filter(|(e, ..)| e.id == event.id).count() } else { 0 };
         let outcome = self.with(|st| {
+            let queued = queued + st.editor.samples_unlaid();
             // (after the moves before it, those waiting for the frame too)
             take_moves(&self.shared, st);
-            pointer_held(&self.shared, st, now, (now, age), event)
+            if lift {
+                self.shared.stroke_lag.lock().lifting(event.id, now, queued);
+            }
+            let outcome = pointer_held(&self.shared, st, now, (now, age), event);
+            // (a lift that left nothing to show: no frame comes for it)
+            if lift && st.drawn == st.editor.revision() {
+                self.shared.stroke_lag.lock().nothing_to_show();
+            }
+            outcome
         });
         applog::touch_ring::write_wanted();
         outcome
@@ -1657,7 +1674,7 @@ impl Session {
             Some((g, _)) => g,
             None => {
                 let mut st = self.shared.state.lock();
-                self.shared.stroke_lag.lock().gathered();
+                self.shared.stroke_lag.lock().gathered(st.editor.samples_unlaid(), false);
                 gather(&mut st, time)
             }
         };
@@ -2197,7 +2214,10 @@ pub(crate) fn gather_away(shared: &Shared, time: f32, ok: impl Fn(&State) -> boo
         }
         // (the moves that came meanwhile first: the frame shows where they went)
         take_moves(shared, &mut st);
-        st.editor.frame_work()
+        let work = st.editor.frame_work();
+        // (what is made of it away from the session shows the stroke's samples laid so far)
+        shared.stroke_lag.lock().gathering(st.editor.samples_unlaid());
+        work
     };
     let taken = started.elapsed();
     let working = Instant::now();
@@ -2208,8 +2228,9 @@ pub(crate) fn gather_away(shared: &Shared, time: f32, ok: impl Fn(&State) -> boo
         return None;
     }
     let revision = work.revision();
-    // (the stroke's samples taken in so far are the frame's)
-    shared.stroke_lag.lock().gathered();
+    // (the stroke's samples laid so far are the frame's, or those laid as its pictures' making
+    // began)
+    shared.stroke_lag.lock().gathered(st.editor.samples_unlaid(), work.makes_any());
     let (mut g, current) = gather_frame(&mut st, time, Some(work));
     st.drawn = if current { revision } else { revision.wrapping_sub(1) };
     g.took += taken;
@@ -2443,9 +2464,9 @@ impl Session {
         // the strokes' lines in the log end with what the frames made of them
         let stroke_lag = Arc::new(Mutex::new(applog::stroke_lag::StrokeLag::default()));
         let mut touches = touch::Touches::default();
-        touches.watch_lag(stroke_lag.clone());
         // the session's clock, the sound deck's too
         let started = Instant::now();
+        touches.watch_lag(stroke_lag.clone(), started);
         let state = State {
             editor: editor_within(project, &memory),
             touches,

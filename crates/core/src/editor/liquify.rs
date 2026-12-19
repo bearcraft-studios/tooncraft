@@ -111,6 +111,8 @@ struct LiquifyPress {
     /// place a stretch of its own).
     pending: Option<(Vec2, f32)>,
     since: Option<f64>,
+    /// How many places the stretch waiting is of.
+    unlaid: usize,
     /// When the pen last brought a place, and when the next repeat is due (the editor's clock).
     real: f64,
     next_repeat: f64,
@@ -632,6 +634,7 @@ impl Editor {
             last: None,
             pending: None,
             since: None,
+            unlaid: 0,
             real: now,
             next_repeat: now + REPEAT_EVERY,
             assist,
@@ -670,6 +673,7 @@ impl Editor {
             press.since = time;
         }
         press.pending = Some((q, pressure));
+        press.unlaid += 1;
         let due = match (press.since, time) {
             (Some(since), Some(t)) => t - since >= REPEAT_EVERY - 1e-6,
             _ => true,
@@ -680,9 +684,16 @@ impl Editor {
         }
     }
 
+    /// How many of the pen's last places are still to be laid: the stretch waiting for its frame's
+    /// time, and those waiting for a guide's line to be chosen (see `Editor::samples_unlaid`).
+    pub(super) fn liquify_unlaid(&self) -> usize {
+        self.lq.press.as_ref().map_or(0, |p| p.unlaid + p.assist.as_ref().map_or(0, Assist::samples_waiting))
+    }
+
     /// Lays the stretch waiting, if any.
     fn liquify_flush(&mut self) {
         let Some(press) = self.lq.press.as_mut() else { return };
+        press.unlaid = 0;
         let Some(end) = press.pending.take() else { return };
         let Some(start) = press.last.replace(end) else { return };
         self.liquify_lay(start, end);

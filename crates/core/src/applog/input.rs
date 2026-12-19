@@ -9,7 +9,7 @@
 //! line ends with what its frames made of it (see [`super::stroke_lag`]).
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -29,6 +29,7 @@ pub(crate) const ODD: Limit = Limit { first: 20, every: Duration::from_secs(60),
 const STROKE: &str = "stroke";
 const NOT_LIFTED: &str = "stroke not lifted";
 const DOTS: &str = "dot strokes";
+const STROKE_END: &str = "stroke's end";
 const ODD_INPUT: &str = "odd input";
 const NOT_TAKEN: &str = "press not taken";
 
@@ -202,16 +203,17 @@ pub(crate) struct InputLog {
     stroke: Option<Stroke>,
     dots: Option<Dots>,
     /// What the frames make of the stroke under way, kept with the session's (none for pointers
-    /// handled alone, as in tests): its line ends with it.
-    lag: Option<Arc<Mutex<StrokeLag>>>,
+    /// handled alone, as in tests), and when the session's clock began: its line ends with it.
+    lag: Option<(Arc<Mutex<StrokeLag>>, Instant)>,
     /// Strokes begun so far (for the touches' ring: a press that began one did something).
     begun: u64,
 }
 
 impl InputLog {
-    /// The strokes' lines end with what `lag` (the session's) makes of them.
-    pub(crate) fn watch_lag(&mut self, lag: Arc<Mutex<StrokeLag>>) {
-        self.lag = Some(lag);
+    /// The strokes' lines end with what `lag` (the session's, whose clock began at `clock`) makes
+    /// of them.
+    pub(crate) fn watch_lag(&mut self, lag: Arc<Mutex<StrokeLag>>, clock: Instant) {
+        self.lag = Some((lag, clock));
     }
 
     /// How many strokes began so far.
@@ -362,7 +364,7 @@ impl InputLog {
         s.sample(ev, canvas);
         self.stroke = Some(s);
         self.begun = self.begun.wrapping_add(1);
-        if let Some(lag) = &self.lag {
+        if let Some((lag, _)) = &self.lag {
             let brush = brush.map(|(name, size)| (name.to_owned(), size));
             lag.lock().began(ev.id, kind_name(ev.kind), brush, tooncraft_engine::paint::stamps_time());
         }
@@ -389,7 +391,9 @@ impl InputLog {
     /// with the run).
     pub(crate) fn ended(&mut self, how: StrokeEnd, time: f64) {
         let Some(mut s) = self.stroke.take() else { return };
-        let lag = self.lag.as_ref().and_then(|lag| lag.lock().ended(tooncraft_engine::paint::stamps_time()));
+        let lag = self.lag.as_ref().and_then(|(lag, clock)| {
+            lag.lock().ended(clock.elapsed().as_secs_f64(), tooncraft_engine::paint::stamps_time())
+        });
         // the touches' last presses and lifts after a stroke that lagged, once the session is let
         // go (see `touch_ring`)
         if lag.as_ref().is_some_and(|l| l.lagged) {
@@ -453,6 +457,14 @@ impl InputLog {
             note_with(log::Level::Info, DOTS, STROKES, &dots_line(&d, ""));
         }
     }
+}
+
+/// The end of a stroke whose line is told showed only `ms` after the lift (see
+/// [`StrokeLag::shown`]): told, with the touches' last presses and lifts.
+pub(crate) fn end_showed_late(ms: f32) {
+    let line = format!("the last of a stroke showed only {} ms after the lift", short(ms));
+    note_with(log::Level::Info, STROKE_END, STROKES, &line);
+    super::touch_ring::want("after a stroke that lagged");
 }
 
 /// `5 dot strokes in a row (pen, brush, over 1.20 s)`, and `so_far` after the count.

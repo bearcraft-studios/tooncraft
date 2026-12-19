@@ -36,6 +36,7 @@ fn every_build_logs_the_same_lines() {
     }
     // the lines, at the log's level
     let lines = read("crates/core/src/applog/stroke_lag.rs");
+    assert!(lines.contains("samples queued at the lift, all laid"));
     assert!(lines.contains("\"event to app {}\"") && lines.contains("\"{} to screen {}\""));
     assert!(
         read("crates/core/src/applog/input.rs").contains("StrokeEnd::Lifted => note_with(log::Level::Info, STROKE")

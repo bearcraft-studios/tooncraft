@@ -474,6 +474,8 @@ struct Stroke {
     /// (see [`WET_FRAME`]), and that frame (counted from the stroke's first sample's time).
     wet_frame: Option<(i64, f64)>,
     wet_pending: Vec<tooncraft_engine::brush::Dab>,
+    /// How many samples those stamps are of (see `Editor::samples_unlaid`).
+    wet_samples: usize,
     /// How often pixels had been left out past the most a picture may reach when it began (see
     /// [`tooncraft_engine::raster::cut_here`]), and whether it has said that it left some out.
     cut_at: u64,
@@ -3466,6 +3468,7 @@ impl Editor {
             tail_at: None,
             wet_frame: None,
             wet_pending: Vec::new(),
+            wet_samples: 0,
             cut_at: tooncraft_engine::raster::cut_here(),
             told_cut: false,
             first,
@@ -3666,9 +3669,11 @@ impl Editor {
                     let waiting = std::mem::take(&mut stroke.wet_pending);
                     stroke.wet_frame = Some((this, start));
                     stroke.wet_pending = dabs;
+                    stroke.wet_samples = 1;
                     self.paint_dabs(&waiting);
                 } else {
                     stroke.wet_pending.extend(dabs);
+                    stroke.wet_samples += 1;
                 }
                 continue;
             }
@@ -4054,6 +4059,15 @@ impl Editor {
     /// A brush, eraser or smudge stroke is being laid.
     pub(crate) fn painting(&self) -> bool {
         self.stroke.is_some()
+    }
+
+    /// How many of the last samples taken into the stroke under way have paint still to be laid: a
+    /// wet brush's, a smudge's or Liquify's, waiting for the rest of their frame's (see
+    /// [`WET_FRAME`]), and those waiting for a guide's line to be chosen. No frame shows them yet (for the stroke's
+    /// line in the log: see `applog::stroke_lag`).
+    pub(crate) fn samples_unlaid(&self) -> usize {
+        let wet = self.stroke.as_ref().filter(|s| !s.wet_pending.is_empty()).map_or(0, |s| s.wet_samples);
+        wet + self.ge.assist.as_ref().map_or(0, |a| a.samples_waiting()) + self.liquify_unlaid()
     }
 
     /// The vector layer a stroke under way is laid on: its picture shows the stroke, its shapes

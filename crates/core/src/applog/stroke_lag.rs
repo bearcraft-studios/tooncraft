@@ -2,11 +2,21 @@
 //! brush and its size, how long its samples took from coming in to the frame that first showed
 //! them painted (median, 95th percentile, most), the frames made while it was laid (how many, their
 //! median and slowest time), the most samples waiting in the queue at once and how many a frame
-//! showed, and the time its stamps took to lay a frame on the processor and on the GPU. Then the two
+//! showed, the time its stamps took to lay a frame on the processor and on the GPU, and how much of
+//! it was still to be laid as the pen lifted and how long after that it was. Then the two
 //! ends the app doesn't see itself: from each sample's event (the pen's or the finger's, as the
 //! system timed it) to the app's taking it, and from each frame's being handed over to its showing
 //! on the screen, with the whole way from the pen to the screen; where the platform can't tell
 //! either, the line says so.
+//!
+//! A sample counts as shown by the first frame made once its paint was laid, not by the first made
+//! once it was taken in: a wet brush's, a smudge's and Liquify's wait for the rest of their
+//! sixtieth of a second's (see `crate::editor::WET_FRAME`), a guided stroke's for its line to be chosen, and a
+//! picture made away from the session (an effect's, Liquify's) shows the stroke as it was when its
+//! making began. Nothing else of a stroke waits past the frame that takes it in: stamps are laid as
+//! their samples are taken in, those laid on the GPU read back before going on, and the lift lays
+//! all that is left. What no frame had shown by then is said in the line, and the frame showing it
+//! tells how long after the lift it did where that took long.
 //!
 //! An event's time is the system's own: Android hands each sample over with how long before that
 //! the system timed it (its `MotionEvent` times; see [`event_age_ms`]). The desktop times its input
@@ -84,6 +94,14 @@ impl Times {
     }
 }
 
+/// What a frame shows of the stroke: how many of the first samples waiting, and whether the end of
+/// the last one whose pen lifted.
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    samples: usize,
+    end: bool,
+}
+
 /// What a stroke's end tells: the words of its lag, and whether it lagged (see [`LAGGED_MS`]).
 #[derive(Debug, PartialEq)]
 pub(crate) struct Ended {
@@ -102,10 +120,11 @@ pub(crate) struct StrokeLag {
     brush: Option<(String, f32)>,
     /// When the samples taken into the stroke and not yet shown came (the session's clock,
     /// seconds) and how long before that their events came (ms; not a number where it isn't
-    /// known), and how many of the first of them the frame being made shows (none while no frame
-    /// of the stroke is being made).
+    /// known), what the frame being gathered showed of them as its pictures' making began, and
+    /// what the frame being made shows (none while no frame of the stroke is being made).
     waiting: Vec<(f64, f32)>,
-    gathered: Option<usize>,
+    gathering: Option<Mark>,
+    gathered: Option<Mark>,
     /// Each sample's time from coming to being shown (ms); each frame's time.
     delays: Times,
     frames: Times,
@@ -115,6 +134,10 @@ pub(crate) struct StrokeLag {
     stamps_from: (Duration, Duration),
     /// The event being taken in: its pointer, and how long after its event it came (ms).
     coming: Option<(u64, f32)>,
+    /// The lift being taken in: its pointer, when it came, and how many samples were to be laid
+    /// still. When the last stroke's lift came, until a frame shows its end.
+    lift: Option<(u64, f64, usize)>,
+    ending: Option<f64>,
     /// From each of the stroke's events to the app's taking it (the one beginning it to its
     /// lift); from each frame's being handed over to its showing on the screen; from each sample's
     /// event to the screen showing it; whether any frame's showing was only estimated.
@@ -160,6 +183,7 @@ impl StrokeLag {
     /// pointer's, waiting to be shown.
     pub(crate) fn taken(&mut self, pointer: u64, arrived: f64, age: f32) {
         self.coming = None;
+        self.lift = None;
         if self.pointer != Some(pointer) || !arrived.is_finite() {
             return;
         }
@@ -175,40 +199,83 @@ impl StrokeLag {
         }
     }
 
-    /// A frame is gathered: it shows the samples taken in so far.
-    pub(crate) fn gathered(&mut self) {
-        if self.pointer.is_some() {
-            self.gathered = Some(self.waiting.len());
-        }
+    /// The lift of pointer `pointer` came at `at` (the session's clock) with `queued` samples of its
+    /// stroke still to be laid, and is being taken in.
+    pub(crate) fn lifting(&mut self, pointer: u64, at: f64, queued: usize) {
+        self.lift = Some((pointer, at, queued));
+    }
+
+    /// The lift left nothing a frame still has to show.
+    pub(crate) fn nothing_to_show(&mut self) {
+        self.ending = None;
+    }
+
+    /// What a frame made now shows: the samples taken in but for the last `unlaid`, whose paint is
+    /// still to be laid (see `Editor::samples_unlaid`).
+    fn mark(&self, unlaid: usize) -> Option<Mark> {
+        let end = self.ending.is_some();
+        (end || self.pointer.is_some()).then(|| Mark { samples: self.waiting.len().saturating_sub(unlaid), end })
+    }
+
+    /// A frame begins to be gathered, the last `unlaid` samples still to be laid: what is made of it
+    /// away from the session shows the stroke as it is now.
+    pub(crate) fn gathering(&mut self, unlaid: usize) {
+        self.gathering = self.mark(unlaid);
+    }
+
+    /// A frame is gathered: it shows the samples laid so far (all but the last `unlaid`), or, with
+    /// something of it `made` away from the session, those laid as that began.
+    pub(crate) fn gathered(&mut self, unlaid: usize, made: bool) {
+        let began = self.gathering.take();
+        self.gathered = if made { began } else { self.mark(unlaid) };
     }
 
     /// The frame last gathered was handed over (or drawn) at `now` (the session's clock), made in
-    /// `took`; it shows on the screen as `on_screen` says, where that is known.
-    pub(crate) fn shown(&mut self, now: f64, took: Duration, on_screen: Option<OnScreen>) {
-        let Some(gathered) = self.gathered.take() else { return };
-        let gathered = gathered.min(self.waiting.len());
+    /// `took`; it shows on the screen as `on_screen` says, where that is known. How long after the
+    /// lift the last stroke's end showed (ms), when this frame is the first to show it and that
+    /// took longer than [`LAGGED_MS`].
+    pub(crate) fn shown(&mut self, now: f64, took: Duration, on_screen: Option<OnScreen>) -> Option<f32> {
+        let Mark { samples, end } = self.gathered.take()?;
+        let late = self.ending.take_if(|_| end).map(|lift| ms_between(lift, on_screen.map_or(now, |s| s.at)));
+        let late = late.filter(|ms| *ms > LAGGED_MS);
+        if self.pointer.is_none() {
+            return late;
+        }
+        let gathered = samples.min(self.waiting.len());
         for (arrived, age) in self.waiting.drain(..gathered) {
-            self.delays.add(((now - arrived).max(0.0) * 1000.0) as f32);
+            self.delays.add(ms_between(arrived, now));
             if let Some(screen) = on_screen
                 && age.is_finite()
             {
-                self.pen_to_screen.add(((screen.at - arrived).max(0.0) * 1000.0) as f32 + age);
+                self.pen_to_screen.add(ms_between(arrived, screen.at) + age);
             }
         }
         self.frames.add(took.as_secs_f32() * 1000.0);
         if let Some(screen) = on_screen {
-            self.to_screen.add(((screen.at - now).max(0.0) * 1000.0) as f32);
+            self.to_screen.add(ms_between(now, screen.at));
             self.estimated |= !screen.told;
         }
+        late
     }
 
-    /// The stroke ended (`stamps`, the stamps' clock now): what its line says of its lag and
-    /// whether it lagged, and it is forgotten. None when no stroke was being watched.
-    pub(crate) fn ended(&mut self, stamps: (Duration, Duration)) -> Option<Ended> {
-        self.pointer?;
-        let words = self.words(stamps);
-        let lagged = self.whole_p95() > LAGGED_MS;
+    /// The stroke ended at `now` (the session's clock; `stamps`, the stamps' clock then), all of it
+    /// laid: what its line says of its lag and whether it lagged, and it is forgotten, but for its
+    /// end still to be shown. None when no stroke was being watched.
+    pub(crate) fn ended(&mut self, now: f64, stamps: (Duration, Duration)) -> Option<Ended> {
+        let pointer = self.pointer?;
+        let lift = self.lift.filter(|(p, ..)| *p == pointer).map(|(_, at, queued)| {
+            // (the oldest sample no frame has shown, as far back as its event where that is known)
+            let oldest = self
+                .waiting
+                .first()
+                .map_or(0.0, |&(arrived, age)| ms_between(arrived, now) + if age.is_finite() { age } else { 0.0 });
+            Lift { at, queued, laid: ms_between(at, now), unshown: self.waiting.len(), oldest }
+        });
+        let words = self.words(stamps, lift.as_ref());
+        let after = lift.as_ref().map_or(0.0, |l| l.laid.max(l.oldest));
+        let lagged = self.whole_p95().max(after) > LAGGED_MS;
         self.forget();
+        self.ending = lift.map(|l| l.at);
         Some(Ended { words, lagged })
     }
 
@@ -224,11 +291,12 @@ impl StrokeLag {
 
     /// `“Pencil” at 12 px; pen to paint 21 ms median, 38 ms p95, 64 ms at most; 84 frames, 9.2 ms
     /// median, 31 ms slowest; at most 12 samples waiting at once, 2.5 a frame; stamps 4.1 ms a
-    /// frame on the processor, 0.0 ms on the GPU; event to app 3.0 ms median, 4.0 ms p95, 9.0 ms
-    /// at most; on screen 26 ms after handed over (median, estimated); pen to screen 32 ms median,
-    /// 45 ms p95, 70 ms at most`.
-    fn words(&mut self, stamps: (Duration, Duration)) -> String {
-        let mut parts = Vec::with_capacity(8);
+    /// frame on the processor, 0.0 ms on the GPU; 6 samples queued at the lift, all laid 9.5 ms
+    /// after it, the last 8 not shown yet (the oldest 24 ms old); event to app 3.0 ms median, 4.0 ms
+    /// p95, 9.0 ms at most; on screen 26 ms after handed over (median, estimated); pen to screen
+    /// 32 ms median, 45 ms p95, 70 ms at most`.
+    fn words(&mut self, stamps: (Duration, Duration), lift: Option<&Lift>) -> String {
+        let mut parts = Vec::with_capacity(9);
         if let Some((name, size)) = &self.brush {
             parts.push(format!("“{name}” at {} px", short(*size)));
         }
@@ -264,6 +332,15 @@ impl StrokeLag {
         } else {
             parts.push(format!("stamps {} ms on the processor, {} ms on the GPU", short(cpu), short(gpu)));
         }
+        if let Some(lift) = lift {
+            let mut said =
+                format!("{} samples queued at the lift, all laid {} ms after it", lift.queued, short(lift.laid));
+            if lift.unshown > 0 {
+                let oldest = short(lift.oldest);
+                said.push_str(&format!(", the last {} not shown yet (the oldest {oldest} ms old)", lift.unshown));
+            }
+            parts.push(said);
+        }
         self.ends(&mut parts);
         parts.join("; ")
     }
@@ -296,6 +373,7 @@ impl StrokeLag {
         self.pointer = None;
         self.brush = None;
         self.waiting.clear();
+        self.gathering = None;
         self.gathered = None;
         self.delays.clear();
         self.frames.clear();
@@ -305,6 +383,23 @@ impl StrokeLag {
         self.pen_to_screen.clear();
         self.estimated = false;
     }
+}
+
+/// How a stroke stood as its pen lifted at `at` (the session's clock): the samples still to be laid
+/// then, how long after it they all were (ms), and the samples no frame had shown by then, with how
+/// old the oldest was (ms).
+#[derive(Debug)]
+struct Lift {
+    at: f64,
+    queued: usize,
+    laid: f32,
+    unshown: usize,
+    oldest: f32,
+}
+
+/// From `from` to `to` (the session's clock, seconds), ms; none when `to` isn't after it.
+fn ms_between(from: f64, to: f64) -> f32 {
+    ((to - from).max(0.0) * 1000.0) as f32
 }
 
 /// The `p` (0..1) nearest-rank percentile of `values` (sorted here), 0 when there are none.

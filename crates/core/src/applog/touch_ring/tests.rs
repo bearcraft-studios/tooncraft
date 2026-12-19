@@ -190,16 +190,18 @@ fn what_waits_is_written_once_the_session_is_let_go() {
 
 /// The log's size over half an hour of drawing as laggy as can be: a stroke every 1.5 s, every
 /// one lagged (the ring asked for each time), and a tap that started nothing every 4 s. What the
-/// ring and its lines add stays under 100 KB; what the strokes' lines add (their ends' way to the
-/// app and to the screen, as long as they come, in the lines the log's bound on strokes lets
-/// through) under 64 KB. The log keeps 8 MB of a run's.
+/// ring and its lines add stays under 100 KB; what the strokes' lines add (what was queued at
+/// the lift, their way to the app and to the screen, and the line of an end shown late, as long as
+/// they come, as many as the log's bound on strokes lets through) under 100 KB too. The log keeps 8 MB of a run's.
 #[test]
 fn half_an_hour_of_laggy_drawing_adds_little_to_the_log() {
     let t0 = Instant::now();
     let mut ring = Ring::new();
     let mut notes = crate::applog::notes::Notes::new();
-    let ends = "; event to app 120 ms median, 480 ms p95, 960 ms at most; on screen 120 ms after handed over \
-                (median, estimated); touch to screen 240 ms median, 960 ms p95, 1920 ms at most";
+    let ends = "; 120 samples queued at the lift, all laid 1200 ms after it, the last 120 not shown yet (the oldest \
+                1400 ms old); event to app 120 ms median, 480 ms p95, 960 ms at most; on screen 120 ms after handed \
+                over (median, estimated); touch to screen 240 ms median, 960 ms p95, 1920 ms at most";
+    let late = "stroke's end: the last of a stroke showed only 1400 ms after the lift";
     let (mut bytes, mut stroke_bytes) = (0usize, 0usize);
     let (mut lines, mut writes, mut strokes) = (0, 0, 0);
     let mut ms = 0u64;
@@ -209,6 +211,9 @@ fn half_an_hour_of_laggy_drawing_adds_little_to_the_log() {
         if notes.take("stroke", crate::applog::input::STROKES, ends, at(t0, ms + 600)).is_some() {
             stroke_bytes += ends.len();
             strokes += 1;
+        }
+        if notes.take("stroke's end", crate::applog::input::STROKES, late, at(t0, ms + 700)).is_some() {
+            stroke_bytes += late.len();
         }
         if let Some(text) = ring.said(at(t0, ms + 600), "after a stroke that lagged", false) {
             bytes += text.len();
@@ -229,7 +234,7 @@ fn half_an_hour_of_laggy_drawing_adds_little_to_the_log() {
          strokes' lines told, their ends adding {stroke_bytes} bytes"
     );
     assert!(bytes < 100 << 10, "{bytes} bytes");
-    assert!(stroke_bytes < 64 << 10, "{stroke_bytes} bytes");
+    assert!(stroke_bytes < 100 << 10, "{stroke_bytes} bytes");
 }
 
 /// Noting a press and a lift costs well under a microsecond each, through the ring's lock as the

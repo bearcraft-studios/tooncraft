@@ -1142,6 +1142,11 @@ impl Assist {
         self.flush()
     }
 
+    /// How many samples wait for the line to be chosen.
+    pub(super) fn samples_waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
     /// The samples still waiting (the stroke ends before its line was fixed): put on the line its
     /// way so far gives.
     pub(super) fn flush(&mut self) -> Vec<Sample> {
