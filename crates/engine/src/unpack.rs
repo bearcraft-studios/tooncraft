@@ -172,7 +172,7 @@ pub fn let_go_unused() -> u64 {
 /// is unpacked again when next shown); the bytes they took.
 pub fn let_go_all() -> u64 {
     if let Ok(mut q) = pool().queue.lock() {
-        q.waiting.clear();
+        q.forget_waiting();
     }
     // (a frame on: none counts as shown now)
     next_frame();
@@ -253,6 +253,15 @@ fn spot(p: &Arc<Packed>) -> usize {
 }
 
 impl Queue {
+    /// Nothing waits any more: each is lined up again when next asked for. (Those waiting when the
+    /// app went out of sight were left marked as in line: asked for again, no worker ever got them,
+    /// and a clear picture stood in their place from then on.)
+    fn forget_waiting(&mut self) {
+        for x in self.waiting.drain(..) {
+            self.lined.remove(&spot(&x));
+        }
+    }
+
     /// `pictures` lined up as [`unpack_soon`] says, each once: those in line already keep their
     /// places, or (`urgent`) move to the front, in the order given; one being unpacked is left as
     /// it is. How many are waiting after.
@@ -516,6 +525,11 @@ mod tests {
         assert_eq!(q.busy, 0);
         q.line_up(vec![c.clone()], false);
         assert_eq!(order(&q), [1, 0, 2]);
+        // out of sight: none waits, and each is in line again once asked for
+        q.forget_waiting();
+        assert!(q.waiting.is_empty());
+        q.line_up(vec![a.clone(), c.clone()], false);
+        assert_eq!(order(&q), [0, 2], "lined up again");
         // (one unpacked already isn't lined up at all)
         let mut q = Queue::default();
         Packed::unpack(&a);
