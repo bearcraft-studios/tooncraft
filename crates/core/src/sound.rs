@@ -999,6 +999,12 @@ impl SoundOut {
         deck.render(frames.min(1 << 16) as usize, now)
     }
 
+    /// How long what the output is given now takes to be heard, and whether the device told it.
+    pub fn latency(&self) -> Option<Latency> {
+        let now = self.now();
+        self.deck.lock().latency(now)
+    }
+
     /// The deck's clock, seconds.
     pub(crate) fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()

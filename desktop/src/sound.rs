@@ -4,12 +4,19 @@
 //! core while the Audio Recording sheet records. Everything that decides anything is in the core.
 
 use std::path::Path;
+#[cfg(not(windows))]
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use tooncraft_core::{SoundOut, SoundSamples};
+#[cfg(not(windows))]
+use tooncraft_core::SoundOut;
+use tooncraft_core::SoundSamples;
 
+#[cfg(windows)]
+mod speakers;
+#[cfg(windows)]
+pub use speakers::Output;
 #[cfg(test)]
 mod offset_tests;
 
@@ -123,10 +130,12 @@ mod system {
 }
 
 /// The speakers, fed from the core's deck while the open scene has sound.
+#[cfg(not(windows))]
 pub struct Output {
     _stream: cpal::Stream,
 }
 
+#[cfg(not(windows))]
 impl Output {
     /// Starts the system's default output, reading `out`.
     pub fn start(out: Arc<SoundOut>) -> Result<Output, String> {
@@ -185,6 +194,7 @@ impl Output {
 }
 
 /// How long from the callback until the first frame it fills is heard, as the system says.
+#[cfg(not(windows))]
 fn delay_of(info: &cpal::OutputCallbackInfo) -> Option<f64> {
     let t = info.timestamp();
     t.playback.duration_since(&t.callback).map(|d| d.as_secs_f64())
