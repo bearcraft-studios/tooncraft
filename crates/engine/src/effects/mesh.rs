@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 
-use crate::geom::Vec2;
+use crate::geom::{Affine, Vec2};
 use crate::keyframes::Keyframes;
 use crate::projfile::json::{get, number};
 
@@ -152,6 +152,13 @@ impl Mesh {
                 self.indices.extend([a, b, c]);
             }
         }
+    }
+
+    /// The mesh with its points where `m` takes them (where they rest and where they show), its
+    /// triangles as they are.
+    pub fn mapped(&self, m: Affine) -> Mesh {
+        let to = |points: &[Vec2]| points.iter().map(|p| m.apply(*p)).collect();
+        Mesh { points: to(&self.points), shown: to(&self.shown), ..self.clone() }
     }
 
     /// Takes point `p` away (its keys in `keys` with it, the later points' keys renumbered): the

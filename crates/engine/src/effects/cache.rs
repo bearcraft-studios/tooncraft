@@ -264,6 +264,12 @@ impl OwnSpace {
         own.map_or((Affine::IDENTITY, size), |o| (o.to, o.size))
     }
 
+    /// The map from the own space of a group (or row), which lies on the canvas by `space`, onto
+    /// the picture its effects run over.
+    fn onto_picture(own: Option<&OwnSpace>, space: Affine) -> Affine {
+        own.map_or(space, |o| space.then(o.to))
+    }
+
     /// What a [`Key`] holds of it.
     fn source(own: Option<&OwnSpace>) -> Option<Source> {
         own.map(|o| (vec![u64::from(o.size.0), u64::from(o.size.1)], 0, bits(o.to), Default::default()))
@@ -833,7 +839,9 @@ impl EffectCache {
         let (key, own, carried) = {
             let items = self.rows_shown(clip, frame, inside.clone());
             // its effects work in its own space (its transform and the groups' round it place them)
-            let own = OwnSpace::of(group.group_matrix_in(time, true), &items, size);
+            let space = group.group_matrix_in(time, true);
+            let own = OwnSpace::of(space, &items, size);
+            let effects = laid_by(effects, OwnSpace::onto_picture(own.as_ref(), space));
             let mut key = group_key(&items, effects, cap);
             key.sources.extend(OwnSpace::source(own.as_ref()));
             // carried for the GPU only while that space is the canvas's
@@ -1081,6 +1089,7 @@ impl EffectCache {
                 // its effects work in its own space (its transform and the groups round it place them)
                 let space = self.world(row, g, time, local, fps, true);
                 let own = OwnSpace::of(space, &items, size);
+                let effects = laid_by(effects, OwnSpace::onto_picture(own.as_ref(), space));
                 let mut key = group_key(&items, effects, cap);
                 key.sources.extend(OwnSpace::source(own.as_ref()));
                 // carried for the GPU only while that space is the canvas's
@@ -1158,20 +1167,22 @@ impl EffectCache {
     fn row_effects(&self, scene: &Scene<'_>, r: usize, d: &Drawing, time: &RowTime) -> Vec<EffectKind> {
         let Some(row) = scene.clip.layers.get(r) else { return Vec::new() };
         let frame = i64::from(time.frame) - 1;
+        // (its picture is laid on the canvas: a mesh's points go there from the row's own space)
+        let space = row.space_at(time, true);
         let Some(target) = row.effects.iter().find(|e| e.visible && bends_points(e)) else {
-            return drawn_at(&row.effects, frame);
+            return laid_by(drawn_at(&row.effects, frame), space);
         };
         let size = d.layers.first().map_or((1, 1), canvas);
         let at = RowInScene { clip: scene.clip, times: scene.times, row: r };
         let Some((_, bend)) = at.effect_bend(scene.ids, target.id, size) else {
-            return drawn_at(&row.effects, frame);
+            return laid_by(drawn_at(&row.effects, frame), space);
         };
         let area = self.row_area(row, d, time, scene.clip.fps);
         row.effects
             .iter()
             .filter(|e| e.visible && e.kind.draws())
             .map(|e| {
-                let mut k = e.at(frame);
+                let mut k = laid_at(e.at(frame), space);
                 if e.id == target.id {
                     match &mut k {
                         EffectKind::Warp(w) => *w = bend.warp_points(area, w),
@@ -1213,6 +1224,20 @@ impl EffectCache {
                 whole(y1).ceil() as i32,
             )
         })
+    }
+}
+
+/// `effects` with the points of the meshes among them taken by `m` (from the space they are kept in
+/// onto the picture the effects run over): the only effects that name places of the picture.
+fn laid_by(effects: Vec<EffectKind>, m: Affine) -> Vec<EffectKind> {
+    effects.into_iter().map(|k| laid_at(k, m)).collect()
+}
+
+/// As [`laid_by`], for one effect.
+fn laid_at(kind: EffectKind, m: Affine) -> EffectKind {
+    match kind {
+        EffectKind::Mesh(mesh) if !is_identity(m) => EffectKind::Mesh(mesh.mapped(m)),
+        kind => kind,
     }
 }
 
@@ -1808,6 +1833,99 @@ mod tests {
             // the foot where the bar stands, the top leaning left
             assert!(ink(35, 78) && !ink(25, 78), "outer {outer}: the foot");
             assert!(ink(25, 22) && !ink(35, 22) && !ink(45, 22), "outer {outer}: the top");
+        }
+    }
+
+    /// A mesh on a group (of layers, or of rows) that was moved, turned or scaled takes its picture
+    /// from where its points rest in the group's own space, which is where the mesh tool shows
+    /// them; laid over what the group holds with no point moved, it changes nothing.
+    #[test]
+    fn a_mesh_on_a_moved_group_takes_its_picture_from_where_its_points_rest() {
+        use crate::effects::mesh::Mesh;
+        use crate::geom::Vec2;
+        use crate::transform::Transform;
+        // round the block both groups hold (30..50 each way in their own space)
+        let points = [(28.0, 28.0), (52.0, 28.0), (52.0, 52.0), (28.0, 52.0)].map(|(x, y)| Vec2::new(x, y));
+        let moves = [
+            (
+                "moved",
+                Transform {
+                    position: Vec2::new(25.0, 10.0),
+                    pivot: Some(Vec2::ZERO),
+                    auto_pivot: false,
+                    ..Transform::default()
+                },
+            ),
+            (
+                "turned and scaled",
+                Transform {
+                    position: Vec2::new(60.0, 50.0),
+                    rotation: std::f32::consts::FRAC_PI_2,
+                    scale: Vec2::new(1.5, 1.5),
+                    pivot: Some(Vec2::new(40.0, 40.0)),
+                    auto_pivot: false,
+                },
+            ),
+        ];
+        for (what, transform) in moves {
+            for rows in [false, true] {
+                let mut p = Project::new("t", 120, 120, 24);
+                let mesh_id = p.new_id();
+                if rows {
+                    let mut g = p.new_row_group("G");
+                    g.transform = transform;
+                    let mut r = p.new_animation_layer("A");
+                    r.depth = 1;
+                    r.drawings[0].layers[0].pixels.paste(30, 30, 20, 20, &[255; 1600]);
+                    p.scenes[0].layers = vec![g, r];
+                    p.scenes[0].settle_groups();
+                } else {
+                    let mut g = p.new_layer_group("G");
+                    g.transform = transform;
+                    let mut l = p.new_drawing_layer("Block");
+                    l.depth = 1;
+                    l.pixels.paste(30, 30, 20, 20, &[255; 1600]);
+                    let d = &mut p.scenes[0].layers[0].drawings[0];
+                    d.layers = vec![g, l];
+                    d.settle_groups();
+                }
+                let mut mesh = Mesh { points: points.to_vec(), ..Mesh::default() };
+                mesh.triangulate();
+                let set = |p: &mut Project, mesh: Option<&Mesh>| {
+                    let list = if rows {
+                        &mut p.scenes[0].layers[0].effects
+                    } else {
+                        &mut p.scenes[0].layers[0].drawings[0].layers[0].effects
+                    };
+                    list.clear();
+                    if let Some(m) = mesh {
+                        let mut e = Effect::new(mesh_id, effects::MESH);
+                        e.kind = EffectKind::Mesh(m.clone());
+                        list.push(e);
+                    }
+                };
+                // what shows on the canvas: every inked pixel, with the mesh and without it
+                let ink = |p: &Project| -> Vec<bool> {
+                    let mut cache = EffectCache::default();
+                    cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
+                    let stack = crate::layered::frame_stack(&p.scenes[0], 1, Some(&cache), false);
+                    (0..120 * 120)
+                        .map(|k| {
+                            let at = ((k % 120) as f32 + 0.5, (k / 120) as f32 + 0.5);
+                            // (the paper black, the block white)
+                            crate::layered::colour_at(&stack, [0.0, 0.0, 0.0, 1.0], at.0, at.1)[0] > 0.5
+                        })
+                        .collect()
+                };
+                let plain = ink(&p);
+                let count = plain.iter().filter(|i| **i).count();
+                assert!(count >= 390, "{what}, rows {rows}: the block shows ({count})");
+                set(&mut p, Some(&mesh));
+                let meshed = ink(&p);
+                let off = meshed.iter().zip(&plain).filter(|(a, b)| a != b).count();
+                println!("a group {what} (of rows: {rows}): {off} of {count} pixels differ under a mesh at rest");
+                assert!(off <= count / 20, "{what}, rows {rows}: {off} of {count}");
+            }
         }
     }
 }

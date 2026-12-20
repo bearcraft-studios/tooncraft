@@ -15,11 +15,10 @@
 //! moves by the offset too.
 //!
 //! The points effects keep follow what moved in their space, each with its keys. A mesh's points
-//! are in a layer's own space (they move with a picture's pixels) or, for a group of layers, a
-//! row or a group of rows, on the canvas (they move by the offset). The bones with no parent are
-//! in their host's own space: they move with a picture's pixels and with what a top-level row
-//! shows (it has no transform of its own to take the move); where a transform took the move
-//! (groups, shapes, text, rows inside a group of rows or following a moved parent) they stay. A
+//! and the bones with no parent are in their host's own space: they move with a picture's pixels
+//! and with what a top-level row shows (it has no transform of its own to take the move); where a
+//! transform took the move (groups, shapes, text, rows inside a group of rows or following a moved
+//! parent) they stay. (The mesh of shapes or text drawn again at the new size stays with them.) A
 //! warp's and a perspective's points are fractions of the box round what they bend, so they
 //! follow it as they are.
 
@@ -93,26 +92,19 @@ fn rootless(rig: &Bones) -> Vec<usize> {
     rig.bones.iter().enumerate().filter(|(i, b)| b.parent_index(*i).is_none()).map(|(i, _)| i).collect()
 }
 
-/// Which points of effects a move takes: meshes' (resting and shown), and rigs' bones with no
-/// parent (their head's place).
-#[derive(Clone, Copy)]
-struct Points {
-    meshes: bool,
-    bones: bool,
-}
-
-/// Moves the points of `effects` that `which` names by `by`, with their keys.
-fn move_points(effects: &mut [Effect], by: Vec2, which: Points) {
+/// Moves the points of `effects` by `by`, with their keys: meshes' (resting and shown), and rigs'
+/// bones with no parent (their head's place).
+fn move_points(effects: &mut [Effect], by: Vec2) {
     for e in effects {
         match &mut e.kind {
-            EffectKind::Mesh(m) if which.meshes => {
+            EffectKind::Mesh(m) => {
                 for p in m.points.iter_mut().chain(m.shown.iter_mut()) {
                     *p = *p + by;
                 }
                 let n = m.points.len();
                 move_floats(&mut e.keyframes, by, |id| mesh::channel_point(id).filter(|(_, i)| *i < n).map(|(x, _)| x));
             }
-            EffectKind::Bones(rig) if which.bones => {
+            EffectKind::Bones(rig) => {
                 let roots = rootless(rig);
                 for &i in &roots {
                     if let Some(b) = rig.bones.get_mut(i) {
@@ -212,7 +204,7 @@ fn crop_layer(l: &mut DrawingLayer, w: Window, top: bool) {
             px.paste(r.x0 - w.x, r.y0 - w.y, r.width(), r.height(), &bytes);
         }
         l.pixels = px;
-        move_points(&mut l.effects, Vec2::ZERO - d, Points { meshes: true, bones: true });
+        move_points(&mut l.effects, Vec2::ZERO - d);
         if !(top && only_moves(&l.transform, &l.keyframes)) {
             l.transform.pivot = Some(l.transform.pivot.unwrap_or(Vec2::ZERO) - d);
             if top {
@@ -223,10 +215,6 @@ fn crop_layer(l: &mut DrawingLayer, w: Window, top: bool) {
     }
     if top {
         move_position(&mut l.transform, &mut l.keyframes, Vec2::ZERO - d);
-    }
-    // a group's mesh is on the canvas
-    if l.is_group() {
-        move_points(&mut l.effects, Vec2::ZERO - d, Points { meshes: true, bones: false });
     }
     // what is drawn from content of its own is drawn again at the new size
     l.pixels = Raster::new(w.width, w.height);
@@ -243,8 +231,11 @@ pub fn crop_clip(clip: &mut Clip, w: Window) {
         if moving && placed {
             move_position(&mut row.transform, &mut row.keyframes, Vec2::ZERO - d);
         }
-        // a row's (or group's) mesh is on the canvas; a row's bones are in the space it is placed in
-        move_points(&mut row.effects, Vec2::ZERO - d, Points { meshes: true, bones: moving && !placed });
+        // a row's mesh and bones are in the space it is placed in; a group's in its own, whose place
+        // took the move
+        if moving && !placed {
+            move_points(&mut row.effects, Vec2::ZERO - d);
+        }
         for drawing in &mut row.drawings {
             for l in &mut drawing.layers {
                 crop_layer(l, w, moving && l.depth == 0);
@@ -547,7 +538,7 @@ mod tests {
     fn points_move_with_a_top_level_rows_content_and_stay_where_a_transform_took_the_move() {
         let mut p = Project::new("Rows", 200, 160, 24);
         p.scenes[0].background = Rgba::TRANSPARENT;
-        // the first row: a ramp, the row's own mesh over it (its space is the canvas's)
+        // the first row: a ramp, the row's own mesh over it (at the top, its space is the canvas's)
         let fx = mesh_effect(p.new_id(), [30.0, 20.0, 120.0, 80.0], Vec2::new(90.0, 40.0));
         let first = &mut p.scenes[0].layers[0];
         ramp(&mut first.drawings[0].layers[0].pixels, 30, 20, 90, 60);
@@ -564,14 +555,15 @@ mod tests {
         let mut shapes = p.new_vector_layer("Shapes");
         shapes.effects.push(rig_effect(p.new_id(), Vec2::new(10.0, 10.0)));
         inner.drawings[0].layers.push(shapes);
-        // a last row: a group of layers, moved, with a mesh of its own over the ramp it holds
+        // a last row: a group of layers, moved, with a mesh of its own (in the group's space) over
+        // the ramp it holds
         let mut last = p.new_animation_layer("Grouped");
         let mut held = last.drawings[0].layers.remove(0);
         ramp(&mut held.pixels, 120, 15, 60, 50);
         held.depth = 1;
         let mut folder = p.new_layer_group("Folder");
         folder.transform.position = Vec2::new(3.0, 4.0);
-        folder.effects.push(mesh_effect(p.new_id(), [123.0, 19.0, 183.0, 69.0], Vec2::new(140.0, 50.0)));
+        folder.effects.push(mesh_effect(p.new_id(), [120.0, 15.0, 180.0, 65.0], Vec2::new(137.0, 46.0)));
         last.drawings[0].layers = vec![folder, held];
         p.scenes[0].layers.extend([group, inner, last]);
         p.scenes[0].settle_groups();
@@ -583,22 +575,23 @@ mod tests {
         crop_clip(&mut cropped.scenes[0], win);
         (cropped.width, cropped.height) = (win.width, win.height);
         let rows = &cropped.scenes[0].layers;
-        // rows' meshes are on the canvas: moved by the offset, in a group of rows or not
+        // a top-level row's mesh is on the canvas: moved by the offset; one in a group of rows is in
+        // the group's space, whose place took the move: it stays
         let (m, keys) = mesh_of(&rows[0].effects).unwrap();
         assert_eq!(m.points[0], Vec2::new(20.0, 15.0));
         assert_eq!((floats(keys, "cx,4"), floats(keys, "cy,4")), (vec![80.0], vec![35.0]));
         let (m, keys) = mesh_of(&rows[2].effects).unwrap();
-        assert_eq!(m.points[0], Vec2::new(30.0, 95.0));
-        assert_eq!((floats(keys, "cx,4"), floats(keys, "cy,4")), (vec![100.0], vec![115.0]));
+        assert_eq!(m.points[0], Vec2::new(40.0, 100.0));
+        assert_eq!((floats(keys, "cx,4"), floats(keys, "cy,4")), (vec![110.0], vec![120.0]));
         // the group took the move: its rig (in its own space) stays, as does the shapes' rig
         assert_eq!(rows[1].transform.position, Vec2::new(5.0, 0.0));
         assert_eq!(rig_of(&rows[1].effects), rig_of(&p.scenes[0].layers[1].effects));
         let shapes = |r: &AnimationLayer| r.drawings[0].layers[1].effects.clone();
         assert_eq!(shapes(&rows[2]), shapes(&p.scenes[0].layers[2]));
-        // a group of layers' mesh is on the canvas too
+        // a group of layers' mesh is in its own space too
         let (m, keys) = mesh_of(&rows[3].drawings[0].layers[0].effects).unwrap();
-        assert_eq!(m.points[0], Vec2::new(113.0, 14.0));
-        assert_eq!((floats(keys, "cx,4"), floats(keys, "cy,4")), (vec![130.0], vec![45.0]));
+        assert_eq!(m.points[0], Vec2::new(120.0, 15.0));
+        assert_eq!((floats(keys, "cx,4"), floats(keys, "cy,4")), (vec![137.0], vec![46.0]));
         // drawn, it is what the window showed of the frame before
         let after = render_frame(&cropped, &cropped.scenes[0], 1, win.width, win.height);
         assert_eq!(off(&after, &window(&before, (200, 160), win), win, (200, 160)), 0);
