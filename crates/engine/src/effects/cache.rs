@@ -91,8 +91,14 @@ fn bits(m: Affine) -> [u32; 6] {
     [m.a, m.b, m.c, m.d, m.e, m.f].map(f32::to_bits)
 }
 
-/// A picture's size and its tiles' versions: the same for the same pixels (copies share tiles).
+/// A picture's size and its tiles' versions: the same for the same pixels (copies share tiles). One
+/// still packed by its stamp, and never unpacked for it: let go of and unpacked again, its tiles are
+/// new ones (a scene whose pictures don't all stay unpacked had every shadow and blur in it made
+/// again each time round).
 fn fingerprint(r: &Raster) -> Vec<u64> {
+    if r.packed_part().is_some() {
+        return vec![u64::MAX - 1, r.stamp()];
+    }
     let (cols, rows) = r.grid();
     let mut out = Vec::with_capacity((cols * rows) as usize + 2);
     out.push(u64::from(r.width()));
@@ -1347,6 +1353,7 @@ mod tests {
     mod alike;
     mod full_size;
     mod kept;
+    mod let_go;
 
     #[test]
     fn pictures_are_made_once_and_again_only_when_their_sources_change() {

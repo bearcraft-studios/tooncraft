@@ -6209,8 +6209,10 @@ impl Editor {
                                 // (a picture still packed: a clear one in its place until it is unpacked;
                                 // playing, or brought back by a press called off, an undo or a redo,
                                 // unpacked now: every frame shows whole)
+                                // (under effects the processor ran, their picture shows: its own isn't read,
+                                // a symbol's whole frame drawn for nothing with the session held)
                                 let pixels = self.liquify_preview(l.id).unwrap_or_else(|| {
-                                    if nested.is_some() {
+                                    if nested.is_some() || effected.is_some() {
                                         &l.pixels
                                     } else if self.playing() || self.brought_back.contains(&l.id) {
                                         tooncraft_engine::unpack::ready_now(&l.pixels)
