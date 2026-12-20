@@ -2465,7 +2465,8 @@ fn vector_sample() -> (Project, EditState) {
         shapes: vec![
             VectorShape::filled(&[square], Rgba::new(0.25, 0.5, 0.75, 1.0)),
             VectorShape::stroked(&line, Rgba::BLACK, 6.0, LineCap::Round, LineJoin::Round),
-        ],
+        ]
+        .into(),
     });
     v.redraw();
     p.scenes[0].layers[1].drawings[0].layers.insert(0, v);
@@ -2887,7 +2888,8 @@ fn moved_and_older_vector_layers_read_where_they_show() {
     let mut edited = back.project.clone();
     let layer = edited.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.is_vector()).unwrap();
     if let Some(a) = layer.vector.as_mut() {
-        a.shapes.push(a.shapes[0].clone());
+        let first = a.shapes[0].clone();
+        a.shapes.push(first);
     }
     let r = &vector_records(&write(&edited, &back.state, NOW).unwrap())[0];
     assert_eq!(r["v"], json!(3));

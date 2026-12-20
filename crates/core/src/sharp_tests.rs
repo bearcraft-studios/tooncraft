@@ -32,7 +32,7 @@ fn vector_project(canvas: (u32, u32), quads: &[([f32; 4], u32)]) -> Project {
         .enumerate()
         .map(|(i, &([x0, y0, x1, y1], colour))| {
             let mut l = p.new_vector_layer(&format!("Vector {i}"));
-            l.vector = Some(VectorArt { shapes: vec![quad(x0, y0, x1, y1, colour)] });
+            l.vector = Some(VectorArt { shapes: vec![quad(x0, y0, x1, y1, colour)].into() });
             l.redraw();
             l
         })
@@ -343,7 +343,7 @@ fn scaled_vector_layers_far_from_the_page_still_show_once_settled() {
     // and partly farther, at x 490 (the page ends at 256, a page's size past it at 512)
     for (i, x) in [900.0, 490.0].into_iter().enumerate() {
         let mut l = p.new_vector_layer(&format!("Square {i}"));
-        l.vector = Some(VectorArt { shapes: vec![quad(0.0, 0.0, 100.0, 100.0, 0xCC2020)] });
+        l.vector = Some(VectorArt { shapes: vec![quad(0.0, 0.0, 100.0, 100.0, 0xCC2020)].into() });
         l.transform = Transform {
             position: Vec2::new(x, 100.0),
             scale: Vec2::new(0.5, 0.5),

@@ -765,7 +765,7 @@ mod tests {
         let mut b = p.new_path_layer("Lower", PathArt { shape: line(70.0), ..PathArt::default() });
         (a.depth, b.depth) = (1, 1);
         let mut v = p.new_vector_layer("Vector");
-        v.vector = Some(VectorArt { shapes: vec![line(50.0)] });
+        v.vector = Some(VectorArt { shapes: vec![line(50.0)].into() });
         v.redraw();
         let t = p.new_text_layer("Text", tooncraft_engine::text::TextArt::default());
         let d = &mut p.scenes[0].layers[0].drawings[0];
@@ -784,7 +784,7 @@ mod tests {
     /// The least and most x of layer `l`'s lines' points (its shapes' or its path's).
     fn xs(l: &tooncraft_engine::project::DrawingLayer) -> (f32, f32) {
         let shapes = match (&l.vector, &l.path) {
-            (Some(v), _) => v.shapes.clone(),
+            (Some(v), _) => v.shapes.to_vec(),
             (_, Some(p)) => vec![p.shape.clone()],
             _ => Vec::new(),
         };

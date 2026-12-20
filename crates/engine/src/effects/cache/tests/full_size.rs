@@ -19,7 +19,7 @@ fn square() -> VectorArt {
         fill: Paint::Colour(Rgba::new(1.0, 1.0, 1.0, 1.0)),
         ..VectorShape::default()
     };
-    VectorArt { shapes: vec![shape] }
+    VectorArt { shapes: vec![shape].into() }
 }
 
 /// A mesh blowing what lies in `(a, a)`–`(b, b)` up five times about `(a, a)`: its points keyed
@@ -138,7 +138,7 @@ fn text_under_a_bending_effect_is_drawn_at_full_size() {
 
 /// Forty zigzag strokes 5 pixels wide over about 730 × 500 pixels.
 fn zigzags() -> VectorArt {
-    let shapes = (0..40)
+    let shapes: Vec<_> = (0..40)
         .map(|k| {
             let y = 300.0 + k as f32 * 12.0;
             let points: Vec<Vec2> =
@@ -153,7 +153,7 @@ fn zigzags() -> VectorArt {
             }
         })
         .collect();
-    VectorArt { shapes }
+    VectorArt { shapes: shapes.into() }
 }
 
 #[test]

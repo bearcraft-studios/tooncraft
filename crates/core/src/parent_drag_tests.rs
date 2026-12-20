@@ -62,7 +62,8 @@ fn follower_layers(p: &mut Project, kind: Follower) -> Vec<DrawingLayer> {
                 let pts = vec![Vec2::new(x0, 60.0), Vec2::new(x1, 60.0), Vec2::new(x1, 120.0), Vec2::new(x0, 120.0)];
                 VectorShape::filled(&[pts], Rgba::from_rgb_hex(colour))
             };
-            l.vector = Some(VectorArt { shapes: vec![quad(150.0, 180.0, 0xC81E1E), quad(180.0, 210.0, 0x1E1EC8)] });
+            l.vector =
+                Some(VectorArt { shapes: vec![quad(150.0, 180.0, 0xC81E1E), quad(180.0, 210.0, 0x1E1EC8)].into() });
             l.redraw();
             vec![l]
         }

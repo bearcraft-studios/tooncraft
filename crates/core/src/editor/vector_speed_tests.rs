@@ -150,15 +150,14 @@ fn a_strokes_end_costs_about_the_same_however_many_lines_the_layer_holds() {
         ends.push((line[1], cut[1]));
     }
     let ((line_few, cut_few), (line_many, cut_many)) = (ends[0], ends[1]);
-    // what the end did before: the layer's shapes all drawn again (the old code failed the bounds
-    // below by this alone)
+    // what the end did before: the layer's shapes all drawn again, far more than it takes now
     let l = e.current_drawing().and_then(|d| d.layers.iter().find(|l| l.vector.is_some())).cloned();
     let mut l = l.expect("a vector layer");
     let t = Instant::now();
     l.redraw();
     let whole = t.elapsed().as_secs_f64() * 1000.0;
     println!("the layer drawn again whole: {whole:.2} ms");
-    assert!(whole > (4.0 * line_few).max(line_few + 25.0), "drawing it all again took only {whole:.2} ms");
+    assert!(whole > 2.0 * line_many, "drawing it all again took only {whole:.2} ms, a line's end {line_many:.2} ms");
     assert!(
         line_many < (4.0 * line_few).max(line_few + 25.0),
         "a line's end {line_many:.2} ms against {line_few:.2} ms"

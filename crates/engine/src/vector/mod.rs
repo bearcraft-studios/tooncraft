@@ -566,7 +566,66 @@ fn segment_distance(a: Vec2, b: Vec2, p: Vec2) -> f32 {
 /// A vector layer's shapes, the bottom one first.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct VectorArt {
-    pub shapes: Vec<VectorShape>,
+    pub shapes: Shapes,
+}
+
+/// A layer's shapes: a list its copies share until one of them is changed. (Each frame played takes
+/// a copy of its scene to make its pictures from with the session let go; every shape of every
+/// drawing in it was copied, 25 ms a frame with the session held for ten rows of lines.)
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Shapes(std::sync::Arc<Vec<VectorShape>>);
+
+impl std::ops::Deref for Shapes {
+    type Target = Vec<VectorShape>;
+
+    fn deref(&self) -> &Vec<VectorShape> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Shapes {
+    fn deref_mut(&mut self) -> &mut Vec<VectorShape> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<VectorShape>> for Shapes {
+    fn from(shapes: Vec<VectorShape>) -> Shapes {
+        Shapes(std::sync::Arc::new(shapes))
+    }
+}
+
+impl FromIterator<VectorShape> for Shapes {
+    fn from_iter<I: IntoIterator<Item = VectorShape>>(shapes: I) -> Shapes {
+        shapes.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl IntoIterator for Shapes {
+    type Item = VectorShape;
+    type IntoIter = std::vec::IntoIter<VectorShape>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::unwrap_or_clone(self.0).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Shapes {
+    type Item = &'a VectorShape;
+    type IntoIter = std::slice::Iter<'a, VectorShape>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Shapes {
+    type Item = &'a mut VectorShape;
+    type IntoIter = std::slice::IterMut<'a, VectorShape>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
 }
 
 impl VectorArt {
@@ -723,7 +782,7 @@ mod tests {
             {"v": 1, "c": {"r": 0, "g": 0, "b": 1, "a": 1}, "l": 1}]}}});
         let s = VectorShape::filled(&[square(0.0, 0.0, 40.0, 40.0)], Rgba::BLACK);
         let s = VectorShape { fill: Paint::read(Some(&g)), ..s };
-        let r = VectorArt { shapes: vec![s.clone()] }.render(48, 48);
+        let r = VectorArt { shapes: vec![s.clone()].into() }.render(48, 48);
         let [r0, _, b0, a0] = r.pixel(0, 20);
         let [r1, _, b1, _] = r.pixel(19, 20);
         let [r2, _, b2, _] = r.pixel(39, 20);
@@ -735,7 +794,7 @@ mod tests {
         assert_eq!(r.pixel(44, 20), [0, 0, 0, 0]);
         // a gradient stroke the same way
         let stroked = VectorShape { fill: Paint::None, stroke: Paint::read(Some(&g)), stroke_width: 4.0, ..s };
-        let r = VectorArt { shapes: vec![stroked] }.render(48, 48);
+        let r = VectorArt { shapes: vec![stroked].into() }.render(48, 48);
         assert!(r.pixel(0, 20)[0] > 200 && r.pixel(40, 20)[2] > 200, "{:?} {:?}", r.pixel(0, 20), r.pixel(40, 20));
     }
 
@@ -753,17 +812,17 @@ mod tests {
     fn shapes_fill_by_even_odd_and_strokes_go_on_top() {
         // a square with a square hole: even-odd leaves the middle clear whichever way it runs
         let mut s = VectorShape::filled(&[square(10.0, 10.0, 50.0, 50.0), square(20.0, 20.0, 40.0, 40.0)], Rgba::BLACK);
-        let r = VectorArt { shapes: vec![s.clone()] }.render(64, 64);
+        let r = VectorArt { shapes: vec![s.clone()].into() }.render(64, 64);
         assert_eq!(r.pixel(15, 15), [0, 0, 0, 255]);
         assert_eq!(r.pixel(30, 30), [0, 0, 0, 0]);
         s.stroke = Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 1.0));
         s.stroke_width = 4.0;
-        let r = VectorArt { shapes: vec![s.clone()] }.render(64, 64);
+        let r = VectorArt { shapes: vec![s.clone()].into() }.render(64, 64);
         // the stroke straddles the outer edge
         assert_eq!(r.pixel(10, 30), [255, 0, 0, 255]);
         assert_eq!(r.pixel(8, 30), [255, 0, 0, 255]);
         s.align = StrokeAlign::Inside;
-        let r = VectorArt { shapes: vec![s.clone()] }.render(64, 64);
+        let r = VectorArt { shapes: vec![s.clone()].into() }.render(64, 64);
         assert_eq!(r.pixel(8, 30), [0, 0, 0, 0]);
         assert_eq!(r.pixel(12, 30), [255, 0, 0, 255]);
     }
@@ -777,12 +836,12 @@ mod tests {
             LineCap::Round,
             LineJoin::Round,
         );
-        let r = VectorArt { shapes: vec![s.clone()] }.render(64, 64);
+        let r = VectorArt { shapes: vec![s.clone()].into() }.render(64, 64);
         assert_eq!(r.pixel(30, 17), [0, 0, 0, 255]);
         assert_eq!(r.pixel(30, 27), [0, 0, 0, 0]);
         assert_eq!(r.pixel(7, 20), [0, 0, 0, 255]);
         let butt = VectorShape { cap: LineCap::Butt, ..s.clone() };
-        let r = VectorArt { shapes: vec![butt] }.render(64, 64);
+        let r = VectorArt { shapes: vec![butt].into() }.render(64, 64);
         assert_eq!(r.pixel(7, 20), [0, 0, 0, 0]);
     }
 
@@ -799,7 +858,8 @@ mod tests {
                     LineCap::Butt,
                     LineJoin::Miter,
                 ),
-            ],
+            ]
+            .into(),
         };
         assert_eq!(art.hit(Vec2::new(10.0, 10.0), 0.0), Some(0));
         assert_eq!(art.hit(Vec2::new(30.0, 30.0), 0.0), Some(1));

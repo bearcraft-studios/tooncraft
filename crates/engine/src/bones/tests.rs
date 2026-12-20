@@ -1085,7 +1085,7 @@ fn vector_rigged(rig: Bones, keys: Keyframes, path: bool) -> (Project, Id) {
         p.new_path_layer("P", crate::vector::path_layer::PathArt { shape, ..Default::default() })
     } else {
         let mut l = p.new_vector_layer("V");
-        l.vector = Some(VectorArt { shapes: vec![shape] });
+        l.vector = Some(VectorArt { shapes: vec![shape].into() });
         l.pixels = crate::raster::Raster::new(200, 200);
         l.redraw();
         l

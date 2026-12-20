@@ -452,7 +452,7 @@ pub fn erase(art: &mut VectorArt, cut: &[Vec<Vec2>], tolerance: f32) -> bool {
             kept.push(shape);
         }
     }
-    art.shapes = kept;
+    art.shapes = kept.into();
     changed
 }
 
@@ -656,7 +656,7 @@ mod tests {
         crate::vector::render::lay(&mut r, &cov, Rgba::BLACK, crate::vector::render::Lay::Over);
         let shape = traced_shape(&r, Rgba::BLACK, 0.0).unwrap();
         assert_eq!(shape.subpaths.len(), 2);
-        let back = VectorArt { shapes: vec![shape] }.render(100, 100);
+        let back = VectorArt { shapes: vec![shape].into() }.render(100, 100);
         assert_eq!(back.pixel(50, 50)[3], 0);
         assert_eq!(back.pixel(50, 32)[3], 255);
         assert!(trace(&Raster::new(10, 10), TRACE_THRESHOLD).is_empty());
@@ -708,7 +708,8 @@ mod tests {
                     LineJoin::Miter,
                 ),
                 VectorShape::filled(&[square(80.0, 80.0, 90.0, 90.0)], Rgba::BLACK),
-            ],
+            ]
+            .into(),
         };
         let cut = square(10.0, -5.0, 20.0, 60.0);
         assert!(erase(&mut art, &[cut], 0.2));
@@ -739,7 +740,8 @@ mod tests {
                 VectorShape::filled(&[square(10.0, 0.0, 20.0, 10.0)], red),
                 VectorShape::filled(&[square(20.0, 0.0, 30.0, 10.0)], Rgba::BLACK),
                 VectorShape::filled(&[square(40.0, 0.0, 50.0, 10.0)], red),
-            ],
+            ]
+            .into(),
         };
         assert_eq!(recolour_reach(&art, 0, true), vec![0, 1]);
         assert_eq!(recolour_reach(&art, 0, false), vec![0]);
@@ -753,12 +755,13 @@ mod tests {
 
     #[test]
     fn a_tap_inside_closed_lines_finds_their_area_and_an_open_one_none() {
-        let art = VectorArt { shapes: vec![ring(10.0, 10.0, 60.0, 60.0, 4.0), ring(30.0, 30.0, 40.0, 40.0, 2.0)] };
+        let art =
+            VectorArt { shapes: vec![ring(10.0, 10.0, 60.0, 60.0, 4.0), ring(30.0, 30.0, 40.0, 40.0, 2.0)].into() };
         let (region, lowest) = enclosed(&art, Vec2::new(20.0, 20.0)).unwrap();
         assert_eq!(lowest, 0);
         // the area between the rings, the small ring's inside left out
         let fill = VectorShape::filled(&region, Rgba::BLACK);
-        let r = VectorArt { shapes: vec![fill] }.render(100, 100);
+        let r = VectorArt { shapes: vec![fill].into() }.render(100, 100);
         assert_eq!(r.pixel(20, 20)[3], 255);
         assert_eq!(r.pixel(35, 35)[3], 0);
         assert_eq!(r.pixel(80, 80)[3], 0);
@@ -775,7 +778,8 @@ mod tests {
                 4.0,
                 LineCap::Round,
                 LineJoin::Round,
-            )],
+            )]
+            .into(),
         };
         assert!(enclosed(&open, Vec2::new(40.0, 30.0)).is_none());
     }
@@ -851,7 +855,7 @@ mod tests {
                     points: vec![PathPoint::corner(1480.0, 880.0), PathPoint::corner(1520.0, 880.0)],
                     closed: false,
                 });
-                let mut art = VectorArt { shapes: vec![shape, line(&pts)] };
+                let mut art = VectorArt { shapes: vec![shape, line(&pts)].into() };
                 let cut = disc(at, 24.0);
                 let before = art.clone();
                 assert!(erase(&mut art, &[cut], 0.2), "dot {k}, {beside} px aside");
@@ -884,7 +888,8 @@ mod tests {
             let edge = 300.0 + i as f32 * 7.37;
             let past = 1.0e-3 * (1 + i % 30) as f32;
             let y = 200.0 + i as f32 * 3.1;
-            let mut art = VectorArt { shapes: vec![line(&[Vec2::new(edge - 60.0, y), Vec2::new(edge + past, y)])] };
+            let mut art =
+                VectorArt { shapes: vec![line(&[Vec2::new(edge - 60.0, y), Vec2::new(edge + past, y)])].into() };
             let cut = vec![
                 Vec2::new(edge - 40.0, y - 20.0),
                 Vec2::new(edge, y - 20.0),
@@ -927,7 +932,7 @@ mod tests {
         let start = std::time::Instant::now();
         let mut left = 0;
         for _ in 0..10 {
-            let mut art = VectorArt { shapes: vec![shape.clone()] };
+            let mut art = VectorArt { shapes: vec![shape.clone()].into() };
             assert!(erase(&mut art, &cut, tol));
             left = art.shapes[0].subpaths.len();
         }

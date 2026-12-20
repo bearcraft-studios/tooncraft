@@ -1690,7 +1690,7 @@ fn a_plugin_reads_sets_and_keys_a_layers_own_keys_and_a_path_or_vector_layers_po
             subpaths: vec![Subpath::polygon(&[Vec2::new(x, 0.0), Vec2::new(x + 4.0, 0.0), Vec2::new(x, 4.0)])],
             ..VectorShape::default()
         };
-        l.vector = Some(VectorArt { shapes: vec![shape(0.0), shape(10.0)] });
+        l.vector = Some(VectorArt { shapes: vec![shape(0.0), shape(10.0)].into() });
         l.redraw();
         true
     }));

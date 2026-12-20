@@ -302,7 +302,7 @@ mod tests {
         let mut l = p.new_vector_layer("Line");
         let points = [Vec2::new(x0, 10.0), Vec2::new(x0 + 10.0, 10.0)];
         let shape = VectorShape::stroked(&points, Rgba::BLACK, 2.0, LineCap::Butt, LineJoin::Miter);
-        l.vector = Some(VectorArt { shapes: vec![shape] });
+        l.vector = Some(VectorArt { shapes: vec![shape].into() });
         l.redraw();
         l
     }

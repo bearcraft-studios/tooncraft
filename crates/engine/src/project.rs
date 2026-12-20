@@ -1338,6 +1338,53 @@ impl Project {
 mod tests {
     use super::*;
 
+    /// The copy each frame of a symbol or an effect is made from shares the shapes of its vector layers:
+    /// taking it costs the same however many points they have (every shape of every drawing was copied:
+    /// 25 ms a frame played for ten rows of lines, the session held). One changed is its own from then
+    /// on.
+    #[test]
+    fn a_frames_copy_shares_the_shapes_of_its_vector_layers() {
+        use crate::vector::{VectorArt, VectorShape};
+        let lines = |points: usize| {
+            let mut p = Project::new("p", 256, 256, 24);
+            let ring: Vec<Vec2> = (0..points)
+                .map(|k| k as f32 * 0.05)
+                .map(|a| Vec2::new(128.0 + 90.0 * a.cos(), 128.0 + 90.0 * a.sin()))
+                .collect();
+            p.scenes[0].layers[0].drawings = (1..=200)
+                .map(|f| {
+                    let mut d = p.new_drawing(f, 1);
+                    let mut l = p.new_vector_layer("Lines");
+                    let shapes: Vec<_> = (0..20)
+                        .map(|_| VectorShape::filled(std::slice::from_ref(&ring), crate::colour::Rgba::BLACK))
+                        .collect();
+                    l.vector = Some(VectorArt { shapes: shapes.into() });
+                    d.layers = vec![l];
+                    d
+                })
+                .collect();
+            p
+        };
+        let copied = |p: &Project| {
+            let one = |_| {
+                let t = std::time::Instant::now();
+                drop(std::hint::black_box(p.frame_copy(0)));
+                t.elapsed().as_secs_f64() * 1000.0
+            };
+            (0..9).map(one).fold(f64::INFINITY, f64::min)
+        };
+        let (few, many) = (lines(3), lines(120));
+        let (least, most) = (copied(&few), copied(&many));
+        println!("a copy of 200 drawings of 20 shapes: {least:.3} ms with 3 points each, {most:.3} ms with 120");
+        let of = |p: &Project| p.scenes[0].layers[0].drawings[7].layers[0].vector.clone().unwrap().shapes;
+        let mut copy = many.frame_copy(0);
+        assert_eq!(of(&copy).as_ptr(), of(&many).as_ptr(), "shared");
+        assert!(most < least * 2.0 + 0.2, "{most:.3} ms against {least:.3} ms");
+        // changed in the copy: the copy's alone
+        copy.scenes[0].layers[0].drawings[7].layers[0].vector.as_mut().unwrap().shapes.pop();
+        assert_eq!((of(&copy).len(), of(&many).len()), (19, 20));
+    }
+
     #[test]
     fn a_kept_state_costs_the_tiles_a_change_replaced_and_the_layers_it_took_away() {
         use crate::raster::TILE_BYTES;

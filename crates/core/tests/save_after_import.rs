@@ -55,7 +55,7 @@ fn part(p: &mut Project, seed: u32) -> DrawingLayer {
         shapes.push(VectorShape::stroked(&line, Rgba::BLACK, 6.0, LineCap::Round, LineJoin::Round));
     }
     let mut v = p.new_vector_layer("Lines");
-    v.vector = Some(VectorArt { shapes });
+    v.vector = Some(VectorArt { shapes: shapes.into() });
     v.redraw();
     v
 }

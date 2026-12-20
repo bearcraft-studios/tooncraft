@@ -14,7 +14,7 @@ use tooncraft_engine::vector::{Paint, StrokeAlign};
 use tooncraft_engine::groups::{self, Group};
 use tooncraft_engine::project::{Drawing, Id, Project};
 use tooncraft_engine::vector::trim::{self, Item, Trimmed};
-use tooncraft_engine::vector::{VectorArt, VectorShape};
+use tooncraft_engine::vector::{Shapes, VectorArt, VectorShape};
 
 use super::effects::{EffectCard, EffectControl, EffectRowKind, Format, colour, row, slider};
 use super::keys::OpacityKeying;
@@ -279,7 +279,7 @@ pub(super) fn finish_vector_stroke(
             continue;
         }
         let Some(path) = l.path.as_mut() else { continue };
-        let mut art = VectorArt { shapes: if erasing { vec![path.shape.clone()] } else { Vec::new() } };
+        let mut art = VectorArt { shapes: if erasing { vec![path.shape.clone()].into() } else { Shapes::default() } };
         if !v.finish(&mut art, false) {
             continue;
         }
@@ -355,7 +355,7 @@ fn vector_layer_of(
         }
     }
     let mut v = p.new_vector_layer(&g.name);
-    v.vector = Some(VectorArt { shapes });
+    v.vector = Some(VectorArt { shapes: shapes.into() });
     v.visible = g.visible;
     v.locked = g.locked;
     v.fill_reference = g.fill_reference;

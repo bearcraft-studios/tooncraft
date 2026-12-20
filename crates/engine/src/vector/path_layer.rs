@@ -354,7 +354,7 @@ impl PathArt {
     /// Draws what it shows at `local` into a clear picture `width` × `height`, keeping it as what it
     /// drew last.
     pub fn draw(&mut self, keys: &Keyframes, local: i64, width: u32, height: u32) -> Raster {
-        self.drawn = VectorArt { shapes: vec![self.shape_at(keys, local)] };
+        self.drawn = VectorArt { shapes: vec![self.shape_at(keys, local)].into() };
         self.drawn_at = local;
         self.drawn.render_reaching(width, height)
     }

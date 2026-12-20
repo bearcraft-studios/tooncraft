@@ -1257,7 +1257,8 @@ mod tests {
         let rows: Vec<AnimationLayer> = (0..5).map(|i| p.new_animation_layer(&format!("row {i}"))).collect();
         let mut vector = p.new_vector_layer("v");
         let tri = vec![vec![Vec2::new(20.0, 30.0), Vec2::new(150.0, 60.0), Vec2::new(60.0, 170.0)]];
-        vector.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&tri, Rgba::new(0.2, 0.6, 0.1, 0.8))] });
+        vector.vector =
+            Some(VectorArt { shapes: vec![VectorShape::filled(&tri, Rgba::new(0.2, 0.6, 0.1, 0.8))].into() });
         vector.redraw();
         vector.transform = Transform { position: Vec2::new(30.0, -10.0), ..Transform::default() };
         let clip = &mut p.scenes[0];
@@ -1457,7 +1458,8 @@ mod tests {
             crate::geom::Vec2::new(15.0, 15.0),
             crate::geom::Vec2::new(5.0, 15.0),
         ]];
-        layer.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&square, Rgba::from_rgb_hex(0x000000))] });
+        layer.vector =
+            Some(VectorArt { shapes: vec![VectorShape::filled(&square, Rgba::from_rgb_hex(0x000000))].into() });
         layer.redraw();
         let clip = &mut p.scenes[0];
         clip.background_visible = false;

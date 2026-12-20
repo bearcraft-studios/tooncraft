@@ -667,7 +667,8 @@ mod tests {
         {
             let mut l = p.new_vector_layer("Shape");
             let quad = vec![Vec2::new(10.0, 40.0), Vec2::new(40.0, 40.0), Vec2::new(40.0, 60.0), Vec2::new(10.0, 60.0)];
-            l.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&[quad], Rgba::from_rgb_hex(0x1E64C8))] });
+            l.vector =
+                Some(VectorArt { shapes: vec![VectorShape::filled(&[quad], Rgba::from_rgb_hex(0x1E64C8))].into() });
             l.redraw();
             shape.drawings[0].layers = vec![l];
         }

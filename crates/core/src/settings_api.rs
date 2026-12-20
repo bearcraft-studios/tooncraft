@@ -2389,7 +2389,7 @@ mod tests {
         s.add_drawing();
         s.edit(|e| {
             let mut v = e.project.new_vector_layer("V");
-            v.vector = Some(VectorArt { shapes: vec![square(0.0, 0.0), square(5.0, 5.0)] });
+            v.vector = Some(VectorArt { shapes: vec![square(0.0, 0.0), square(5.0, 5.0)].into() });
             v.redraw();
             if let Some(d) = e.current_drawing_mut() {
                 d.layers.insert(0, v);

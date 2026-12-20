@@ -64,7 +64,7 @@ fn a_curve_is_cut_on_the_line_crossing_it_and_draws_as_it_did() {
         Subpath::polygon(&[Vec2::new(0.0, 28.0), Vec2::new(60.0, 28.0), Vec2::new(60.0, 33.0), Vec2::new(0.0, 33.0)]);
     let mut p = Project::new("t", 64, 64, 24);
     let mut l = p.new_vector_layer("V");
-    l.vector = Some(VectorArt { shapes: vec![shape(blob), shape(bar)] });
+    l.vector = Some(VectorArt { shapes: vec![shape(blob), shape(bar)].into() });
     l.redraw();
     let before = l.pixels.clone();
     assert!(cut_vector_layer(&mut l));
@@ -103,29 +103,29 @@ fn a_layer_with_a_stroke_that_shows_an_open_run_or_a_rounded_corner_is_left_whol
     let mut shapes = both();
     shapes[1].stroke = Paint::Colour(Rgba::new(0.0, 0.0, 0.0, 1.0));
     shapes[1].stroke_width = 2.0;
-    l.vector = Some(VectorArt { shapes: shapes.clone() });
+    l.vector = Some(VectorArt { shapes: shapes.clone().into() });
     assert!(!cut_vector_layer(&mut l));
     // a clear stroke, or one of no width, doesn't count
     shapes[1].stroke = Paint::Colour(Rgba::new(0.0, 0.0, 0.0, 0.0));
-    l.vector = Some(VectorArt { shapes: shapes.clone() });
+    l.vector = Some(VectorArt { shapes: shapes.clone().into() });
     assert!(cut_vector_layer(&mut l));
     shapes[1].stroke = Paint::Colour(Rgba::new(0.0, 0.0, 0.0, 1.0));
     shapes[1].stroke_width = 0.0;
-    l.vector = Some(VectorArt { shapes });
+    l.vector = Some(VectorArt { shapes: shapes.into() });
     assert!(cut_vector_layer(&mut l));
     // an open run
     let mut shapes = both();
     shapes[0].subpaths[0].closed = false;
-    l.vector = Some(VectorArt { shapes });
+    l.vector = Some(VectorArt { shapes: shapes.into() });
     assert!(!cut_vector_layer(&mut l));
     // a rounded corner
     let mut shapes = both();
     shapes[0].path_other.insert("r".into(), serde_json::json!([{"s": 0, "p": 1}, 3.0]));
-    l.vector = Some(VectorArt { shapes: shapes.clone() });
+    l.vector = Some(VectorArt { shapes: shapes.clone().into() });
     assert!(!cut_vector_layer(&mut l));
     // a corner kept sharp (radius 0) doesn't count, and is let go with the old places
     shapes[0].path_other.insert("r".into(), serde_json::json!([{"s": 0, "p": 1}, 0.0]));
-    l.vector = Some(VectorArt { shapes });
+    l.vector = Some(VectorArt { shapes: shapes.into() });
     assert!(cut_vector_layer(&mut l));
     assert!(!l.vector.as_ref().unwrap().shapes[0].path_other.contains_key("r"));
 }
@@ -173,9 +173,10 @@ fn every_scene_and_clip_is_gone_through_and_the_layers_changed_counted() {
     let mut row = p.new_animation_layer("Row");
     let mut d = p.new_drawing(1, 1);
     let mut v = p.new_vector_layer("V");
-    v.vector = Some(VectorArt { shapes: vec![shape(square(0.0, 0.0, 10.0)), shape(square(5.0, 5.0, 10.0))] });
+    v.vector = Some(VectorArt { shapes: vec![shape(square(0.0, 0.0, 10.0)), shape(square(5.0, 5.0, 10.0))].into() });
     let mut apart = p.new_vector_layer("Apart");
-    apart.vector = Some(VectorArt { shapes: vec![shape(square(0.0, 0.0, 4.0)), shape(square(20.0, 20.0, 4.0))] });
+    apart.vector =
+        Some(VectorArt { shapes: vec![shape(square(0.0, 0.0, 4.0)), shape(square(20.0, 20.0, 4.0))].into() });
     let g = p.new_layer_group("G");
     let a = path_layer(&mut p, "A", square(0.0, 0.0, 10.0));
     let b = path_layer(&mut p, "B", square(10.0, 4.0, 10.0));

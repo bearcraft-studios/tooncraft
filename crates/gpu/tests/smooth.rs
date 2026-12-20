@@ -144,7 +144,7 @@ fn scene(w: u32, h: u32) -> Project {
         Vec2::new(w as f32 * 0.5, h as f32 * 0.3),
         Vec2::new(w as f32 * 0.2, h as f32 * 0.85),
     ]];
-    vector.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&tri, Rgba::new(0.2, 0.6, 0.1, 0.8))] });
+    vector.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&tri, Rgba::new(0.2, 0.6, 0.1, 0.8))].into() });
     vector.redraw();
     vector.transform = moved((0.0, 0.0), (12.3, -4.6), 0.08, (1.0, 1.0));
     let mut group = p.new_layer_group("G");

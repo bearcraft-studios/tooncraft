@@ -256,7 +256,7 @@ fn a_line_that_meets_nothing_goes_whole_and_a_near_miss_is_nothing() {
     let ring = lined(vec![Subpath::polygon(&[v(100.0, 100.0), v(300.0, 100.0), v(200.0, 300.0)])]);
     let mut a = art(&[&ring, &wall]);
     assert!(trim_art(&mut a, &run(&[(200.0, 50.0), (200.0, 150.0)])).is_some());
-    assert_eq!(a.shapes, [wall]);
+    assert_eq!(*a.shapes, [wall]);
 }
 
 #[test]

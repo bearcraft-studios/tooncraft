@@ -389,7 +389,8 @@ impl Editor {
                     // (under the lines round it, a pixel past their inner edge: no seam along it)
                     let region = tools::reaching_under(&region, tools::FILL_UNDER_LINES);
                     let shape = VectorShape::filled(&region, colour);
-                    art.shapes.insert(lowest.min(art.shapes.len()), shape);
+                    let at = lowest.min(art.shapes.len());
+                    art.shapes.insert(at, shape);
                     true
                 }
                 None => {
@@ -551,7 +552,7 @@ impl Editor {
                 Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()))
             };
             let mut v = e.project.new_vector_layer(&name);
-            v.vector = Some(VectorArt { shapes: vec![shape] });
+            v.vector = Some(VectorArt { shapes: vec![shape].into() });
             v.redraw();
             let Some(d) = e.current_drawing_mut() else { return false };
             let (at, depth) = match group {
@@ -1067,7 +1068,8 @@ mod tests {
         eprintln!("the thinnest pixel inside the line: alpha {thinnest}");
         assert!(thinnest >= 250, "a seam: alpha {thinnest} inside the line");
         // nothing of the fill past the line's outer edge: the outside as the line alone leaves it
-        let line_alone = tooncraft_engine::vector::VectorArt { shapes: vec![a.shapes[1].clone()] }.render(200, 100);
+        let line_alone =
+            tooncraft_engine::vector::VectorArt { shapes: vec![a.shapes[1].clone()].into() }.render(200, 100);
         for y in 0..100u32 {
             for x in 0..200u32 {
                 if (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) >= r {

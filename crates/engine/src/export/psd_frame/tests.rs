@@ -252,7 +252,7 @@ fn a_vector_layer_is_kept_as_a_closed_folder_of_its_shapes_unless_rasterized() {
     outlined.stroke = Paint::Colour(Rgba::new(0.0, 0.0, 1.0, 0.5));
     outlined.stroke_width = 3.0;
     let art = v.vector.as_mut().unwrap();
-    art.shapes = vec![VectorShape::filled(&[square], Rgba::new(1.0, 0.0, 0.0, 1.0)), outlined];
+    art.shapes = vec![VectorShape::filled(&[square], Rgba::new(1.0, 0.0, 0.0, 1.0)), outlined].into();
     v.redraw();
     // moved right by 2: its paths with it
     v.transform.position.x += 2.0;
@@ -429,7 +429,7 @@ fn the_stroke_style_is_left_out_for_a_stroke_that_shows_nothing_and_the_fill_swi
     let mut p = Project::new("t", 20, 10, 24);
     let mut clip = p.scenes[0].clone();
     let mut v = p.new_vector_layer("Ink");
-    v.vector.as_mut().unwrap().shapes = shapes;
+    v.vector.as_mut().unwrap().shapes = shapes.into();
     v.redraw();
     clip.layers[0].drawings[0].layers = vec![v];
     let f = export(&clip, PsdSettings::default());

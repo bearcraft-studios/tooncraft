@@ -63,7 +63,7 @@ fn project(art: Art) -> Project {
                 ..VectorShape::default()
             };
             let mut l = p.new_vector_layer("Art");
-            l.vector = Some(VectorArt { shapes: vec![shape] });
+            l.vector = Some(VectorArt { shapes: vec![shape].into() });
             l.pixels = Raster::new(CANVAS.0, CANVAS.1);
             l.redraw();
             l

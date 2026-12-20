@@ -412,7 +412,7 @@ fn a_swipe_on_a_layer_of_five_hundred_strokes_ends_as_quickly_as_a_cut() {
         shapes.push(s);
     }
     if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
-        l.vector = Some(VectorArt { shapes });
+        l.vector = Some(VectorArt { shapes: shapes.into() });
         l.redraw();
     }
     let drawn = art(&e);

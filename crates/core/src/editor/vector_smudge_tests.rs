@@ -36,7 +36,7 @@ fn editor() -> Editor {
     let mut b = p.new_path_layer("Lower", path(70.0));
     (a.depth, b.depth) = (1, 1);
     let mut v = p.new_vector_layer("Vector");
-    v.vector = Some(VectorArt { shapes: vec![line(50.0)] });
+    v.vector = Some(VectorArt { shapes: vec![line(50.0)].into() });
     v.redraw();
     let d = &mut p.scenes[0].layers[0].drawings[0];
     d.length = 10;

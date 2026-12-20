@@ -390,7 +390,7 @@ impl Editor {
                     );
                     changed |= self.write_layer(cl.layer, |l| {
                         if let Some(art) = l.vector.as_mut() {
-                            art.shapes = shapes;
+                            art.shapes = shapes.into();
                         }
                         l.redraw();
                         l.settle_pivot();
@@ -506,7 +506,7 @@ impl Editor {
                 Parts::Path { inside: None, .. } => false,
                 Parts::Shapes { inside, .. } => {
                     if let Some(art) = m.vector.as_mut() {
-                        art.shapes = inside.clone();
+                        art.shapes = inside.clone().into();
                     }
                     m.redraw();
                     !inside.is_empty()
@@ -542,7 +542,7 @@ impl Editor {
                         continue;
                     }
                     if let Some(art) = l.vector.as_mut() {
-                        art.shapes = outside.clone();
+                        art.shapes = outside.clone().into();
                     }
                     l.redraw();
                     l.settle_pivot();

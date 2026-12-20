@@ -49,7 +49,7 @@ fn project(kind: Kind) -> Project {
     } else {
         let mut l = p.new_vector_layer("Vector");
         let pts = vec![Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)];
-        l.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&[pts], Rgba::BLACK)] });
+        l.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&[pts], Rgba::BLACK)].into() });
         l.redraw();
         l
     };

@@ -1743,7 +1743,7 @@ impl Reader {
         // its shape at its first frame worked out now (what selecting it reads), its pixels drawn
         // the first time it is shown (as a vector layer's)
         if let Some(p) = l.path.as_mut() {
-            p.drawn = crate::vector::VectorArt { shapes: vec![p.shape_at(&l.keyframes, p.drawn_at)] };
+            p.drawn = crate::vector::VectorArt { shapes: vec![p.shape_at(&l.keyframes, p.drawn_at)].into() };
             let shown = std::sync::Arc::new(p.drawn.clone());
             let past = shown.reaches_past(self.canvas.0, self.canvas.1);
             let reach = if past { shown.reach(self.canvas.0, self.canvas.1) } else { None };

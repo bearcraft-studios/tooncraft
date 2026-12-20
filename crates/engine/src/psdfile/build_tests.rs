@@ -69,7 +69,7 @@ fn scene() -> (Project, Clip) {
     words.drawings[0].layers = vec![text];
     let mut v = p.new_vector_layer("Ink");
     let square = vec![Vec2::new(20.0, 10.0), Vec2::new(30.0, 10.0), Vec2::new(30.0, 20.0), Vec2::new(20.0, 20.0)];
-    v.vector.as_mut().unwrap().shapes = vec![VectorShape::filled(&[square], Rgba::new(1.0, 1.0, 0.0, 1.0))];
+    v.vector.as_mut().unwrap().shapes = vec![VectorShape::filled(&[square], Rgba::new(1.0, 1.0, 0.0, 1.0))].into();
     v.redraw();
     let mut shapes = p.new_animation_layer("Shapes");
     shapes.drawings[0].layers = vec![v];

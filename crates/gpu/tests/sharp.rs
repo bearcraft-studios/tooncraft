@@ -97,7 +97,7 @@ fn a_vector_edge_at_400_percent_has_at_most_two_pixels_of_ramp() {
     let Some(gpu) = gpu() else { return };
     let size = (512, 512);
     // edges at x 60.3 and 180.3: on the screen at 141.2 and 621.2
-    let art = VectorArt { shapes: vec![quad(60.3, 50.0, 180.3, 200.0, 0x000000)] };
+    let art = VectorArt { shapes: vec![quad(60.3, 50.0, 180.3, 200.0, 0x000000)].into() };
     let own = art.render_reaching(256, 256);
     let f = frame((256, 256), vec![layer(7, &own)]);
     let mut plain = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
@@ -121,7 +121,7 @@ fn pixel_layers_show_bit_exact_as_before() {
     let Some(gpu) = gpu() else { return };
     let size = (512, 512);
     let ink = inked(256, 256);
-    let art = VectorArt { shapes: vec![quad(120.5, 20.0, 200.0, 120.0, 0x204080)] };
+    let art = VectorArt { shapes: vec![quad(120.5, 20.0, 200.0, 120.0, 0x204080)].into() };
     let own = art.render_reaching(256, 256);
     let view = [4.0, 0.0, 0.0, 4.0, -40.0, 0.0];
     let s = sharp_of(&[(7, &art, &own)], view, size);
@@ -147,7 +147,7 @@ fn at_100_percent_or_less_nothing_changes() {
     let Some(gpu) = gpu() else { return };
     let size = (512, 512);
     let ink = inked(256, 256);
-    let art = VectorArt { shapes: vec![quad(60.3, 50.0, 180.3, 200.0, 0x000000)] };
+    let art = VectorArt { shapes: vec![quad(60.3, 50.0, 180.3, 200.0, 0x000000)].into() };
     let own = art.render_reaching(256, 256);
     let f = frame((256, 256), vec![layer(5, &ink), layer(7, &own)]);
     let s = sharp_of(&[(7, &art, &own)], VIEW_400, size);
@@ -169,7 +169,7 @@ fn twenty_vector_layers_at_400_percent_keep_frames_quick() {
     let arts: Vec<VectorArt> = (0..20)
         .map(|i| {
             let (x, y) = (560.0 + 13.7 * i as f32, 300.0 + 9.3 * i as f32);
-            VectorArt { shapes: vec![quad(x, y, x + 300.5, y + 200.25, 0x101010 * (i % 15 + 1))] }
+            VectorArt { shapes: vec![quad(x, y, x + 300.5, y + 200.25, 0x101010 * (i % 15 + 1))].into() }
         })
         .collect();
     let owns: Vec<Raster> = arts.iter().map(|a| a.render_reaching(canvas.0, canvas.1)).collect();
@@ -284,7 +284,7 @@ fn pictures_sent_over_frames_show_the_frame_after_their_last_tiles() {
     let arts: Vec<VectorArt> = (0..12)
         .map(|i| {
             let x = 150.3 + 7.0 * i as f32;
-            VectorArt { shapes: vec![quad(x, 140.0, 380.0, 370.0, 0x0a0a0a * (i % 15 + 1))] }
+            VectorArt { shapes: vec![quad(x, 140.0, 380.0, 370.0, 0x0a0a0a * (i % 15 + 1))].into() }
         })
         .collect();
     let owns: Vec<Raster> = arts.iter().map(|a| a.render_reaching(canvas.0, canvas.1)).collect();
@@ -318,7 +318,7 @@ fn pictures_sent_over_frames_show_the_frame_after_their_last_tiles() {
     assert!(anew == after);
     // one picture, sent in a frame: shown by that frame
     let mut one = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-    let small = VectorArt { shapes: vec![quad(200.3, 200.0, 230.3, 240.0, 0x000000)] };
+    let small = VectorArt { shapes: vec![quad(200.3, 200.0, 230.3, 240.0, 0x000000)].into() };
     let own = small.render_reaching(canvas.0, canvas.1);
     let f = frame(canvas, vec![layer(7, &own)]);
     let plain = shown(&gpu, &mut one, &f, view, size);
@@ -465,7 +465,7 @@ fn a_zoom_out_past_what_the_pictures_hold_shows_vector_layers_blended_not_as_pix
     let ink = inked(256, 256);
     // edges at x 60.5 and 180.5: at 200 % the canvas's pixels 60 and 180, half covered, on the
     // screen at 120-121 and 360-361
-    let art = VectorArt { shapes: vec![quad(60.5, 60.0, 180.5, 200.0, 0x000000)] };
+    let art = VectorArt { shapes: vec![quad(60.5, 60.0, 180.5, 200.0, 0x000000)].into() };
     let own = art.render_reaching(256, 256);
     let f = frame((256, 256), vec![layer(5, &ink), layer(7, &own)]);
     let s = sharp_of(&[(7, &art, &own)], VIEW_400, size);

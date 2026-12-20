@@ -918,7 +918,7 @@ fn shapes_under_a_mesh_are_worked_on_at_the_quality_s_full_size() {
         fill: Paint::Colour(crate::colour::Rgba::new(1.0, 1.0, 1.0, 1.0)),
         ..VectorShape::default()
     };
-    let art = VectorArt { shapes: vec![square] };
+    let art = VectorArt { shapes: vec![square].into() };
     let mut m = mesh::Mesh {
         points: vec![Vec2::new(8.0, 8.0), Vec2::new(16.0, 8.0), Vec2::new(16.0, 16.0), Vec2::new(8.0, 16.0)],
         ..mesh::Mesh::default()
