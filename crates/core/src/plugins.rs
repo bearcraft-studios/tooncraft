@@ -35,6 +35,9 @@ mod package;
 mod panel;
 mod panels;
 mod reach;
+pub mod registry;
+#[cfg(test)]
+mod registry_tests;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -221,6 +224,14 @@ pub struct PluginLook {
     pub surround: Option<u32>,
 }
 
+/// A plugin the app comes with that was removed: what the Plugins page lists to restore it by.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RemovedCore {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
 /// What a plugin file is, for the screen that asks whether to import it. `refused`: it can't be,
 /// and why; nothing else is set.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -360,6 +371,11 @@ pub struct Plugins {
     /// The app's own file of each plugin it comes with, by id: what it holds
     /// ([`craft_plugin_host::digest::content_digest`]). Restricted mode trusts a plugin by this alone.
     shipped: Shipped,
+    /// What each plugin the app comes with is called, in their order, with the place of its file in
+    /// `core_files`.
+    core: Vec<(usize, RemovedCore)>,
+    /// The app's own plugin files, to restore one removed from.
+    core_files: std::sync::OnceLock<&'static [(&'static str, &'static [u8])]>,
     /// The plugins running.
     hosts: Mutex<Vec<Arc<HostShared>>>,
     /// Those that stopped by themselves since the list was last read, and why.
@@ -473,6 +489,15 @@ impl Plugins {
                 .filter_map(|(_, p)| p.as_ref().ok().map(|p| (p.manifest.id.clone(), p.manifest.digest.clone())))
                 .collect(),
         );
+        let core = read
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (_, p))| {
+                let m = &p.as_ref().ok()?.manifest;
+                let named = RemovedCore { id: m.id.clone(), name: m.name.clone(), description: m.description.clone() };
+                Some((at, named))
+            })
+            .collect();
         let plugins = Arc::new_cyclic(|me| {
             let app = artwork::ToonApp::new(me.clone());
             let side = app.side();
@@ -481,6 +506,8 @@ impl Plugins {
                 list: Mutex::new(Listed::default()),
                 store,
                 shipped,
+                core,
+                core_files: std::sync::OnceLock::new(),
                 hosts: Mutex::new(Vec::new()),
                 stopped: Mutex::new(Vec::new()),
                 listening: AtomicU64::new(0),
@@ -645,6 +672,22 @@ impl Plugins {
     fn community(&self, list: &Listed, id: &str) -> bool {
         let kept = list.files.iter().find(|p| p.manifest.id == id).map(|p| p.manifest.digest.as_str());
         self.shipped.community(id, kept)
+    }
+
+    /// Whether `id` is one of the plugins the app comes with, kept or removed.
+    pub(crate) fn is_shipped(&self, id: &str) -> bool {
+        self.shipped.0.contains_key(id)
+    }
+
+    /// What plugin `id` can do, as the import screen says it; none if it isn't here.
+    pub(crate) fn can_do_of(&self, id: &str) -> Option<String> {
+        let here = self.listed().files.iter().any(|p| p.manifest.id == id);
+        here.then(|| FULL_ACCESS_SENTENCE.to_owned())
+    }
+
+    /// The app's own plugin files, given once: what [`Plugins::restore_core`] restores from.
+    pub(crate) fn use_core_files(&self, files: &'static [(&'static str, &'static [u8])]) {
+        let _ = self.core_files.set(files);
     }
 
     /// Starts every plugin on that may run now.
@@ -1419,6 +1462,7 @@ impl Plugins {
         }
         let started = std::time::Instant::now();
         let plugins = Plugins::kept_in(Some(dir), bundled::BUNDLED);
+        plugins.use_core_files(bundled::BUNDLED);
         // (on the thread starting the app: the files read and checked; nothing compiled here)
         log::info!("plugins ready in {} ms, {} running", started.elapsed().as_millis(), plugins.running_count());
         plugins
@@ -1475,6 +1519,24 @@ impl Plugins {
     pub fn plugins(&self) -> Vec<PluginInfo> {
         let list = self.listed();
         list.files.iter().map(|p| self.info(&list, p)).collect()
+    }
+
+    /// The plugins the app comes with that were removed, in the order it comes with them: what the
+    /// Plugins page offers to restore.
+    pub fn removed_core(&self) -> Vec<RemovedCore> {
+        let list = self.listed();
+        let gone = |id: &str| list.added.contains(id) && !list.files.iter().any(|p| p.manifest.id == id);
+        self.core.iter().filter(|(_, c)| gone(&c.id)).map(|(_, c)| c.clone()).collect()
+    }
+
+    /// Restores plugin `id`, which the app comes with and which was removed: the app's own file of
+    /// it added again, off, as it first came. What to say if it couldn't be.
+    pub fn restore_core(&self, id: String) -> Option<String> {
+        let at = self.core.iter().find(|(_, c)| c.id == id).map(|(at, _)| *at);
+        match at.and_then(|at| self.core_files.get()?.get(at)) {
+            Some((_, bytes)) => self.install(bytes.to_vec()),
+            None => Some("This plugin isn't one the app comes with.".to_owned()),
+        }
     }
 
     /// Moves on whenever the list, a card, a panel or the look changes: read them again then.

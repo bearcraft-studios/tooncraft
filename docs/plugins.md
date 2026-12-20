@@ -742,7 +742,8 @@ Each folder of [`plugins/`](../plugins) is a plugin, packed by `python tools/pac
 into `crates/core/bundled-plugins/` (with the SHA-256 of the sources it was built from, which the
 tests hold it to). The app adds each to the plugin folder the first time it comes with it, through the door an import
 goes by, **off**, and from then on it is like any imported plugin: the same file format, checked, kept and run the same
-way, removable (removed, it stays removed). A newer copy that comes with an update takes the place
+way, removable (removed, it stays removed until **Restore** on the Plugins page adds the app's own file of it again,
+off). A newer copy that comes with an update takes the place
 of the older one, keeping whether it was on and what it had set. The app holds no code for any one of
 them.
 
@@ -788,6 +789,33 @@ So they're written again whenever anything they're written from changes:
 The rewrite is part of the same undo step. Playing back costs nothing more than playing keys. They're
 written across the frames the rig is keyed over (a drawing layer's within its drawing), and the keys
 they wrote last time are taken out first.
+
+## The plugin store
+
+Settings › Plugins has two sections: **Core Plugins**, those the app comes with, and **Community
+Plugins**, everything else, under the store's card. **Browse Plugins** reads ToonCraft's list, the
+repository `bearcraft-studios/tooncraft-plugins` (`plugins.json`: one entry per plugin;
+`stats.json`: downloads, written by its Action), and shows the plugins naming `tooncraft` among
+their `apps` that run on this version. Searched, sorted (most downloaded, recently updated,
+recently listed, name) or only those installed, each has a page: its version, its repository, its
+newest release's notes and its README.
+
+- **To list a plugin**, open a pull request on that repository adding its entry. The plugin itself
+  stays in its author's repository: a release per version (the tag is the version), carrying one
+  `.craft-plugin` file, and a `README.md`.
+- **Install** takes the file of the repository's newest release: over https from GitHub only, the
+  size and SHA-256 the release says, the manifest's id the entry's. It is then read as any import
+  is, and the app asks first, with what a plugin can do and where the file came from. It starts
+  **off**; Restricted mode holds it like any plugin from outside the app.
+- **Updates** are looked for as Browse opens (each plugin's release at most every 6 hours) and on
+  Refresh and **Check for Updates**, never in the background, and installed only by a tap. The plugin
+  keeps its settings, and stays on or off.
+- **Install from URL** takes `owner/name`, a GitHub address, or a plugin file's own address.
+
+What was read last is kept beside the plugins (`plugin-store/`), so Browse works offline and says
+how old its list is. The code is the shared host's `registry` module; the app's words and its list's
+address are in `crates/core/src/plugins/registry.rs`. Requests are made by Android's own client, and
+by the system's `curl` on the desktop.
 
 ## Add only
 
