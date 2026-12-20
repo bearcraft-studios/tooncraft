@@ -1165,8 +1165,10 @@ fn editor_within(project: Project, memory: &MemoryFacts) -> Editor {
     e
 }
 
-/// How many frames ahead of the one shown their pictures are unpacked while playing.
-pub const PLAY_AHEAD: u32 = 3;
+/// How many frames ahead of the one shown their pictures are unpacked while playing (a cut to a scene
+/// of other drawings takes longer to unpack than three frames last), while they take no more than
+/// half of what the unpacked pictures may with the frame's own: what is kept past that limit.
+pub const PLAY_AHEAD: u32 = 12;
 
 /// A project file is opened only when the memory free is at least this many times its size (its
 /// pictures stay packed in memory as the file has them, beside the rest it reads).
@@ -2276,7 +2278,8 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
     }
     // playing: the next frames' pictures unpacked ahead (the frame itself waits for its own)
     if st.editor.playing() {
-        tooncraft_engine::unpack::unpack_soon(st.editor.pictures_next(PLAY_AHEAD), false);
+        let room = tooncraft_engine::unpack::limit() / 2;
+        tooncraft_engine::unpack::unpack_next(st.editor.pictures_next(PLAY_AHEAD, room));
     }
     let grid = appearance::background_grid(st);
     let editor = &mut st.editor;

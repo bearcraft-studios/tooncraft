@@ -611,7 +611,7 @@ impl Packed {
 
     /// Lets go of its pixels (they are unpacked again when next wanted); whether it held them.
     /// Never waits: one being unpacked or read this moment is left as it is.
-    pub(crate) fn let_go(&self) -> bool {
+    pub fn let_go(&self) -> bool {
         let Ok(mut held) = self.tiles.try_lock() else { return false };
         let had = held.take().is_some();
         self.unpacked.store(false, Ordering::Release);
@@ -635,7 +635,7 @@ impl Packed {
     }
 
     /// The frame it was last drawn in (see [`crate::unpack::now`]).
-    pub(crate) fn drawn(&self) -> u64 {
+    pub fn drawn(&self) -> u64 {
         self.drawn.load(Ordering::Relaxed)
     }
 

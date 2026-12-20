@@ -11,9 +11,11 @@
 //! canvas, the picture of the clips a symbol was entered from is made on a thread of its own, see
 //! `context_ahead`: no frame waits for it.)
 //!
-//! The pictures a press called off, an undo or a redo brought back (see `Editor::brought_back`)
-//! are drawn whole, never a stand-in: one of them the frame shows still packed is unpacked by the
-//! work too, so that the session isn't held while it is.
+//! The pictures of a frame played, and those a press called off, an undo or a redo brought back
+//! (see `Editor::brought_back`), are drawn whole, never a stand-in: one of them the frame shows
+//! still packed is unpacked by the work too, on every worker, so that the session isn't held while
+//! it is. (A played frame's were unpacked, or drawn from their shapes, one after another as it was
+//! gathered, the session held: 100 ms a frame for ten rows of vector lines on the PC.)
 //!
 //! What changed meanwhile is drawn by the next frame: the frame is drawn for the session as it was
 //! when its work was taken, a picture made from what changed since shows for that one frame, one
@@ -76,7 +78,8 @@ pub(crate) struct FrameWork {
     pictures: Option<Pictures>,
     liquify: Option<LiquifyWork>,
     lift: Option<LiftWork>,
-    /// The pictures brought back that the frame shows still packed, to unpack.
+    /// The pictures of a frame played, or brought back, that the frame shows still packed, to
+    /// unpack.
     unpack: Vec<Arc<Packed>>,
 }
 
@@ -118,6 +121,10 @@ impl FrameWork {
 
     /// Makes the pictures: the slow part, with the session let go.
     pub(crate) fn run(&mut self) {
+        // (first: the effects and symbols read some of them)
+        if !self.unpack.is_empty() {
+            tooncraft_engine::unpack::unpack_now(std::mem::take(&mut self.unpack));
+        }
         if let Some(p) = self.pictures.as_mut() {
             let Pictures { project, open, frame, canvas, symbols, effects, context, made_context, context_symbols } = p;
             if let Some(project) = project.as_mut() {
@@ -141,9 +148,6 @@ impl FrameWork {
         }
         if let Some(w) = self.lift.as_mut() {
             w.run();
-        }
-        if !self.unpack.is_empty() {
-            tooncraft_engine::unpack::unpack_now(std::mem::take(&mut self.unpack));
         }
     }
 }
@@ -218,7 +222,7 @@ impl Editor {
         }
         work.liquify = self.liquify_work();
         work.lift = self.lift_work();
-        work.unpack = self.brought_back_packed();
+        work.unpack = if self.playing() && !reused { self.pictures_shown() } else { self.brought_back_packed() };
         work
     }
 

@@ -243,6 +243,8 @@ struct Queue {
     /// (asked for again, it keeps its place; urgently, it moves to the front), and asked for after
     /// it was done (let go of since), it is lined up again.
     lined: HashSet<usize>,
+    /// Those asked for last for the frames coming next while playing (see [`unpack_next`]).
+    next: HashSet<usize>,
     busy: usize,
     workers: usize,
 }
@@ -260,6 +262,23 @@ impl Queue {
         for x in self.waiting.drain(..) {
             self.lined.remove(&spot(&x));
         }
+    }
+
+    /// `pictures` lined up before all others as [`unpack_next`] says: those it lined up before and
+    /// aren't among them leave the line. How many are waiting after.
+    fn line_up_next(&mut self, pictures: Vec<Arc<Packed>>) -> usize {
+        let next: HashSet<usize> = pictures.iter().map(spot).collect();
+        let before = std::mem::replace(&mut self.next, next);
+        let Queue { waiting, lined, next, .. } = self;
+        waiting.retain(|x| {
+            let at = spot(x);
+            let past = before.contains(&at) && !next.contains(&at);
+            if past {
+                lined.remove(&at);
+            }
+            !past
+        });
+        self.line_up(pictures, true)
     }
 
     /// `pictures` lined up as [`unpack_soon`] says, each once: those in line already keep their
@@ -314,9 +333,23 @@ fn pool() -> &'static Pool {
 /// Unpacks `pictures` on the workers, in order (`urgent`: before those already waiting); those
 /// unpacked already are left out.
 pub fn unpack_soon(pictures: Vec<Arc<Packed>>, urgent: bool) {
+    lined_up(|q| q.line_up(pictures, urgent));
+}
+
+/// Has the workers unpack the pictures of the frames coming next while playing, the nearest first,
+/// before any others; those asked for so before and not now leave the line (playing has moved past
+/// them, or comes to them later). One unpacked already counts as read now, so it isn't let go of
+/// before its frame comes, the nearest last.
+pub fn unpack_next(pictures: Vec<Arc<Packed>>) {
+    pictures.iter().rev().filter(|p| p.is_unpacked()).for_each(|p| p.mark_used());
+    lined_up(|q| q.line_up_next(pictures));
+}
+
+/// Pictures put in line by `line_up`, which says how many wait then, with workers enough for them.
+fn lined_up(line_up: impl FnOnce(&mut Queue) -> usize) {
     let p = pool();
     let Ok(mut q) = p.queue.lock() else { return };
-    let waiting = q.line_up(pictures, urgent);
+    let waiting = line_up(&mut q);
     let wanted = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, MOST_WORKERS).min(waiting);
     while q.workers < wanted {
         let spawned = std::thread::Builder::new().name("unpack".into()).spawn(work);
@@ -530,6 +563,15 @@ mod tests {
         assert!(q.waiting.is_empty());
         q.line_up(vec![a.clone(), c.clone()], false);
         assert_eq!(order(&q), [0, 2], "lined up again");
+        // playing: the next frames' before the others, those played past gone from the line
+        let mut q = Queue::default();
+        q.line_up(vec![c.clone()], false);
+        q.line_up_next(vec![a.clone(), b.clone()]);
+        assert_eq!(order(&q), [0, 1, 2]);
+        q.line_up_next(vec![b.clone()]);
+        assert_eq!(order(&q), [1, 2]);
+        q.line_up_next(vec![a.clone(), b.clone()]);
+        assert_eq!(order(&q), [0, 1, 2], "come round to again");
         // (one unpacked already isn't lined up at all)
         let mut q = Queue::default();
         Packed::unpack(&a);

@@ -611,6 +611,13 @@ impl ApplicationHandler for App {
         pen::watch(&window, self.wake.clone());
         let library = ProjectLibrary::new(projects_folder().to_string_lossy().into_owned());
         let session = Session::new();
+        // the computer's memory, for the pictures a large project keeps ready to play (the core reads
+        // it itself on Linux)
+        if !cfg!(target_os = "linux")
+            && let (Some(total), _) = logfile::memory()
+        {
+            session.set_memory(total, 0, 0);
+        }
         // a tablet's pen may come as the mouse (macOS and X11 hand it over so, as does Windows
         // with its driver's WinTab unread): the mouse's hold follows the pen's pipette setting
         session.set_mouse_may_be_pen(true);

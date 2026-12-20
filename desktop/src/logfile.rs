@@ -293,7 +293,7 @@ fn chip_name() -> String {
 }
 
 /// The computer's memory and what is free of it, bytes, where the system says.
-fn memory() -> (Option<u64>, Option<u64>) {
+pub fn memory() -> (Option<u64>, Option<u64>) {
     if cfg!(windows) {
         return windows_memory();
     }
