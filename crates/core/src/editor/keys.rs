@@ -1596,6 +1596,14 @@ impl Editor {
             easing: self.default_easing.clone(),
         }
     }
+
+    /// The same for the selected row, whose keys count from the scene's first frame: only a group
+    /// of rows takes opacity keys, a row of drawings has one opacity for all its frames.
+    pub(super) fn row_opacity_keying(&self) -> OpacityKeying {
+        let keying = self.opacity_keying();
+        let group = self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| r.is_group());
+        OpacityKeying { local: self.effect_frame(true), add: keying.add && group, ..keying }
+    }
 }
 
 /// The containers `boxes` names, each once, in the order first named.
@@ -1656,16 +1664,16 @@ impl OpacityKeying {
         key(k, channel, self.local, value, &self.easing, first);
     }
 
-    /// Sets `l`'s opacity to `opacity`: a key, or its plain value. Whether anything changed.
-    pub fn apply(&self, l: &mut DrawingLayer, opacity: f32) -> bool {
-        let keyed = l.keyframes.channel(keyframes::OPACITY).is_some();
-        if keyed || self.add {
-            let before = l.keyframes.clone();
-            let base = self.first.then_some(KeyValue::Float(l.opacity));
-            key(&mut l.keyframes, keyframes::OPACITY, self.local, KeyValue::Float(opacity), &self.easing, base);
-            return l.keyframes != before;
+    /// Sets the opacity of a layer or row with keys `k` and plain opacity `plain` to `opacity`: a
+    /// key, or the plain value. Whether anything changed.
+    pub fn apply(&self, k: &mut Keyframes, plain: &mut f32, opacity: f32) -> bool {
+        if k.channel(keyframes::OPACITY).is_some() || self.add {
+            let before = k.clone();
+            let base = self.first.then_some(KeyValue::Float(*plain));
+            key(k, keyframes::OPACITY, self.local, KeyValue::Float(opacity), &self.easing, base);
+            return *k != before;
         }
-        std::mem::replace(&mut l.opacity, opacity) != opacity
+        std::mem::replace(plain, opacity) != opacity
     }
 }
 
@@ -1674,8 +1682,11 @@ mod tests {
     use tooncraft_engine::easing::{EaseKind, Easing};
     use tooncraft_engine::geom::Vec2;
     use tooncraft_engine::keyframes::OPACITY;
+    use tooncraft_engine::layered::Layered;
     use tooncraft_engine::project::Project;
 
+    use crate::editor::multi::DropOn;
+    use crate::editor::reorder::LayerList;
     use crate::editor::{Editor, Viewport};
 
     fn frames(c: &tooncraft_engine::keyframes::Channel) -> Vec<i64> {
@@ -1772,6 +1783,88 @@ mod tests {
         assert!((shown(&e) - 0.68).abs() < 1e-5);
         assert!(e.set_drawing_layer_opacity(0.4));
         assert!((shown(&e) - 0.4).abs() < 1e-6);
+    }
+
+    /// The opacities the canvas lays groups at on the current frame, the outermost first.
+    fn laid(e: &mut Editor) -> Vec<f32> {
+        fn walk<T>(items: &[Layered<T>], out: &mut Vec<f32>) {
+            for item in items {
+                if let Layered::Group { items, opacity, .. } = item {
+                    out.push(*opacity);
+                    walk(items, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&e.render_frame().layers, &mut out);
+        out
+    }
+
+    fn close(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5)
+    }
+
+    #[test]
+    fn a_drawings_group_keys_its_opacity_by_the_frame_and_its_rows_opacity_is_one_for_all_frames() {
+        let mut e = editor();
+        let inside = e.current_drawing().unwrap().layers[0].id;
+        assert!(e.add_layer_group());
+        let group = e.current_drawing().unwrap().layers[0].id;
+        assert_eq!(e.move_entries(LayerList::DrawingLayers, &[inside], DropOn::Into(group)), Ok(true));
+        e.select_drawing_layer(0);
+        assert_eq!(e.property_tabs(), ["Group Layer", "Animation Layer"]);
+        e.set_keyframe_mode(true);
+        // the Group Layer tab's slider: a key on this frame and one on the first
+        e.go_to_frame(6);
+        assert!(e.set_drawing_layer_opacity(0.2));
+        assert_eq!(opacity_keys(&e), vec![0, 5]);
+        assert!(close(&laid(&mut e), &[0.2]));
+        e.go_to_frame(3);
+        assert!(close(&laid(&mut e), &[0.68]));
+        e.go_to_frame(1);
+        assert!(close(&laid(&mut e), &[]));
+        // the Animation Layer tab's: no key, the row fainter on every frame, over the group's keys
+        e.go_to_frame(6);
+        assert!(e.set_layer_opacity(0.5));
+        assert!(e.clip().unwrap().layers[0].keyframes.channel(OPACITY).is_none());
+        assert_eq!(opacity_keys(&e), vec![0, 5]);
+        assert!(close(&laid(&mut e), &[0.5, 0.2]));
+        e.go_to_frame(1);
+        assert_eq!(e.layer_opacity(), 0.5);
+        assert!(close(&laid(&mut e), &[0.5]));
+    }
+
+    #[test]
+    fn a_group_of_rows_opacity_slider_keys_and_shows_the_frames_opacity() {
+        let mut e = editor();
+        assert!(e.add_row_group());
+        let (group, inside) = (e.clip().unwrap().layers[0].id, e.clip().unwrap().layers[1].id);
+        assert_eq!(e.move_entries(LayerList::Rows, &[inside], DropOn::Into(group)), Ok(true));
+        e.select_layer(0);
+        let keys = |e: &Editor| e.clip().unwrap().layers[0].keyframes.channel(OPACITY).map(frames).unwrap_or_default();
+        // out of keyframe mode, without keys: the plain value
+        assert!(e.set_layer_opacity(0.8));
+        assert!(keys(&e).is_empty() && e.layer_opacity() == 0.8);
+        // in it: a key on this frame and one on the first, the plain value staying
+        e.set_keyframe_mode(true);
+        e.go_to_frame(6);
+        assert!(e.set_layer_opacity(0.2));
+        assert_eq!(keys(&e), vec![0, 5]);
+        assert_eq!(e.clip().unwrap().layers[0].opacity, 0.8);
+        // the slider and the canvas show the frame's opacity
+        for (frame, opacity) in [(6, 0.2), (3, 0.56), (1, 0.8)] {
+            e.go_to_frame(frame);
+            assert!((e.layer_opacity() - opacity).abs() < 1e-5, "{frame}: {}", e.layer_opacity());
+            assert!(close(&laid(&mut e), &[opacity]), "{frame}");
+        }
+        // out of keyframe mode a keyed opacity still keys; undo takes the key back
+        e.set_keyframe_mode(false);
+        e.go_to_frame(10);
+        assert!(e.set_layer_opacity(0.6));
+        assert_eq!(keys(&e), vec![0, 5, 9]);
+        assert!(close(&laid(&mut e), &[0.6]));
+        assert!(e.undo());
+        assert_eq!(keys(&e), vec![0, 5]);
     }
 
     #[test]

@@ -5097,21 +5097,29 @@ impl Editor {
         let Some(id) = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.id) else { return false };
         let keying = self.opacity_keying();
         self.step_merging(Step::Opacity, ("drawing layer opacity", id), |e| {
-            e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)).is_some_and(|l| keying.apply(l, v))
+            e.current_drawing_mut()
+                .and_then(|d| d.layers.get_mut(i))
+                .is_some_and(|l| keying.apply(&mut l.keyframes, &mut l.opacity, v))
         })
     }
 
-    /// The selected row's opacity, 0..1.
+    /// The selected row's opacity on the current frame, 0..1 (a group of rows' keys' there when it
+    /// has some).
     pub fn layer_opacity(&self) -> f32 {
-        self.clip().and_then(|c| c.layers.get(self.layer)).map_or(1.0, |r| r.opacity)
+        self.clip().and_then(|c| c.layers.get(self.layer)).map_or(1.0, |r| r.opacity_at(self.frame))
     }
 
+    /// Sets the selected row's opacity: a row of drawings' for all its frames, a group of rows'
+    /// keyed as a drawing layer's is.
     pub fn set_layer_opacity(&mut self, opacity: f32) -> bool {
         let v = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { return false };
         let i = self.layer;
         let Some(id) = self.clip().and_then(|c| c.layers.get(i)).map(|r| r.id) else { return false };
+        let keying = self.row_opacity_keying();
         self.step_merging(Step::Opacity, ("layer opacity", id), |e| {
-            e.clip_mut().and_then(|c| c.layers.get_mut(i)).is_some_and(|r| std::mem::replace(&mut r.opacity, v) != v)
+            e.clip_mut()
+                .and_then(|c| c.layers.get_mut(i))
+                .is_some_and(|r| keying.apply(&mut r.keyframes, &mut r.opacity, v))
         })
     }
 
