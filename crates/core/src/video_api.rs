@@ -11,7 +11,7 @@ use tooncraft_engine::projfile::Kind;
 use crate::editor::video::{MovieFacts, VideoRefusal};
 use crate::library_import::{ImportFile, decode_picture};
 use crate::settings::Pref;
-use crate::video::{VideoDeck, VideoDecoder};
+use crate::video::{MOVIE, VideoDeck, VideoDecoder};
 use crate::{Session, Shared, State};
 
 /// The movie kinds Add Layer › Video offers (the system decodes them), as media types and as
@@ -72,13 +72,25 @@ impl Media {
                 v.source = Some(source);
             }
         }
-        for (sound, key, bytes) in st.editor.video_sounds_to_decode() {
+        // and the sounds a project keeps as compressed files (those of videos come from their movies)
+        let of_videos = st.editor.video_sounds_to_decode();
+        let kept = st.editor.sounds_to_decode().into_iter().filter(|(id, ..)| of_videos.iter().all(|v| v.0 != *id));
+        let p = &st.editor.project;
+        let kept: Vec<_> = kept
+            .map(|(id, kind, bytes)| (id, p.file.uuid(Kind::Object, id), kind.extension(), bytes))
+            .filter(|(.., bytes)| !bytes.is_empty())
+            .collect();
+        let of_videos = of_videos.into_iter().map(|(id, key, bytes)| (id, key, MOVIE, bytes));
+        for (sound, key, ending, bytes) in of_videos.chain(kept) {
             if !st.media.sounds_asked.insert(key.clone()) {
                 continue;
             }
             let (deck, shared) = (deck.clone(), shared.clone());
             let spawned = std::thread::Builder::new().name("video sound".into()).spawn(move || {
-                let Some(samples) = deck.sound_of(&key, &bytes) else { return };
+                let Some(samples) = deck.sound_of(&key, ending, &bytes) else {
+                    log::warn!("a project's .{ending} sound couldn't be read: it is silent, without a waveform");
+                    return;
+                };
                 let pcm = samples.pcm();
                 if let Some(s) = shared.upgrade() {
                     let mut st = s.state.lock();
@@ -281,6 +293,26 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("tooncraft-session-decoded-{}", std::process::id()));
         s.set_video_decoder(Arc::new(Painted), folder.to_string_lossy().into_owned());
         s
+    }
+
+    /// A project may keep a sound as the compressed file it came as: the system reads it once the
+    /// project is open (nothing did: its row was silent, without a waveform).
+    #[test]
+    fn a_projects_compressed_sound_is_read_when_it_opens() {
+        let s = session();
+        assert!(s.import_sound("Song.mp3".into(), Vec::new(), Painted.sound(String::new())));
+        s.edit(|e| {
+            let kept = &mut e.project.sounds[0];
+            (kept.kind, kept.bytes) = (tooncraft_engine::audio::SoundType::Mp3, Arc::new(b"ID3 song".to_vec()));
+            (kept.pcm, kept.peaks) = (None, None);
+        });
+        let read = || s.edit(|e| e.project.sounds[0].pcm.as_ref().map(|p| p.frames()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while read().is_none() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(read(), Some(44_100));
+        assert!(s.edit(|e| e.project.sounds[0].peaks.is_some()));
     }
 
     #[test]

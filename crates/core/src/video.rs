@@ -57,6 +57,9 @@ pub trait VideoDecoder: Send + Sync {
 /// How many bytes of decoded pictures are kept, by default.
 pub const DEFAULT_BUDGET: usize = 512 << 20;
 
+/// The ending a movie written for the decoder gets.
+pub(crate) const MOVIE: &str = "mov";
+
 /// What a level of Settings' Video Decoding Memory Usage allows: how many movies are held open
 /// at once (each counting as one, or as [`LARGE_WEIGHT_LOW_MEMORY`] for a large one on a device
 /// short of memory) and how many bytes of decoded pictures are kept.
@@ -422,6 +425,12 @@ impl VideoDeck {
 
     /// The movie's file in the folder, written now if it isn't there yet.
     fn movie_path(&self, key: &str, bytes: &[u8]) -> Option<PathBuf> {
+        self.written_path(key, MOVIE, bytes)
+    }
+
+    /// [`VideoDeck::movie_path`], the file's name ending in `ending` (the system's decoder may go by
+    /// it).
+    fn written_path(&self, key: &str, ending: &str, bytes: &[u8]) -> Option<PathBuf> {
         if let Some(p) = self.written.lock().get(key) {
             return Some(p.clone());
         }
@@ -432,7 +441,7 @@ impl VideoDeck {
             return Some(p.clone());
         }
         let folder = self.folder.lock().clone()?;
-        let path = folder.join(format!("{key}.mov"));
+        let path = folder.join(format!("{key}.{ending}"));
         let same = std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64);
         if !same {
             std::fs::create_dir_all(&folder).ok()?;
@@ -483,11 +492,17 @@ impl VideoDeck {
         Some(raster)
     }
 
-    /// The movie's sound, decoded now (on this thread).
-    pub fn sound_of(&self, key: &str, bytes: &[u8]) -> Option<SoundSamples> {
+    /// The sound of a movie, or of a sound file of another `ending`, decoded now (on this thread).
+    pub fn sound_of(&self, key: &str, ending: &str, bytes: &[u8]) -> Option<SoundSamples> {
         let decoder = self.decoder()?;
-        let path = self.movie_path(key, bytes)?;
-        decoder.sound(path_text(&path))
+        let path = self.written_path(key, ending, bytes)?;
+        let sound = decoder.sound(path_text(&path));
+        if ending != MOVIE {
+            // (read once: nothing asks for its file again, as a movie's pictures do)
+            self.written.lock().remove(key);
+            let _ = std::fs::remove_file(&path);
+        }
+        sound
     }
 
     /// Asks for picture `index` of a movie to be decoded first, then the [`AHEAD`] after it (up
