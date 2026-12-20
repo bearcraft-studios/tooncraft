@@ -16,6 +16,7 @@ import android.net.Uri
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SoundOut
 import io.github.artcraftandroid.tooncraft.core.SoundSamples
+import io.github.artcraftandroid.tooncraft.core.soundSilenceBefore
 import java.io.ByteArrayOutputStream
 import java.nio.ByteOrder
 
@@ -95,6 +96,10 @@ object SoundServices {
                         val buf = codec.getOutputBuffer(o)!!
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
+                        // a movie's sound that starts after its pictures stays with them
+                        if (out.size() == 0 && info.size > 0) {
+                            out.write(soundSilenceBefore(info.presentationTimeUs, rate.toUInt(), channels.toUShort()))
+                        }
                         if (pcmFloat) {
                             val floats = buf.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
                             while (floats.hasRemaining()) {

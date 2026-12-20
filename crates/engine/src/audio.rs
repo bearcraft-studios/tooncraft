@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 pub mod aiff;
+pub mod edges;
 pub mod mix;
 pub mod peaks;
 pub mod wav;

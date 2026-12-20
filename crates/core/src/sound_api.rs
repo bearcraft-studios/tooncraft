@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use tooncraft_engine::audio::edges::Edges;
 use tooncraft_engine::audio::{self, Pcm, SoundType};
 
 use crate::Session;
@@ -23,6 +24,60 @@ pub struct SoundSamples {
 impl SoundSamples {
     pub(crate) fn pcm(&self) -> Pcm {
         Pcm::new(self.rate, self.channels, i16s(&self.samples))
+    }
+
+    /// One sound of `parts` following each other: at the rate and channels most of it has (a
+    /// decoder may find a file's own only once it has begun).
+    pub fn joined(mut parts: Vec<SoundSamples>) -> Option<SoundSamples> {
+        if parts.len() < 2 {
+            return parts.pop();
+        }
+        let most = parts.iter().max_by_key(|p| p.samples.len())?;
+        let (rate, channels) = (most.rate, most.channels);
+        let mut samples = Vec::with_capacity(parts.iter().map(|p| p.samples.len()).sum());
+        for p in parts {
+            if (p.rate, p.channels) == (rate, channels) {
+                samples.extend(p.samples);
+                continue;
+            }
+            let pcm = p.pcm().resampled(rate);
+            for (l, r) in (0..pcm.frames()).map(|i| pcm.frame(i)) {
+                match channels {
+                    1 => samples.extend(audio::to_i16((l + r) * 0.5).to_le_bytes()),
+                    n => (0..n).for_each(|c| samples.extend(audio::to_i16(if c == 1 { r } else { l }).to_le_bytes())),
+                }
+            }
+        }
+        Some(SoundSamples { rate, channels, samples })
+    }
+
+    /// The samples a decoder gave of all the file at `path` holds, without the silence its encoder
+    /// put before and after the sound, and with that a movie leaves before its sound starts: as the
+    /// file itself tells (see [`audio::edges`]), for a decoder that doesn't go by it.
+    pub fn as_the_file_tells(self, path: &std::path::Path) -> SoundSamples {
+        let told = std::fs::File::open(path).ok().and_then(|f| Edges::read(&mut std::io::BufReader::new(f)));
+        let Some(edges) = told else { return self };
+        let frame = 2 * usize::from(self.channels.max(1));
+        let cut = edges.cut(self.rate, self.samples.len() / frame);
+        let mut samples = silence(cut.wait, self.channels);
+        samples.extend(self.samples.get(cut.from * frame..cut.to * frame).unwrap_or_default());
+        SoundSamples { samples, ..self }
+    }
+}
+
+/// `frames` frames of silence.
+fn silence(frames: usize, channels: u16) -> Vec<u8> {
+    vec![0; frames * 2 * usize::from(channels.max(1))]
+}
+
+/// The silence that goes before a movie's sound when the first of it is to be heard `micros` after
+/// the movie starts (as the system's decoder says), so that it stays with its pictures: none for
+/// what is only an encoder's block out. Little-endian 16-bit samples, as [`SoundSamples`]'.
+#[uniffi::export]
+pub fn sound_silence_before(micros: i64, rate: u32, channels: u16) -> Vec<u8> {
+    match micros {
+        50_000..=600_000_000 => silence((micros as f64 * 1e-6 * f64::from(rate)).round() as usize, channels),
+        _ => Vec::new(),
     }
 }
 
@@ -494,5 +549,29 @@ mod tests {
         assert_eq!(kind_of("a.MP3", b""), Some(SoundType::Mp3));
         assert_eq!(kind_of("a.bin", b"RIFF\0\0\0\0WAVEfmt "), Some(SoundType::Wav));
         assert_eq!(kind_of("notes.txt", b"hello there!"), None);
+    }
+
+    /// A decoder that finds a file's own rate and channels once it has begun: one sound of both.
+    #[test]
+    fn parts_at_other_rates_are_joined_as_most_of_the_sound_is() {
+        let part = |rate, channels, samples: &[i16]| SoundSamples { rate, channels, samples: bytes_of(samples) };
+        assert_eq!(SoundSamples::joined(Vec::new()), None);
+        let one = part(22_050, 1, &[1, 2, 3]);
+        assert_eq!(SoundSamples::joined(vec![one.clone()]), Some(one));
+        let got = SoundSamples::joined(vec![part(48_000, 2, &[900, 500].repeat(8)), part(24_000, 1, &[100; 60])]);
+        let got = got.unwrap();
+        assert_eq!((got.rate, got.channels), (24_000, 1));
+        assert_eq!(i16s(&got.samples), [vec![700; 4], vec![100; 60]].concat());
+        let got = SoundSamples::joined(vec![part(8000, 1, &[7; 2]), part(8000, 2, &[1, 2].repeat(9))]).unwrap();
+        assert_eq!(i16s(&got.samples), [vec![7; 4], [1, 2].repeat(9)].concat());
+    }
+
+    #[test]
+    fn a_sound_that_starts_late_has_silence_first() {
+        assert_eq!(sound_silence_before(400_000, 44_100, 2).len(), 17_640 * 4);
+        // an encoder's block out, or before the start, is none; nor is a time no movie has
+        for micros in [0, 23_220, -23_220, i64::MIN, i64::MAX] {
+            assert!(sound_silence_before(micros, 48_000, 1).is_empty());
+        }
     }
 }

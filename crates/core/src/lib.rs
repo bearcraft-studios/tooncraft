@@ -224,7 +224,7 @@ pub use slider_preview::{SliderPreview, SliderPreviewLook, slider_preview_look, 
 pub use sound::{RecordingStage, RecordingView, SoundOut, meter_colour};
 pub use sound_api::{
     RecordingSizes, SoundAddItem, SoundSamples, SoundToDecode, recording_denied_text, recording_sizes, recording_title,
-    sound_add_label, sound_add_menu, sound_add_title,
+    sound_add_label, sound_add_menu, sound_add_title, sound_silence_before,
 };
 pub use text_api::{TextLooks, text_looks, text_menu_icon, text_menu_label};
 pub use tool_api::{FillBlendMode, FillControl, FillOptions};

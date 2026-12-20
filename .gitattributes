@@ -6,6 +6,10 @@
 *.ttf binary
 *.ico binary
 *.wav binary
+*.mp3 binary
+*.m4a binary
+*.mp4 binary
+*.flac binary
 *.craft-plugin binary
 *.tooncraft-plugin binary
 *.procraft-plugin binary

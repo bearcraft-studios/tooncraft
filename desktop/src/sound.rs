@@ -10,6 +10,9 @@ use std::sync::mpsc::Sender;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use tooncraft_core::{SoundOut, SoundSamples};
 
+#[cfg(test)]
+mod offset_tests;
+
 /// Decodes the sound of the file at `path` (a sound file, or a movie's sound track) to 16-bit
 /// samples at its own rate and channels.
 pub fn decode(path: &Path) -> Result<SoundSamples, String> {
@@ -49,21 +52,34 @@ mod system {
             wanted.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
             reader.SetCurrentMediaType(stream, None, &wanted)?;
         }
-        let got = unsafe { reader.GetCurrentMediaType(stream)? };
-        let rate = unsafe { got.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)? };
-        let channels = unsafe { got.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? };
-        let mut samples = Vec::new();
+        let format = || -> windows::core::Result<(u32, u16)> {
+            let got = unsafe { reader.GetCurrentMediaType(stream)? };
+            let rate = unsafe { got.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)? };
+            let channels = unsafe { got.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? };
+            Ok((rate, u16::try_from(channels).unwrap_or(2)))
+        };
+        let (mut rate, mut channels) = format()?;
+        let mut parts: Vec<SoundSamples> = Vec::new();
         loop {
             let mut flags = 0u32;
             let mut sample: Option<IMFSample> = None;
             unsafe { reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))? };
+            // (AAC at a low rate is taken for twice its rate in stereo until its first block is decoded)
+            if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                (rate, channels) = format()?;
+            }
             if let Some(s) = sample {
+                if parts.last().is_none_or(|p| (p.rate, p.channels) != (rate, channels)) {
+                    parts.push(SoundSamples { rate, channels, samples: Vec::new() });
+                }
                 let buffer = unsafe { s.ConvertToContiguousBuffer()? };
                 let mut data = std::ptr::null_mut();
                 let mut len = 0u32;
                 unsafe {
                     buffer.Lock(&mut data, None, Some(&mut len))?;
-                    samples.extend_from_slice(std::slice::from_raw_parts(data, len as usize));
+                    if let Some(p) = parts.last_mut() {
+                        p.samples.extend_from_slice(std::slice::from_raw_parts(data, len as usize));
+                    }
                     buffer.Unlock()?;
                 }
             }
@@ -71,7 +87,9 @@ mod system {
                 break;
             }
         }
-        Ok(SoundSamples { rate, channels: u16::try_from(channels).unwrap_or(2), samples })
+        // (Media Foundation hands over the silence its encoder put before a sound too)
+        let whole = SoundSamples::joined(parts).map(|s| s.as_the_file_tells(path));
+        Ok(whole.unwrap_or(SoundSamples { rate, channels, samples: Vec::new() }))
     }
 }
 
@@ -86,7 +104,9 @@ mod system {
         let out = Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(path)
-            .args(["-vn", "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "2", "-ar", "44100", "-"])
+            // (silence first for a movie's sound that starts after its pictures)
+            .args(["-vn", "-af", "aresample=async=1:first_pts=0"])
+            .args(["-f", "s16le", "-acodec", "pcm_s16le", "-ac", "2", "-ar", "44100", "-"])
             .output()
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
