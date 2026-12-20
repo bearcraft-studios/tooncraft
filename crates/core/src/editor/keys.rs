@@ -1687,7 +1687,7 @@ mod tests {
 
     use crate::editor::multi::DropOn;
     use crate::editor::reorder::LayerList;
-    use crate::editor::{Editor, Viewport};
+    use crate::editor::{Editor, FillSettings, Viewport};
 
     fn frames(c: &tooncraft_engine::keyframes::Channel) -> Vec<i64> {
         c.keys.iter().map(|k| k.frame).collect()
@@ -1884,6 +1884,33 @@ mod tests {
         assert_eq!(opacity_keys(&e), vec![0, 5]);
         assert!(e.undo());
         assert!(opacity_keys(&e).is_empty());
+    }
+
+    #[test]
+    fn onion_skin_shows_a_neighbour_at_its_keyed_opacity() {
+        let mut e = editor();
+        let id = e.current_drawing().unwrap().layers[0].id;
+        e.set_keyframe_mode(true);
+        e.go_to_frame(10);
+        assert!(e.set_drawing_layer_opacity(0.2));
+        e.go_to_frame(11);
+        assert!(e.add_drawing());
+        e.go_to_frame(11);
+        e.set_onion_skin(true);
+        let seen: Vec<f32> = e.render_frame().leaves().iter().filter(|l| l.id == id).map(|l| l.opacity).collect();
+        assert!(close(&seen, &[0.2]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_fill_reading_every_layer_sees_them_at_their_keyed_opacity() {
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        e.go_to_frame(6);
+        assert!(e.set_drawing_layer_opacity(0.2));
+        let id = e.current_drawing().unwrap().layers[0].id;
+        e.set_fill_settings(FillSettings { all_layers: true, ..FillSettings::default() });
+        let seen: Vec<f32> = e.fill_source(id).0.iter().map(|(_, opacity)| *opacity).collect();
+        assert!(close(&seen, &[0.2]), "{seen:?}");
     }
 
     /// The rows as (label, header, line).

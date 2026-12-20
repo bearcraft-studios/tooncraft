@@ -4224,7 +4224,7 @@ impl Editor {
                     .iter()
                     .rev()
                     .filter(|l| l.visible)
-                    .map(|l| (how.under(row, d, l), l.opacity.clamp(0.0, 1.0)))
+                    .map(|l| (how.under(row, d, l), l.opacity_at(i64::from(frame) - i64::from(d.start))))
                     .collect()
             });
             return (stack, [0; 4], false);
@@ -4241,8 +4241,9 @@ impl Editor {
             let mut out = Vec::new();
             for row in clip.layers.iter().rev().filter(|r| r.visible) {
                 let Some(d) = drawing_of(row, frame) else { continue };
+                let local = i64::from(frame) - i64::from(d.start);
                 for l in d.layers.iter().rev().filter(|l| l.visible || l.id == target) {
-                    out.push((how.under(row, d, l), (row.opacity * l.opacity).clamp(0.0, 1.0)));
+                    out.push((how.under(row, d, l), (row.opacity * l.opacity_at(local)).clamp(0.0, 1.0)));
                 }
             }
             let paper = if self.paper_shown(clip) { clip.paper_colour_at(frame).premultiplied_bytes() } else { [0; 4] };
@@ -6355,7 +6356,7 @@ fn ghost_layers<'a>(
                 nested: l.symbol.as_ref().and_then(|u| u.nested.as_ref()),
                 id: l.id,
                 pixels: &l.pixels,
-                opacity: l.opacity,
+                opacity: l.opacity_at(local),
                 tint: None,
                 transform: [m.a, m.b, m.c, m.d, m.e, m.f],
                 nearest: false,
