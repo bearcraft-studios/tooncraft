@@ -166,7 +166,7 @@ fn theme_accent() -> u32 {
 }
 
 /// Opens `url` in the system's browser.
-fn open_url(url: &str) {
+pub fn open_url(url: &str) {
     let mut c = if cfg!(windows) {
         let mut c = std::process::Command::new("explorer");
         c.arg(url);

@@ -4783,3 +4783,188 @@ fn a_row_pulled_into_the_hierarchys_tree_goes_along_without_being_held_first() {
     assert_eq!(dragged(true, tree_x, 40.0), ["Layer 1"], "by a finger, sideways");
     assert!(dragged(true, z.all_width / 2.0, 150.0).is_empty(), "by a finger, down its own list");
 }
+
+/// Settings › Plugins in a window of its own, over a store of made-up plugins.
+struct PluginsStage {
+    ctx: egui::Context,
+    session: std::sync::Arc<Session>,
+    state: UiState,
+    plugins: std::sync::Arc<tooncraft_core::plugins::Plugins>,
+    net: std::sync::Arc<crate::plugin_store::sample::Net>,
+    folder: std::path::PathBuf,
+}
+
+impl PluginsStage {
+    const SCREEN: (f32, f32) = (1917.0, 1400.0);
+
+    fn new(name: &str) -> PluginsStage {
+        let folder = std::env::temp_dir().join(format!("tooncraft-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let kept = folder.join("plugins").to_string_lossy().into_owned();
+        let plugins = tooncraft_core::plugins::Plugins::new(kept);
+        let session = Session::new();
+        session.use_plugins(std::sync::Arc::clone(&plugins));
+        session.set_settings_tab(tooncraft_core::SettingsTab::Plugins);
+        let net = std::sync::Arc::new(crate::plugin_store::sample::network());
+        let mut state = UiState::default();
+        state.settings.open(tooncraft_core::SettingsTab::Plugins, false);
+        state.popover = Some(Popover::Settings);
+        state.settings.plugins.store.folder = Some(folder.join("plugin-store"));
+        state.settings.plugins.store.network = Some(net.clone());
+        let mut stage = PluginsStage { ctx: context(), session, state, plugins, net, folder };
+        stage.settled();
+        stage
+    }
+
+    fn frames(&mut self) {
+        let (session, state) = (&self.session, &mut self.state);
+        frames(&self.ctx, Self::SCREEN, 3, |ui| ui::editor(ui, session, state));
+    }
+
+    /// Frames until the store's threads are back and drawn.
+    fn settled(&mut self) {
+        self.frames();
+        self.state.settings.plugins.store.settle();
+        self.frames();
+    }
+
+    /// The words on the screen that can be seen, each with where.
+    fn words(&mut self) -> Vec<(String, egui::Rect)> {
+        let (session, state) = (&self.session, &mut self.state);
+        let shapes = painted(&self.ctx, Self::SCREEN, |ui| ui::editor(ui, session, state));
+        let seen = |at: usize, r: egui::Rect| shapes.get(at).is_some_and(|s| s.clip_rect.intersects(r));
+        texts_in(&shapes).into_iter().filter(|(at, _, r)| seen(*at, *r)).map(|(_, t, r)| (t, r)).collect()
+    }
+
+    fn shows(&mut self, what: &str) -> bool {
+        self.words().iter().any(|(t, _)| t.contains(what))
+    }
+
+    /// Clicks the last drawn words `what` (an alert's are drawn after the page's), then waits.
+    fn click(&mut self, what: &str) {
+        let words = self.words();
+        let Some((_, at)) = words.iter().rev().find(|(t, _)| t == what) else {
+            panic!("{what} isn't on the screen: {:?}", words.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        };
+        let (session, state) = (&self.session, &mut self.state);
+        feed_at(&self.ctx, Self::SCREEN, click_at(at.center()), |ui| ui::editor(ui, session, state));
+        self.settled();
+    }
+
+    fn kept(&self, id: &str) -> Option<tooncraft_core::plugins::PluginInfo> {
+        self.plugins.plugins().into_iter().find(|p| p.id == id)
+    }
+
+    /// Grid Tools' file at `version`, served with its release: a plugin that comes with the app, under
+    /// the made-up one's id.
+    fn serve(&self, version: &str) {
+        use tooncraft_engine::projfile::{ZipReader, ZipWriter};
+        let own = include_bytes!("../../crates/core/bundled-plugins/interface-look.craft-plugin");
+        let zip = ZipReader::new(own).unwrap();
+        let manifest = String::from_utf8(zip.read("manifest.json").unwrap()).unwrap();
+        let manifest = manifest
+            .replace("io.github.artcraftandroid.interface-look", crate::plugin_store::sample::GRID)
+            .replace("Interface Look", "Grid Tools")
+            .replace("\"1.0.0\"", &format!("\"{version}\""));
+        let mut file = ZipWriter::new(0);
+        file.file("manifest.json", manifest.as_bytes());
+        file.file("plugin.wasm", &zip.read("plugin.wasm").unwrap());
+        let file = file.finish();
+        self.net.release(version, file.len());
+        let at = format!("https://github.com/sample/grid-tools/releases/download/{version}/grid.craft-plugin");
+        self.net.answer(&at, 200, &[], &file);
+    }
+}
+
+impl Drop for PluginsStage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn browse_lists_the_store_s_plugins_and_a_click_on_one_shows_its_page() {
+    let mut s = PluginsStage::new("browse");
+    assert!(s.shows("Community Plugins") && s.shows("Core Plugins"));
+    s.click("Browse Plugins");
+    assert!(s.shows("Grid Tools") && s.shows("Walk Cycles") && s.shows("Lip Sync"));
+    assert!(s.shows("4,321") && s.shows("By Sample Author") && s.shows("Showing 3 plugins"));
+    // one for another app isn't listed, and the plugins here aren't under it
+    assert!(!s.shows("For Another App") && !s.shows("Restricted Mode"));
+    // the order, by a click: the first by name is above the rest
+    s.click("Sort By");
+    s.click("    Name");
+    let order: Vec<String> = s
+        .words()
+        .into_iter()
+        .map(|(t, _)| t)
+        .filter(|t| ["Grid Tools", "Lip Sync", "Walk Cycles"].contains(&t.as_str()))
+        .collect();
+    assert_eq!(order, ["Grid Tools", "Lip Sync", "Walk Cycles"]);
+    // its page: the release's notes, the README, and Install as it isn't here
+    s.click("Grid Tools");
+    assert!(s.shows("Version 1.2.0") && s.shows("github.com/sample/grid-tools"));
+    assert!(s.shows("How to use it") && s.shows("Guides snap to the canvas' middle") && s.shows("Install"));
+    assert!(!s.shows("Remove") && !s.shows("Walk Cycles"));
+    // and back, a page at a time
+    s.click("Browse");
+    assert!(s.shows("Walk Cycles"));
+    s.click("Plugins");
+    s.click("Plugins");
+    assert!(s.shows("Restricted Mode") && !s.shows("Walk Cycles"));
+}
+
+#[test]
+fn a_plugin_from_the_store_is_asked_about_kept_off_updated_and_removed() {
+    let id = crate::plugin_store::sample::GRID;
+    let mut s = PluginsStage::new("install");
+    s.serve("1.2.0");
+    s.click("Browse Plugins");
+    s.click("Grid Tools");
+    s.click("Install");
+    // asked about first, nothing kept; Cancel keeps nothing
+    assert!(s.shows("Install \u{201C}Grid Tools\u{201D}?") && s.shows("From github.com/sample/grid-tools."));
+    assert!(s.kept(id).is_none());
+    s.click("Cancel");
+    assert!(s.kept(id).is_none());
+    s.click("Install");
+    s.click("Install");
+    let kept = s.kept(id).unwrap();
+    assert!(!kept.on && !kept.bundled && kept.version == "1.2.0", "{kept:?}");
+    // its page says so, and that Restricted mode holds it
+    assert!(s.shows("Installed") && s.shows("What It Can Do") && s.shows("Restricted mode is on"));
+    // a newer release: known by Refresh, installed by Update
+    s.serve("1.3.0");
+    s.click("Browse");
+    s.click("Refresh");
+    assert!(s.shows("Update"));
+    s.click("Grid Tools");
+    s.click("Update");
+    s.click("Install");
+    assert_eq!(s.kept(id).unwrap().version, "1.3.0");
+    // removed, once asked
+    s.click("Remove");
+    assert!(s.kept(id).is_some());
+    s.click("Remove");
+    assert!(s.kept(id).is_none());
+    assert!(s.shows("Install") && !s.shows("What It Can Do"));
+}
+
+#[test]
+fn a_plugin_that_comes_with_the_app_is_removed_and_restored_on_the_page() {
+    let mut s = PluginsStage::new("restore");
+    let all = s.plugins.plugins();
+    assert!(all.len() > 5 && all.iter().all(|p| p.bundled));
+    assert!(!s.shows("Restore"));
+    for p in &all {
+        assert!(s.plugins.remove(p.id.clone()));
+    }
+    s.frames();
+    assert!(s.shows(&all[0].name) && s.plugins.plugins().is_empty());
+    s.click("Restore");
+    // (the last drawn: the last of them)
+    let back = s.plugins.plugins();
+    assert_eq!(back.len(), 1);
+    assert!(back[0].bundled && !back[0].on, "{:?}", back[0]);
+    assert_eq!(s.plugins.removed_core().len(), all.len() - 1);
+}

@@ -4,6 +4,8 @@
 
 // no console window behind the app on Windows (a debug build keeps it, for the log)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// (the store, handed to its threads, reaches the renderer's deeply nested types: as the core's limit)
+#![recursion_limit = "256"]
 
 mod audio_ui;
 mod backup;
@@ -41,6 +43,7 @@ mod pen;
 #[cfg(test)]
 mod playback_ui_tests;
 mod plugin_drawn;
+mod plugin_store;
 mod plugins_ui;
 mod popovers;
 mod projects;
@@ -56,6 +59,7 @@ mod shape_edit;
 mod slider_preview;
 mod snapshot;
 mod sound;
+mod store_net;
 mod system_clipboard;
 mod text;
 mod timeline;
@@ -163,6 +167,12 @@ fn settings_folder() -> PathBuf {
 /// The plugins' folder, beside the settings.
 fn plugins_folder() -> PathBuf {
     projects_folder().with_file_name("plugins")
+}
+
+/// The plugin store's folder (the list as last read, where each plugin came from), beside the
+/// plugins.
+fn plugin_store_folder() -> PathBuf {
+    projects_folder().with_file_name("plugin-store")
 }
 
 /// The palettes' folder (with the recent colours), beside the brushes.

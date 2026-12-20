@@ -12,6 +12,7 @@ use tooncraft_core::plugins::{
     PluginSetting, Plugins,
 };
 
+use crate::plugin_store::{self as store, Shows, StoreUi};
 use crate::ui::{c, semibold, theme};
 
 /// What the desktop does for plugins: wakes the app when one changed something (from its thread),
@@ -90,22 +91,26 @@ fn answer_folder_asks(plugins: &Plugins) {
 pub struct PluginsPage {
     /// A file picked, as it says it is, waiting for Import or Cancel.
     offer: Option<(Vec<u8>, PluginOffer)>,
+    /// A download of the store's, as it says it is, waiting for Install or Cancel.
+    store_offer: Option<PluginOffer>,
     /// An alert: a refusal, a failure.
     told: Option<(String, String)>,
     removing: Option<PluginInfo>,
     asking_off: bool,
+    /// The plugin store: what it shows, and what its threads came back with.
+    pub store: StoreUi,
 }
 
 /// The preset colours a plugin's colour setting steps through, a click moving to the next.
 const SETTING_COLOURS: [u32; 10] =
     [0x0A84FF, 0x30D158, 0xFF9F0A, 0xFF375F, 0xBF5AF2, 0x64D2FF, 0xFFD60A, 0x8E8E93, 0xFFFFFF, 0x000000];
 
-fn words(text: &str, size: f32, colour: u32) -> RichText {
+pub fn words(text: &str, size: f32, colour: u32) -> RichText {
     RichText::new(text).size(size).color(c(colour))
 }
 
 /// A card of the page, as Settings' cards are drawn.
-fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(c(theme().settings_card))
         .corner_radius(CornerRadius::same(10))
@@ -116,7 +121,7 @@ fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-fn line(ui: &mut Ui) {
+pub fn line(ui: &mut Ui) {
     let r = ui.allocate_space(vec2(ui.available_width(), 6.0)).1;
     ui.painter().line_segment(
         [pos2(r.left(), r.center().y), pos2(r.right(), r.center().y)],
@@ -125,7 +130,7 @@ fn line(ui: &mut Ui) {
 }
 
 /// A label and a switch drawn as Settings' toggles; true when clicked.
-fn switch_row(ui: &mut Ui, label: &str, on: bool) -> bool {
+pub fn switch_row(ui: &mut Ui, label: &str, on: bool) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let p = ui.painter();
     p.text(
@@ -143,7 +148,7 @@ fn switch_row(ui: &mut Ui, label: &str, on: bool) -> bool {
 }
 
 /// A full-width button as Settings' buttons; true when clicked.
-fn button_row(ui: &mut Ui, label: &str, destructive: bool) -> bool {
+pub fn button_row(ui: &mut Ui, label: &str, destructive: bool) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
     let inner = r.shrink2(vec2(0.0, 3.0));
     ui.painter().rect_filled(inner, CornerRadius::same(8), c(theme().button));
@@ -266,19 +271,84 @@ fn pick_folder_for(plugins: &Plugins, key: &str) {
     plugins.folder_picked(key.to_owned(), Some(path.to_string_lossy().into_owned()), label);
 }
 
+/// The plugins here: Restricted mode, the plugins the app comes with (those removed under them, each
+/// with Restore), then those from anywhere else, under the store's card and Import.
+fn list_page(ui: &mut Ui, plugins: &Arc<Plugins>, st: &mut PluginsPage) {
+    let list = plugins.plugins();
+    let restricted = plugins.restricted();
+    card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if switch_row(ui, "Restricted Mode", restricted) {
+            if restricted {
+                st.asking_off = true;
+            } else {
+                plugins.set_restricted(true);
+            }
+        }
+        let said = if restricted {
+            "Only the plugins that come with ToonCraft run. Turn it off to use plugins from anywhere else."
+        } else {
+            "Plugins from anywhere else can run. They can do anything ToonCraft can do."
+        };
+        ui.label(words(said, 13.0, theme().secondary_label));
+        line(ui);
+        if button_row(ui, "Import Plugin\u{2026}", false) {
+            pick_and_offer(plugins, st);
+        }
+    });
+    store::section(ui, "Community Plugins");
+    store::browse_card(ui, &mut st.store, plugins);
+    for plugin in list.iter().filter(|p| !p.bundled) {
+        plugin_card(ui, plugins, plugin, st);
+    }
+    store::section(ui, "Core Plugins");
+    for plugin in list.iter().filter(|p| p.bundled) {
+        plugin_card(ui, plugins, plugin, st);
+    }
+    let removed = plugins.removed_core();
+    if removed.is_empty() {
+        return;
+    }
+    card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let said = "Removed. Restore brings one back as it came, turned off.";
+        ui.label(words(said, 13.0, theme().secondary_label));
+        for gone in &removed {
+            line(ui);
+            if store::word_row(ui, &gone.name, "Restore", theme().accent1)
+                && let Some(why) = plugins.restore_core(gone.id.clone())
+            {
+                st.told = Some(("Can't Restore".to_owned(), why));
+            }
+        }
+    });
+}
+
 /// The Plugins tab's cards in `content` (the right side of the sheet painted on `sheet`), alerts
 /// over `screen`.
 pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, sheet: egui::LayerId, content: Rect, screen: Rect) {
     let Some(plugins) = session.plugins() else { return };
-    let list = plugins.plugins();
-    let restricted = plugins.restricted();
+    st.store.poll(ui.ctx());
+    if let Some(said) = st.store.take_told() {
+        st.told = Some(("Plugins".to_owned(), said));
+    }
+    if let Some(offer) = st.store.take_offer() {
+        st.store_offer = Some(offer);
+    }
+    // each of the store's pages scrolled from its own top, and each plugin's
+    let salt = match (st.store.at, &st.store.page) {
+        (Shows::Plugins, _) => "plugins".to_owned(),
+        (Shows::Browse, _) => "browse".to_owned(),
+        (Shows::Page, page) => format!("page {}", page.as_ref().map_or("", |p| p.card.id.as_str())),
+    };
     let area = egui::Area::new(ui.scope_id().with("plugins page"))
         .constrain(false)
         .order(egui::Order::Foreground)
         .fixed_pos(content.min);
     // drawn over the sheet (else under it, out of sight)
     crate::ui::keep_over(ui.ctx(), sheet, area.layer());
-    let free = st.offer.is_none() && st.told.is_none() && st.removing.is_none() && !st.asking_off;
+    let asked = st.offer.is_some() || st.store_offer.is_some() || st.removing.is_some() || st.asking_off;
+    let free = !asked && st.told.is_none();
     area.show(ui.ctx(), |ui| {
         // (an area gives what is in it 400 units in height at most, or what it took the frame before: the
         // cards' room said here, whatever the window's size)
@@ -291,38 +361,17 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, sheet: egui::L
             ui.disable();
         }
         let cards = egui::ScrollArea::vertical().max_height(content.height()).auto_shrink([false, false]);
-        crate::scroll::area(ui, crate::scroll::ScrollList::Plugins, "plugins", cards, false, |ui| {
+        crate::scroll::area(ui, crate::scroll::ScrollList::Plugins, salt, cards, false, |ui| {
             ui.set_width(content.width() - 8.0);
             ui.spacing_mut().item_spacing.y = 13.0;
-            card(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                if switch_row(ui, "Restricted Mode", restricted) {
-                    if restricted {
-                        st.asking_off = true;
-                    } else {
-                        plugins.set_restricted(true);
+            match st.store.at {
+                Shows::Plugins => list_page(ui, &plugins, st),
+                Shows::Browse => store::browse_page(ui, &mut st.store, &plugins),
+                Shows::Page => {
+                    if let Some(id) = store::store_page(ui, &mut st.store, &plugins) {
+                        st.removing = plugins.plugins().into_iter().find(|p| p.id == id);
                     }
                 }
-                let said = if restricted {
-                    "Only the plugins that come with ToonCraft run. Turn it off to use plugins from anywhere else."
-                } else {
-                    "Plugins from anywhere else can run. They can do anything ToonCraft can do."
-                };
-                ui.label(words(said, 13.0, theme().secondary_label));
-                line(ui);
-                if button_row(ui, "Import Plugin\u{2026}", false) {
-                    pick_and_offer(&plugins, st);
-                }
-            });
-            if list.is_empty() {
-                ui.label(words(
-                    "No plugins yet. Import a .craft-plugin file to add one.",
-                    14.0,
-                    theme().secondary_label,
-                ));
-            }
-            for plugin in &list {
-                plugin_card(ui, &plugins, plugin, st);
             }
             ui.add_space(20.0);
         });
@@ -415,7 +464,7 @@ fn plugin_card(ui: &mut Ui, plugins: &Arc<Plugins>, plugin: &PluginInfo, st: &mu
     });
 }
 
-fn alerts(ui: &mut Ui, plugins: &Plugins, st: &mut PluginsPage, screen: Rect) {
+fn alerts(ui: &mut Ui, plugins: &Arc<Plugins>, st: &mut PluginsPage, screen: Rect) {
     if let Some((bytes, said)) = st.offer.clone() {
         let title = format!("Import \u{201C}{}\u{201D}?", said.name);
         if let Some(i) =
@@ -428,14 +477,28 @@ fn alerts(ui: &mut Ui, plugins: &Plugins, st: &mut PluginsPage, screen: Rect) {
                 st.told = Some(("Can't Import".to_owned(), why));
             }
         }
+    } else if let Some(said) = st.store_offer.clone() {
+        let title = format!("Install \u{201C}{}\u{201D}?", said.name);
+        if let Some(i) =
+            crate::projects::top_alert(ui, screen, &title, &said.message, &[("Cancel", false), ("Install", false)])
+        {
+            st.store_offer = None;
+            if i != 1 {
+                st.store.decline(plugins);
+            } else if let Some(why) = st.store.accept(plugins) {
+                st.told = Some(("Can't Install".to_owned(), why));
+            }
+        }
     } else if let Some(plugin) = st.removing.clone() {
         let title = format!("Remove \u{201C}{}\u{201D}?", plugin.name);
         let message = "It goes, with its settings and its files.";
         if let Some(i) = crate::projects::top_alert(ui, screen, &title, message, &[("Cancel", false), ("Remove", true)])
         {
             st.removing = None;
-            if i == 1 && !plugins.remove(plugin.id) {
+            if i == 1 && !plugins.remove(plugin.id.clone()) {
                 st.told = Some(("Can't Remove".to_owned(), "The plugin's files couldn't be removed.".to_owned()));
+            } else if i == 1 {
+                st.store.removed(plugins, plugin.id);
             }
         }
     } else if st.asking_off {

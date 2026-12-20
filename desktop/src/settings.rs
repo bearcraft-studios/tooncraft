@@ -99,7 +99,7 @@ pub struct SettingsUi {
     /// A button closed the sheet (Crop).
     close: bool,
     /// The Plugins tab's own state.
-    plugins: crate::plugins_ui::PluginsPage,
+    pub plugins: crate::plugins_ui::PluginsPage,
     /// The pass the sheet was last drawn in, and whether a press began beside the card while it
     /// showed (only such a press's click closes it: the click that opened it, on a button beside
     /// it, began before it showed).

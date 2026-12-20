@@ -506,6 +506,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     colour_scene(&session, &mut state, scene, w);
     fill_scene(&session, &mut state, scene);
     settings_scene(&session, &mut state, scene);
+    plugins_scene(&session, &mut state, scene);
     export_scene(&session, &mut state, scene);
     selection_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
     path_scene(&session, &mut state, scene, w, (pw as f32, ph as f32));
@@ -2551,6 +2552,33 @@ fn fill_scene(session: &Session, state: &mut UiState, scene: &str) {
     if scene == "fill-settings" {
         state.popover = Some(crate::ui::Popover::Settings);
         state.settings.open(tooncraft_core::SettingsTab::Tools, true);
+    }
+}
+
+/// The Plugins page's scenes, with the plugins the app comes with and a store of made-up ones:
+/// `plugins` (the page itself), `plugins-browse` (the store's list) and `plugins-page` (one plugin's
+/// page, not installed). The store's threads are waited for.
+fn plugins_scene(session: &Session, state: &mut UiState, scene: &str) {
+    let Some(shown) = scene.strip_prefix("plugins") else { return };
+    let folder = std::env::temp_dir().join(format!("tooncraft-snapshot-plugins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = folder.join("plugins").to_string_lossy().into_owned();
+    let plugins = tooncraft_core::plugins::Plugins::new(kept);
+    session.use_plugins(std::sync::Arc::clone(&plugins));
+    session.set_settings_tab(tooncraft_core::SettingsTab::Plugins);
+    state.popover = Some(crate::ui::Popover::Settings);
+    state.settings.open(tooncraft_core::SettingsTab::Plugins, false);
+    let store = &mut state.settings.plugins.store;
+    store.folder = Some(folder.join("plugin-store"));
+    store.network = Some(std::sync::Arc::new(crate::plugin_store::sample::network()));
+    if shown.is_empty() {
+        return;
+    }
+    store.open(&plugins);
+    store.settle();
+    if shown == "-page" {
+        store.open_page(&plugins, crate::plugin_store::sample::GRID.to_owned());
+        store.settle();
     }
 }
 
