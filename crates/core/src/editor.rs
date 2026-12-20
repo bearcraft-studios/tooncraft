@@ -4448,6 +4448,10 @@ impl Editor {
         let f = frame.clamp(1, self.reach());
         if f != self.frame {
             self.drop_lift();
+            // a slider moved on another frame is another undo step (its key is another one)
+            if !self.playing() {
+                self.merging = None;
+            }
             self.frame = f;
             self.changed();
             // a Liquify session ends with its drawing

@@ -1774,6 +1774,25 @@ mod tests {
         assert!((shown(&e) - 0.4).abs() < 1e-6);
     }
 
+    #[test]
+    fn each_frames_opacity_key_is_an_undo_step_of_its_own() {
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        // one drag on a frame: one step
+        e.go_to_frame(6);
+        assert!(e.set_drawing_layer_opacity(0.5));
+        assert!(e.set_drawing_layer_opacity(0.2));
+        // another on another frame: another
+        e.go_to_frame(10);
+        assert!(e.set_drawing_layer_opacity(0.7));
+        assert!(e.set_drawing_layer_opacity(0.6));
+        assert_eq!(opacity_keys(&e), vec![0, 5, 9]);
+        assert!(e.undo());
+        assert_eq!(opacity_keys(&e), vec![0, 5]);
+        assert!(e.undo());
+        assert!(opacity_keys(&e).is_empty());
+    }
+
     /// The rows as (label, header, line).
     fn seen(e: &Editor) -> Vec<(String, Option<String>, u32)> {
         e.key_rows().into_iter().map(|r| (r.label, r.header, r.line)).collect()
