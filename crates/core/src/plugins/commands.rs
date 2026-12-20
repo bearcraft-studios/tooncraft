@@ -243,7 +243,12 @@ pub(crate) fn run(st: &mut crate::State, command: AppCommand, now: f64) -> bool 
                 st.interface_size_key(k);
                 true
             }
-            None => keys::run(&mut st.editor, s, now),
+            None => {
+                if matches!(s, Shortcut::Undo | Shortcut::Redo) {
+                    st.editor.undo_asked_by("a plugin");
+                }
+                keys::run(&mut st.editor, s, now)
+            }
         },
         AppCommand::GoToFrame(frame) => {
             e.go_to_frame(frame);

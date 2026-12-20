@@ -255,7 +255,7 @@ impl Editor {
         };
         let Some(mut kept) = self.shape_edit.take() else { return false };
         // the stroke laid taken back (its undo step), and laid again from its shape
-        if !self.undo() {
+        if self.take_back().is_none() {
             return false;
         }
         let mode = if self.tool == Tool::Eraser { PaintMode::Erase } else { PaintMode::Paint };

@@ -1303,6 +1303,9 @@ pub(crate) struct State {
     /// How often unpacking a picture had been refused for want of memory when the screen was last
     /// drawn (more since: a notice says so).
     pub(crate) refusals_seen: u64,
+    /// How many pictures moved out of memory couldn't be read back when the screen was last drawn
+    /// (more since: the log says so).
+    pub(crate) lost_seen: u64,
     /// How many projects have been opened (each open's frames tell which open they show).
     pub(crate) opens: u64,
     /// The project file the open project was opened from, and the project as it was last read or
@@ -2258,6 +2261,15 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
             tooncraft_engine::unpack::budget() >> 20
         );
     }
+    // pictures the undo history moved into files that are gone (the system cleared the app's cache):
+    // an undo brings them back clear
+    let lost = tooncraft_engine::raster::stored_lost();
+    if lost != st.lost_seen {
+        st.lost_seen = lost;
+        log::warn!(
+            "pictures moved out of memory couldn't be read back, their files gone: they show clear ({lost} times)"
+        );
+    }
     // playing: the next frames' pictures unpacked ahead (the frame itself waits for its own)
     if st.editor.playing() {
         tooncraft_engine::unpack::unpack_soon(st.editor.pictures_next(PLAY_AHEAD), false);
@@ -2480,6 +2492,7 @@ impl Session {
             context_seen: 0,
             memory,
             refusals_seen: tooncraft_engine::unpack::short_of_memory(),
+            lost_seen: tooncraft_engine::raster::stored_lost(),
             opens: 0,
             file: None,
             saved: None,
@@ -2952,6 +2965,9 @@ impl Session {
             match interface_size::size_key(shortcut) {
                 Some(k) => st.interface_size_key(k),
                 None => {
+                    if matches!(shortcut, Shortcut::Undo | Shortcut::Redo) {
+                        st.editor.undo_asked_by("a key");
+                    }
                     keys::run(&mut st.editor, shortcut, now);
                 }
             }
@@ -2984,7 +3000,10 @@ impl Session {
     /// Undo, as a person asked for it (its button): through the plugins stepping in on the app's
     /// commands, as its key is.
     pub fn undo(&self) -> bool {
-        self.by_person(Shortcut::Undo, Editor::undo)
+        self.by_person(Shortcut::Undo, |e| {
+            e.undo_asked_by("its button");
+            e.undo()
+        })
     }
 
     /// The plugins this session works with (`docs/plugins.md`): they read and change its project,
@@ -3008,7 +3027,10 @@ impl Session {
     /// Redo, as a person asked for it (its button): through the plugins stepping in on the app's
     /// commands, as its key is.
     pub fn redo(&self) -> bool {
-        self.by_person(Shortcut::Redo, Editor::redo)
+        self.by_person(Shortcut::Redo, |e| {
+            e.undo_asked_by("its button");
+            e.redo()
+        })
     }
 
     // ---- the timeline ----

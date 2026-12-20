@@ -768,6 +768,8 @@ pub struct Editor {
     /// No tool in hand: an effect was added or picked while a tool that shows the layers without
     /// their effects was (see [`Editor::tool_resting`]).
     tool_resting: bool,
+    /// Who asks for the next undo or redo ("a two-finger tap"), for the log.
+    undo_asked: Option<&'static str>,
     /// The tool in hand before the last change of tool (the pen's button goes back to it).
     tool_before: Tool,
     /// Settings' Pen Button: what the pen's side button does.
@@ -1231,6 +1233,7 @@ impl Editor {
             secondary_drawings: Vec::new(),
             tool: Tool::Brush,
             tool_resting: false,
+            undo_asked: None,
             tool_before: Tool::Brush,
             pen_button: PenButtonAction::EraserAndBack,
             pen_buttons_held: (false, false),
@@ -1511,7 +1514,8 @@ impl Editor {
         crate::applog::trail(
             "change",
             &format!(
-                "at frame {}, row {}, with the {} (undo step {})",
+                "{} at frame {}, row {}, with the {} (undo step {})",
+                name.label(),
                 self.frame,
                 self.layer + 1,
                 crate::applog::input::tool_name(self.tool),
@@ -1526,6 +1530,7 @@ impl Editor {
         {
             c.settle_untyped();
         }
+        self.tell_taken_away(name, &before);
         before.name = Some(name);
         before.held = before.project.pixel_bytes_beyond(&self.project);
         self.history.record(before);
@@ -1747,24 +1752,44 @@ impl Editor {
 
     // ---- undo ----
 
+    /// Who asks for the undo or redo that comes next ("a two-finger tap", "a key", "its button"),
+    /// for the log's line of it.
+    pub(crate) fn undo_asked_by(&mut self, who: &'static str) {
+        self.undo_asked = Some(who);
+    }
+
     pub fn undo(&mut self) -> bool {
-        crate::applog::trail("undo", &format!("asked for ({} steps to undo)", self.history.len()));
+        let who = self.undo_asked.take();
+        let what = self.take_back();
+        self.tell_undo(false, who, what.as_deref());
+        what.is_some()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let who = self.undo_asked.take();
+        let what = self.take_again();
+        self.tell_undo(true, who, what.as_deref());
+        what.is_some()
+    }
+
+    /// What an undo does; what it took back, in the log's words (none: there was nothing to undo).
+    pub(super) fn take_back(&mut self) -> Option<Cow<'static, str>> {
         // a slider moved after this makes a step of its own (not one merged into the step before)
         self.merging = None;
         self.cancel_stroke();
         self.shape_edit = None;
         // while cropping, the crop tool's steps first
         if self.crop_undo() {
-            return true;
+            return Some(Cow::Borrowed("a change of the crop rectangle"));
         }
         // an area being drawn goes first
         if self.sel.open.take().is_some() {
             self.changed();
-            return true;
+            return Some(Cow::Borrowed("the area being drawn"));
         }
         // lifted pixels waiting to be dropped go back where they were first
         if self.reset_lift() {
-            return true;
+            return Some(Cow::Borrowed("the move of the lifted pixels"));
         }
         let mut current = self.snapshot();
         if self.history.undo(&mut current) {
@@ -1789,19 +1814,19 @@ impl Editor {
                 after.keys = keys;
             }
             self.restore(current);
-            true
+            Some(step_name::told(name))
         } else {
-            false
+            None
         }
     }
 
-    pub fn redo(&mut self) -> bool {
-        crate::applog::trail("redo", "asked for");
+    /// What a redo does; what it did again, in the log's words (none: there was nothing to redo).
+    fn take_again(&mut self) -> Option<Cow<'static, str>> {
         self.merging = None;
         self.cancel_stroke();
         self.shape_edit = None;
         if self.crop_redo() {
-            return true;
+            return Some(Cow::Borrowed("a change of the crop rectangle"));
         }
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
@@ -1823,9 +1848,9 @@ impl Editor {
                 before.keys = keys;
             }
             self.restore(current);
-            true
+            Some(step_name::told(name))
         } else {
-            false
+            None
         }
     }
 

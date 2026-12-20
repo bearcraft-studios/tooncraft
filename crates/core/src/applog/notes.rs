@@ -161,8 +161,13 @@ pub fn note_warning(kind: &str, text: impl AsRef<str>) {
 /// A note of `kind` at `level`, bounded by `limit`: told in the log as `kind: text` (the kind its
 /// target), or left out.
 pub fn note_with(level: log::Level, kind: &str, limit: Limit, text: &str) {
+    note_and_trail(level, kind, limit, text, text);
+}
+
+/// As [`note_with`], the trail saying `trail` in place of the note.
+pub(crate) fn note_and_trail(level: log::Level, kind: &str, limit: Limit, text: &str, trail: &str) {
     // every note goes on the trail, told or not; the person's doings in their ring as well
-    super::trail(kind, text);
+    super::trail(kind, trail);
     super::actions::remember(kind, text);
     let now = Instant::now();
     #[cfg(test)]

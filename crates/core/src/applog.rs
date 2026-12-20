@@ -52,6 +52,7 @@ pub use device::{
     log_input_device_removed, log_power_save, log_storage, log_thermal, set_free_space, tell_free_space, thermal_word,
 };
 pub use interface::slow_frame_ms;
+pub(crate) use notes::note_and_trail;
 pub use notes::{Limit, RUN_MOST, log_note, note, note_warning, note_with, tell_left_out};
 pub use runs::{
     CLOSED, CRASHED, DeviceFacts, GPU_START_RECORD, GpuStart, RECORD_LEFT, REOPENED, RUN_BEFORE, RunExit, SYSTEM_SAYS,

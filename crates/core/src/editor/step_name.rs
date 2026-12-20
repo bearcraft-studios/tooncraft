@@ -1,5 +1,11 @@
 //! What each undo step is called. An undo or a redo shows a short notice over the canvas naming
-//! the step it took back or took again; a step without a name shows the bare word.
+//! the step it took back or took again; a step without a name shows the bare word. The log has a
+//! line of each undo and redo, and of each step that takes drawings away, by the same names.
+
+use std::borrow::Cow;
+
+use super::{Editor, Snapshot};
+use crate::save_guard::Counts;
 
 /// What an undo step did, for the notice an undo or a redo shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -278,6 +284,76 @@ pub fn notice(redo: bool, name: Option<Step>) -> String {
     match name {
         Some(s) => format!("{verb}: {}", s.label()),
         None => verb.to_owned(),
+    }
+}
+
+/// The step `name` in the log's words, for the line of an undo or a redo of it: its name, or "a
+/// step".
+pub(super) fn told(name: Option<Step>) -> Cow<'static, str> {
+    Cow::Borrowed(name.map_or("a step", Step::label))
+}
+
+impl Step {
+    /// Whether the step takes away what was drawn or holds drawings (rows, drawings, layers, scenes,
+    /// effects deleted, cleared or merged): the log says what it left.
+    fn takes_away(self) -> bool {
+        use Step as S;
+        matches!(
+            self,
+            S::RowDeleted
+                | S::DrawingDeleted
+                | S::LayerDeleted
+                | S::Deleted
+                | S::RowCleared
+                | S::DrawingCleared
+                | S::LayerCleared
+                | S::PixelsCleared
+                | S::SelectionCut
+                | S::SceneDeleted
+                | S::EffectDeleted
+                | S::LibraryDeleted
+                | S::LibraryCut
+                | S::MediaDeleted
+                | S::MergedDown
+                | S::VisibleMerged
+                | S::RowsMerged
+                | S::Rasterized
+                | S::EffectsRasterized
+        )
+    }
+}
+
+impl Editor {
+    /// The log's line of an undo (`redo` false) or a redo: what it took back (or did again; none:
+    /// there was nothing), and who asked, when that is known. The trail has how many steps are left
+    /// too.
+    pub(super) fn tell_undo(&self, redo: bool, who: Option<&'static str>, what: Option<&str>) {
+        let (kind, verb) = if redo { ("redo", "redone") } else { ("undo", "undone") };
+        let mut line = match what {
+            Some(what) => format!("{what} {verb}"),
+            None => format!("nothing to {kind}"),
+        };
+        if let Some(who) = who {
+            line.push_str(&format!(" by {who}"));
+        }
+        let steps = format!("{line} ({} steps left to undo)", self.history.len());
+        crate::applog::note_and_trail(log::Level::Info, kind, crate::applog::actions::UNDOS, &line, &steps);
+    }
+
+    /// Step `name` just done, the editor `before` it: one that takes something away has a line in
+    /// the log of what the project held before it and holds now, in the words of a save's line.
+    pub(super) fn tell_taken_away(&self, name: Step, before: &Snapshot) {
+        if !name.takes_away() {
+            return;
+        }
+        let line = format!(
+            "{} with the {}: {} before, {} now",
+            name.label(),
+            crate::applog::input::tool_name(self.tool),
+            Counts::of(&before.project).line(),
+            Counts::of(&self.project).line()
+        );
+        crate::applog::note_with(log::Level::Info, "deleted", crate::applog::actions::UNDOS, &line);
     }
 }
 

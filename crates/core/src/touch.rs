@@ -702,9 +702,11 @@ impl Touches {
                         && outcome.is_none()
                     {
                         if t.fingers == 2 && self.settings.two_finger_tap_undo {
+                            e.undo_asked_by("a two-finger tap");
                             e.undo();
                             outcome = Some(TouchOutcome::Undo);
                         } else if t.fingers == 3 && self.settings.three_finger_tap_redo {
+                            e.undo_asked_by("a three-finger tap");
                             e.redo();
                             outcome = Some(TouchOutcome::Redo);
                         }

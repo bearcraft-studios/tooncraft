@@ -1,5 +1,7 @@
 //! The last things the person did: tools taken up, what the interface opened and closed (and Back
-//! pressed), imports, exports begun and ended, opens, the clipboard, plugins turned on and off.
+//! pressed), imports, exports begun and ended, opens, the clipboard, plugins turned on and off,
+//! undos and redos, and what was deleted. The same done again and again is kept once, with how many
+//! times.
 //! Each goes in the log as its note (see [`ACTION_KINDS`]) and in a small ring kept in memory
 //! ([`ACTIONS_MOST`]), which a crash's and a panic's lines carry ([`actions_block`]). The next run,
 //! told how this one ended, reads them back from its log when it didn't close as it should
@@ -15,7 +17,8 @@ use parking_lot::Mutex;
 pub const ACTIONS_MOST: usize = 30;
 
 /// The kinds of note that are things the person did.
-pub(crate) const ACTION_KINDS: [&str; 7] = ["tool", "interface", "import", "export", "open", "clipboard", "plugin"];
+pub(crate) const ACTION_KINDS: [&str; 10] =
+    ["tool", "interface", "import", "export", "open", "clipboard", "plugin", "undo", "redo", "deleted"];
 
 /// The longest a thing done is kept, characters.
 const TEXT_MOST: usize = 160;
@@ -23,9 +26,17 @@ const TEXT_MOST: usize = 160;
 /// Tools taken up, in the log: the first two hundred, then one each five seconds (ten saved up).
 pub(crate) const TOOLS: super::Limit = super::Limit { first: 200, every: std::time::Duration::from_secs(5), saved: 10 };
 
-/// The last things done: when (Unix ms), what kind, what.
+/// Undos and redos, and what was deleted, in the log: as [`TOOLS`].
+pub(crate) const UNDOS: super::Limit = TOOLS;
+
+/// Something done so many `times` in a row, as it is told: once as it is, else with how many.
+fn times_told(text: &str, times: u32) -> String {
+    if times > 1 { format!("{text} ({times} times in a row)") } else { text.to_owned() }
+}
+
+/// The last things done: when last (Unix ms), what kind, what, and how many times in a row.
 #[derive(Debug, Default)]
-pub(crate) struct Actions(VecDeque<(i64, &'static str, String)>);
+pub(crate) struct Actions(VecDeque<(i64, &'static str, String, u32)>);
 
 impl Actions {
     pub(crate) const fn new() -> Actions {
@@ -34,15 +45,24 @@ impl Actions {
 
     /// `text` of `kind` (one of [`ACTION_KINDS`]) done at `at`.
     fn add(&mut self, at: i64, kind: &'static str, text: &str) {
+        let text: String = text.chars().take(TEXT_MOST).collect();
+        if let Some((when, _, _, times)) = self.0.back_mut().filter(|(_, k, t, _)| *k == kind && *t == text) {
+            *when = at;
+            *times += 1;
+            return;
+        }
         while self.0.len() >= ACTIONS_MOST {
             self.0.pop_front();
         }
-        self.0.push_back((at, kind, text.chars().take(TEXT_MOST).collect()));
+        self.0.push_back((at, kind, text, 1));
     }
 
     /// As lines, the oldest first: `14:03:07.250 tool: the eraser taken up`.
     fn lines(&self) -> Vec<String> {
-        self.0.iter().map(|(at, kind, text)| format!("{} {kind}: {text}", super::clock(*at))).collect()
+        let told = |(at, kind, text, times): &(i64, &str, String, u32)| {
+            format!("{} {kind}: {}", super::clock(*at), times_told(text, *times))
+        };
+        self.0.iter().map(told).collect()
     }
 }
 
@@ -95,19 +115,24 @@ pub(crate) fn done_words(lines: &[String]) -> String {
 /// first: `14:03:07.250 tool: the eraser taken up`. Read from either app's form of a line (the
 /// core's `14:03:07.250 INFO tool: ...`, the desktop's `[2026-11-29T14:03:07Z INFO  tool] ...`).
 pub(crate) fn actions_in_log(log: &str) -> Vec<String> {
-    let mut found: VecDeque<String> = VecDeque::new();
+    let mut found: VecDeque<(&str, &str, String, u32)> = VecDeque::new();
     for line in log.lines() {
         let Some((time, kind, text)) = note_of(line) else { continue };
         if !ACTION_KINDS.contains(&kind) {
             continue;
         }
+        let text: String = text.chars().take(TEXT_MOST).collect();
+        if let Some((when, _, _, times)) = found.back_mut().filter(|(_, k, t, _)| *k == kind && *t == text) {
+            *when = time;
+            *times += 1;
+            continue;
+        }
         if found.len() >= ACTIONS_MOST {
             found.pop_front();
         }
-        let text: String = text.chars().take(TEXT_MOST).collect();
-        found.push_back(format!("{time} {kind}: {text}"));
+        found.push_back((time, kind, text, 1));
     }
-    found.into()
+    found.iter().map(|(time, kind, text, times)| format!("{time} {kind}: {}", times_told(text, *times))).collect()
 }
 
 /// A log line's time, kind (its target) and message, in either app's form; none for a line that
