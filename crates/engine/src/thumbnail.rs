@@ -175,9 +175,15 @@ fn take_in_layers(b: &mut Option<[f32; 4]>, d: &Drawing, local: i64, map: impl F
 }
 
 /// The last frame (from 0 at its first) on which any of drawing `d`'s layers (or groups of layers)
-/// has a key: past it nothing in it moves. 0 with no keys.
+/// has a key that moves it in its cell's pictures: past it nothing in them moves. 0 with no such
+/// keys. A symbol layer's Time keys aren't among them: each picture shows the symbol at the frame
+/// the scene is on. (They were: a mouth keyed to another of its markers every few frames had a
+/// picture made for each place along its cell, all the same, at every frame scrubbed to.)
 fn last_key(d: &Drawing) -> i64 {
-    let keys = d.layers.iter().flat_map(|l| &l.keyframes.channels).flat_map(|c| &c.keys);
+    let keys = d.layers.iter().flat_map(|l| {
+        let moves = |c: &&crate::keyframes::Channel| l.symbol.is_none() || c.id != crate::symbol::TIME;
+        l.keyframes.channels.iter().filter(moves).flat_map(|c| &c.keys)
+    });
     keys.map(|k| k.frame).max().unwrap_or(0).max(0)
 }
 
@@ -356,6 +362,50 @@ mod tests {
     use super::*;
     use crate::project::Project;
     use crate::raster::TILE;
+
+    /// A symbol layer keyed to another of its clip's frames every few frames, as picking its markers
+    /// keys it, moves nothing in its cell's pictures (they show the symbol where the scene is): one
+    /// picture holds all along the cell, the same as each place's own. Keys that move the layer
+    /// still count.
+    #[test]
+    fn a_symbols_time_keys_make_no_picture_of_their_own() {
+        use crate::easing::Easing;
+        use crate::keyframes::{FLOAT, INT, KeyValue, ROTATION};
+        let mut p = Project::new("t", 200, 100, 24);
+        let mut inner = p.new_animation_layer("Mouths");
+        inner.drawings = (1..=14)
+            .map(|f| {
+                let mut d = p.new_drawing(f, 1);
+                d.layers[0].pixels.paste(60, 20, 10 + 4 * f, 20, &[255; 4].repeat(((10 + 4 * f) * 20) as usize));
+                d
+            })
+            .collect();
+        let clip = p.new_symbol("Mouth", (200, 100), 24, vec![inner]);
+        let mut l = p.new_symbol_layer("Mouth", clip, crate::geom::Vec2::new(100.0, 50.0));
+        for k in 0..32i64 {
+            let time = l.keyframes.channel_mut(crate::symbol::TIME, INT).unwrap();
+            time.set(3 * k, KeyValue::Int(1 + 5 * k % 14), &Easing::default());
+        }
+        let row = &mut p.scenes[0].layers[0];
+        row.drawings[0].length = 96;
+        row.drawings[0].layers = vec![l];
+        p.show_symbols(0, None, 40, &mut crate::symbol::SymbolPictures::default().with_gpu(true));
+        let d = p.scenes[0].layers[0].drawings[0].clone();
+        assert_eq!(held_from(&d), 0, "its Time keys alone");
+        let first = drawing_picture(&d, 0).unwrap();
+        assert!(first.2.iter().any(|v| *v > 0), "the mouth shows");
+        for f in [1, 30, 93, 95] {
+            assert_eq!(drawing_picture(&d, f), Some(first.clone()), "frame {f}");
+            assert_eq!(picture_frame(&d, f), 0);
+        }
+        // turned by keys: its pictures move as far as those go
+        let mut d = d;
+        let turn = d.layers[0].keyframes.channel_mut(ROTATION, FLOAT).unwrap();
+        turn.set(0, KeyValue::Float(0.0), &Easing::default());
+        turn.set(24, KeyValue::Float(30.0), &Easing::default());
+        assert_eq!(held_from(&d), 24);
+        assert_ne!(drawing_picture(&d, 12), drawing_picture(&d, 0));
+    }
 
     #[test]
     fn a_drawings_thumbnail_is_what_it_shows_cropped_fitted_and_follows_changes() {
