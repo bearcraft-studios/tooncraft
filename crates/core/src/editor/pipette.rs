@@ -146,6 +146,8 @@ impl Editor {
             Tool::Smudge => !self.liquify_active(),
             Tool::Pointer => !self.transform_pressing(),
             Tool::Path => !self.path_pressing(),
+            // (a bone held, as a mesh's point: a slow drag of it is a drag)
+            Tool::Bone => !self.bone_held(),
             // a text being edited takes its presses itself
             Tool::Text => !self.text_editing(),
             _ => true,

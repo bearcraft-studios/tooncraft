@@ -768,6 +768,9 @@ pub struct Editor {
     /// No tool in hand: an effect was added or picked while a tool that shows the layers without
     /// their effects was (see [`Editor::tool_resting`]).
     tool_resting: bool,
+    /// The bone or mesh tool that gave way to the transform tool because its effect went out of
+    /// sight (see [`Editor::tools_give_way`]): back in hand once the effect shows again.
+    gave_way: Option<Tool>,
     /// Who asks for the next undo or redo ("a two-finger tap"), for the log.
     undo_asked: Option<&'static str>,
     /// The tool in hand before the last change of tool (the pen's button goes back to it).
@@ -1233,6 +1236,7 @@ impl Editor {
             secondary_drawings: Vec::new(),
             tool: Tool::Brush,
             tool_resting: false,
+            gave_way: None,
             undo_asked: None,
             tool_before: Tool::Brush,
             pen_button: PenButtonAction::EraserAndBack,
@@ -1408,13 +1412,53 @@ impl Editor {
     }
 
     /// The bone tool works on the rig the Effects card has selected and the mesh tool on the Mesh
-    /// effect selected: without it they give way to the transform tool.
+    /// effect selected: without it they give way to the transform tool. One whose effect went out of
+    /// sight (a frame outside its drawing, another row) or away (its row deleted) comes back in hand
+    /// once the effect shows again (the frame or row gone back to, the delete undone), unless a tool
+    /// was picked, another effect selected or something transformed meanwhile. While playing, one
+    /// whose effect is out of sight stays in hand: the frames go by, nothing is worked on.
     fn tools_give_way(&mut self) {
-        if self.tool == Tool::Bone && self.rig_host().is_none() {
+        let works = |e: &Editor, tool: Tool| match tool {
+            Tool::Bone => e.rig_host().is_some(),
+            Tool::Mesh => e.mesh_host().is_some(),
+            _ => true,
+        };
+        let line = if !works(self, self.tool) {
+            let tool = self.tool;
+            let elsewhere = self.picked_effect_is_for(tool);
+            if elsewhere && self.playing() {
+                return;
+            }
+            let gone = self.effect_pick.is_some_and(|id| !self.has_effect(id));
+            self.gave_way = (elsewhere || gone).then_some(tool);
             self.tool = Tool::Pointer;
-        }
-        if self.tool == Tool::Mesh && self.mesh_host().is_none() {
-            self.tool = Tool::Pointer;
+            let why = match (elsewhere, gone) {
+                (true, _) => "what it works on isn't shown here",
+                (_, true) => "what it works on is gone",
+                _ => "nothing for it is selected",
+            };
+            format!("the {} gave way to the transform tool: {why}", crate::applog::input::tool_name(tool))
+        } else if self.tool == Tool::Pointer
+            && let Some(tool) = self.gave_way.filter(|t| works(self, *t))
+        {
+            self.gave_way = None;
+            self.tool = tool;
+            format!("the {} back in hand: what it works on shows again", crate::applog::input::tool_name(tool))
+        } else {
+            return;
+        };
+        crate::applog::note_with(log::Level::Info, "tool", crate::applog::actions::TOOLS, &line);
+    }
+
+    /// Whether the effect selected is one `tool` works on (the bone tool's rig, the mesh tool's
+    /// mesh), wherever in the open clip it is.
+    pub(super) fn picked_effect_is_for(&self, tool: Tool) -> bool {
+        use tooncraft_engine::effects::EffectKind;
+        let Some(e) = self.effect_pick.and_then(|id| self.effect_anywhere(id)) else { return false };
+        match tool {
+            Tool::Bone => matches!(e.kind, EffectKind::Bones(_)),
+            Tool::Mesh => matches!(e.kind, EffectKind::Mesh(_)),
+            _ => false,
         }
     }
 
@@ -1504,6 +1548,10 @@ impl Editor {
             Step::Stroke | Step::EraserStroke | Step::SmudgeStroke | Step::VectorStroke | Step::VectorEraserStroke
         ) {
             self.strokes_kept += 1;
+        }
+        // the transform tool used: it stays in hand where the bone tool gave way to it
+        if matches!(name, Step::Transform | Step::Flip | Step::TransformReset | Step::Perspective | Step::Warp) {
+            self.gave_way = None;
         }
         // a plugin's message makes one step of all it does (kept as it ends)
         if let Some((_, taken, _)) = &mut self.plugin_step {
@@ -1936,6 +1984,8 @@ impl Editor {
                 return false;
             }
         }
+        // a tool picked: the one that gave way isn't waited for
+        self.gave_way = None;
         // the crop tool is put down by any tool taken up (its rectangle and steps go)
         let cropping = self.crop.is_some();
         // the transform tool lets an onion skin's neighbour go as another is taken up
@@ -1963,14 +2013,18 @@ impl Editor {
             }
             // the text being edited is let go
             self.text_edit = None;
-            // the bone rows come and go with the bone tool
-            if (tool == Tool::Bone) != (self.tool == Tool::Bone) {
+            // the bone rows come and go with the bone tool (the pipette goes back to the tool before
+            // it: the rows and keys selected stay selected)
+            let aside = tool == Tool::Pipette || self.tool == Tool::Pipette;
+            if (tool == Tool::Bone) != (self.tool == Tool::Bone) && !aside {
                 self.key_pick = keys::KeyPick::default();
             }
-            // a tool of the usual bar lets a selected rig go (its bar holds only the transform tool)
-            if !matches!(tool, Tool::Pointer | Tool::Bone | Tool::Mesh)
-                && (self.rig_host().is_some() || self.mesh_host().is_some())
-            {
+            // a tool of the usual bar lets a selected rig go (its bar holds only the transform tool);
+            // the pipette doesn't: a finger held still takes it up for a moment, and the tool it goes
+            // back to works on the rig still. (One out of sight here goes too: its bar would come back
+            // with the tool picked in hand)
+            let keeps = matches!(tool, Tool::Pointer | Tool::Bone | Tool::Mesh | Tool::Pipette);
+            if !keeps && (self.picked_effect_is_for(Tool::Bone) || self.picked_effect_is_for(Tool::Mesh)) {
                 self.set_effect_pick(None);
             }
             self.tool_before = before;
@@ -5535,6 +5589,7 @@ impl Editor {
         // keys selected as it keeps them
         self.take_kept_tracks(&state.hidden_tracks, &state.open_tracks);
         self.effect_pick = state.selected_effect.filter(|id| self.has_effect(*id));
+        self.gave_way = None;
         self.key_pick = keys::KeyPick::default();
         self.take_kept_key_picks(&state.key_rows, &state.key_picks);
         // the selected path layer's selected points as the file keeps them

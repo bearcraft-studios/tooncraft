@@ -780,10 +780,15 @@ impl Editor {
 
     /// Whether effect `id` is on a row, a drawing layer or the paper of the open clip.
     pub(super) fn has_effect(&self, id: Id) -> bool {
-        let Some(c) = self.clip() else { return false };
+        self.effect_anywhere(id).is_some()
+    }
+
+    /// Effect `id`, on whatever row, drawing layer or paper of the open clip it is.
+    pub(super) fn effect_anywhere(&self, id: Id) -> Option<&Effect> {
+        let c = self.clip()?;
         let rows = c.layers.iter().flat_map(|r| r.effects.iter());
         let layers = c.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).flat_map(|l| l.effects.iter());
-        c.paper.effects.iter().chain(rows).chain(layers).any(|e| e.id == id)
+        c.paper.effects.iter().chain(rows).chain(layers).find(|e| e.id == id)
     }
 
     /// Selects effect `id` (its settings card shows), or none. A rig picks the bone tool (which
@@ -806,6 +811,7 @@ impl Editor {
     pub(super) fn set_effect_pick(&mut self, id: Option<Id>) {
         if self.effect_pick != id {
             self.effect_pick = id;
+            self.gave_way = None;
             self.secondary_effects.clear();
             self.key_pick.row = None;
             self.key_pick.header = false;

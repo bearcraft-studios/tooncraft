@@ -131,8 +131,10 @@ struct BonePress {
     before: Snapshot,
     selected_before: Option<usize>,
     changed: bool,
-    /// Transform mode: the bone it took and how.
+    /// Transform mode: the bone it took and how, and whether it went down on it (within
+    /// [`TAP_REACH`]).
     grab: Option<(usize, Part)>,
+    on_bone: bool,
     /// Once it moves: the bone it works on (the one it laid in add mode), as it showed then, and
     /// its parent as it showed; the point of the bone it took (the rig's space).
     bone: Option<usize>,
@@ -353,8 +355,11 @@ impl Editor {
 
     /// The left bar's bone tools, while a rig is selected.
     pub fn bone_bar(&self) -> Option<BoneBar> {
-        self.rig_host()?;
         let bone = self.tool == Tool::Bone;
+        // (playing past the rig's drawing leaves the bar as it is)
+        if !(bone && self.playing() && self.picked_effect_is_for(Tool::Bone)) {
+            self.rig_host()?;
+        }
         Some(BoneBar {
             pointer: self.tool == Tool::Pointer,
             add: bone && self.bt.mode == BoneMode::Add,
@@ -395,9 +400,12 @@ impl Editor {
 
     /// The transform tool's Edit Bones: the layer's rig (the drawing layer's, else its row's)
     /// selected, the bone tool picked.
-    pub(super) fn edit_bones(&mut self) -> bool {
+    pub(crate) fn edit_bones(&mut self) -> bool {
         let Some(id) = self.bones_to_edit() else { return false };
         self.set_effect_pick(Some(id));
+        // (as any effect picked: effects turn on, so a bone moved poses the art and is keyed; with
+        // them hidden it would move its rest)
+        self.show_effects_for_pick();
         self.rig_picked();
         self.changed();
         true
@@ -553,6 +561,11 @@ impl Editor {
         self.bt.press.is_some()
     }
 
+    /// Whether the tool's press went down on a bone it moves, stretches or turns (Transform mode).
+    pub(super) fn bone_held(&self) -> bool {
+        self.bt.press.as_ref().is_some_and(|p| p.on_bone)
+    }
+
     /// The bone tool goes down at screen point `at`.
     pub(super) fn bone_begin(&mut self, at: Vec2) -> bool {
         self.bt.menu = None;
@@ -566,6 +579,10 @@ impl Editor {
             BoneMode::Transform => self.bone_grab(host, at),
             BoneMode::Add => None,
         };
+        let reach = TAP_REACH * self.reach_density();
+        let on_bone = grab
+            .and_then(|(i, _)| self.bones_on_screen(host)?.get(i).copied())
+            .is_some_and(|(h, t)| segment_distance(at, h, t) <= reach);
         self.bt.press = Some(BonePress {
             at,
             from: back.apply(at),
@@ -574,6 +591,7 @@ impl Editor {
             selected_before: self.selected_bone(),
             changed: false,
             grab,
+            on_bone,
             bone: None,
             start: None,
             parent: None,

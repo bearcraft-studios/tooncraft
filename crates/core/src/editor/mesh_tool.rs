@@ -260,7 +260,10 @@ impl Editor {
 
     /// The left bar's mesh tools, while a mesh is selected.
     pub fn mesh_bar(&self) -> Option<MeshBar> {
-        self.mesh_host()?;
+        // (playing past the mesh's drawing leaves the bar as it is)
+        if !(self.tool == Tool::Mesh && self.playing() && self.picked_effect_is_for(Tool::Mesh)) {
+            self.mesh_host()?;
+        }
         let on = |m: MeshMode| self.tool == Tool::Mesh && self.mt.mode == m;
         Some(MeshBar { add: on(MeshMode::Add), cut: on(MeshMode::Cut), transform: on(MeshMode::Transform) })
     }

@@ -4101,6 +4101,8 @@ pub fn core_version() -> String {
 #[cfg(test)]
 mod bend_drag_tests;
 #[cfg(test)]
+mod bone_flow_tests;
+#[cfg(test)]
 mod drag_timing_tests;
 #[cfg(test)]
 mod every_build_tests;
