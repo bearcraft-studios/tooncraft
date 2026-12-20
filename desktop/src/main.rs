@@ -38,6 +38,8 @@ mod menu_guard;
 mod mesh;
 mod paths;
 mod pen;
+#[cfg(test)]
+mod playback_ui_tests;
 mod plugin_drawn;
 mod plugins_ui;
 mod popovers;
