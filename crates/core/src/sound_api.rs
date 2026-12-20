@@ -293,6 +293,13 @@ impl Session {
     pub fn cell_wave(&self, id: u64, columns: u32) -> Vec<f32> {
         self.edit(|e| e.cell_wave(id, columns as usize))
     }
+
+    /// The `count` of those `columns` bars from bar `first` on (the part of the cell on the screen:
+    /// a long sound's cell is many screens wide, and is drawn again at each frame played).
+    pub fn cell_wave_part(&self, id: u64, columns: u32, first: u32, count: u32) -> Vec<f32> {
+        let shown = first as usize..first.saturating_add(count) as usize;
+        self.edit(|e| e.cell_wave_in(id, columns as usize, shown))
+    }
 }
 
 #[cfg(test)]

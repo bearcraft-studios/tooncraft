@@ -214,12 +214,15 @@ pub fn sound_cell(session: &Session, p: &egui::Painter, id: u64, at: egui::Pos2,
         return;
     }
     p.rect_filled(whole, chrome::CELL_RADIUS, c(theme().sound_cell));
+    // (the bars on the screen alone: a long sound's cell is many screens wide)
     let columns = width.max(1.0) as u32;
-    let bars = session.cell_wave(id, columns);
+    let first = (cull.left() - whole.left()).floor().max(0.0) as u32;
+    let shown = cull.width().max(0.0).ceil() as u32 + 2;
+    let bars = session.cell_wave_part(id, columns, first, shown);
     let tall = whole.height() - 4.0;
     let colour = c(theme().sound_wave);
     for (k, h) in bars.iter().enumerate() {
-        let x = whole.left() + k as f32;
+        let x = whole.left() + (first as usize + k) as f32;
         if x < cull.left() || x > cull.right() || *h <= 0.0 {
             continue;
         }

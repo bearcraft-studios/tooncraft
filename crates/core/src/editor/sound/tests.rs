@@ -252,6 +252,13 @@ fn a_cells_waveform_shows_the_sound_as_it_is() {
     assert!(e.set_sound_offset(12.0));
     assert_eq!(e.cell_wave(id, 4)[0], 1.0);
     assert!(e.cell_wave(9999, 4).is_empty());
+    // a part of the cell: the same bars, and no others worked out
+    let whole = e.cell_wave(id, 500);
+    for shown in [0..500, 0..0, 120..260, 480..500] {
+        assert_eq!(e.cell_wave_in(id, 500, shown.clone()), whole[shown.clone()], "{shown:?}");
+    }
+    assert_eq!(e.cell_wave_in(id, 500, 490..600), whole[490..]);
+    assert!(e.cell_wave_in(id, 500, 700..900).is_empty());
 }
 
 /// An editor with the clock sound on frames 1 to 240 and a deck at 44.1 kHz, no latency.

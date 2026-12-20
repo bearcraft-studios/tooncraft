@@ -353,6 +353,12 @@ impl Editor {
     /// of it, louder held at all of it), drawn from the sound as it is (volume and mute don't
     /// change it). Empty when it isn't a piece whose sound is decoded.
     pub fn cell_wave(&self, id: Id, columns: usize) -> Vec<f32> {
+        self.cell_wave_in(id, columns, 0..columns.min(1 << 14))
+    }
+
+    /// Those of [`Editor::cell_wave`]'s `columns` bars in `shown` alone: the part of the cell on the
+    /// screen.
+    pub fn cell_wave_in(&self, id: Id, columns: usize, shown: std::ops::Range<usize>) -> Vec<f32> {
         let Some(clip) = self.clip() else { return Vec::new() };
         let fps = clip.rate();
         let Some(d) = clip.layers.iter().filter(|r| r.sound).flat_map(|r| &r.drawings).find(|d| d.id == id) else {
@@ -365,7 +371,7 @@ impl Editor {
         let from = f64::from(a.offset) / fps;
         let to = from + f64::from(d.length.max(1)) / fps;
         peaks
-            .columns(from, to, columns.min(1 << 14))
+            .columns_in(from, to, columns, shown.start..shown.end.min(shown.start.saturating_add(1 << 14)))
             .into_iter()
             .map(|(lo, hi)| ((hi - lo) * 0.9).clamp(0.0, 1.0))
             .collect()

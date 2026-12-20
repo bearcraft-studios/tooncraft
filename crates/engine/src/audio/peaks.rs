@@ -39,12 +39,19 @@ impl Peaks {
     /// The lowest and highest sample (−1..1) in each of `columns` even stretches of the sound from
     /// `from` to `to` seconds; nothing (0, 0) where the sound isn't.
     pub fn columns(&self, from: f64, to: f64, columns: usize) -> Vec<(f32, f32)> {
-        if columns == 0 || !from.is_finite() || !to.is_finite() || to <= from {
-            return vec![(0.0, 0.0); columns];
+        self.columns_in(from, to, columns, 0..columns)
+    }
+
+    /// Those of [`Peaks::columns`]' `columns` columns in `shown` alone, the rest not worked out: the
+    /// part of a long sound's cell on the screen.
+    pub fn columns_in(&self, from: f64, to: f64, columns: usize, shown: std::ops::Range<usize>) -> Vec<(f32, f32)> {
+        let shown = shown.start.min(columns)..shown.end.min(columns);
+        if !from.is_finite() || !to.is_finite() || to <= from {
+            return vec![(0.0, 0.0); shown.len()];
         }
         let per_second = f64::from(self.rate.max(1)) / BUCKET as f64;
         let step = (to - from) / columns as f64;
-        (0..columns)
+        shown
             .map(|i| {
                 let a = (from + step * i as f64) * per_second;
                 let b = (from + step * (i + 1) as f64) * per_second;
