@@ -30,7 +30,7 @@ use crate::transform::{back_map, mapped_bounds, pixel_under, place, whole_move};
 /// A symbol's frame laid out (see the module).
 #[derive(Clone, Debug)]
 pub struct Nested {
-    /// The same number, the same picture: its clip, frame and size and everything it lays.
+    /// The same number, the same picture: its clip and size and everything it lays.
     pub key: u64,
     /// Its picture's size in pixels.
     pub size: (u32, u32),
@@ -587,3 +587,5 @@ pub fn of(l: &DrawingLayer) -> Option<&Nested> {
 
 #[cfg(test)]
 mod painted_tests;
+#[cfg(test)]
+mod still_tests;

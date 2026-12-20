@@ -433,6 +433,8 @@ pub struct SymbolPictures {
     /// The longest side effects inside clips are worked on within (see
     /// [`SymbolPictures::set_effect_cap`]); none: the default quality's.
     effect_cap: Option<u32>,
+    /// The moved vector layers of the frames laid out last, drawn again in place.
+    redrawn: render::Redrawn,
 }
 
 /// A clip's frame laid out for a holder's canvas: the clip's id, the frame and the canvas.
@@ -745,6 +747,7 @@ impl SymbolPictures {
         self.frames_bytes = 0;
         self.laid.clear();
         self.laid_bytes = 0;
+        self.redrawn = render::Redrawn::default();
         self.effects.clear();
         self.shown.clear();
         self.ready.clear();
@@ -884,6 +887,7 @@ impl SymbolPictures {
             drawn: std::mem::replace(&mut self.drawn, if layers_drawn { made.drawn } else { HashMap::new() }),
             ..SymbolPictures::default()
         };
+        self.redrawn = made.redrawn;
         self.frames_bytes = made.frames_bytes;
         self.laid_bytes = made.laid_bytes;
         self.frames_peak = self.frames_peak.max(made.frames_peak);
@@ -1540,13 +1544,15 @@ fn laid_frame(
     // its effects' pictures: those its frame laid out last made kept where nothing changed
     let mut fx = pictures.effects_of(s.clip.id);
     fx.update(&clip, frame, cap, &pictures.ids);
-    let layout = render::nested_layout(&clip, &fx, frame, canvas, w, h);
+    let layout = render::nested_layout(&clip, &fx, &mut pictures.redrawn, frame, canvas, w, h);
     pictures.keep_effects(s.clip.id, fx);
     let (paper, items, made) = layout?;
     // (what lies past the holder's canvas shows past it, as far as its pictures reach there)
     let reach = crate::raster::reach_of(holder.0.max(1), holder.1.max(1));
     let size = (w.min(reach.x1.max(1) as u32), h.min(reach.y1.max(1) as u32));
-    Some(Arc::new(Nested::within(s.clip.id, frame, size, frame_bound(s, frame, holder), paper, items, made)))
+    // (numbered by what it lays alone, not by its frame: frames that show the same, as a character
+    // does while nothing in it moves, are one picture to the canvas and to the effects over it)
+    Some(Arc::new(Nested::within(s.clip.id, 0, size, frame_bound(s, frame, holder), paper, items, made)))
 }
 
 /// Where symbol `s`'s frame `frame` shows in a holder of canvas `holder` (from its top left, its

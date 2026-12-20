@@ -344,6 +344,7 @@ pub(crate) type Layout = (Option<[u8; 4]>, Vec<Layered<NestedPart>>, u64);
 pub(crate) fn nested_layout(
     clip: &Clip,
     fx: &EffectCache,
+    redrawn: &mut Redrawn,
     frame: u32,
     canvas: (u32, u32),
     width: u32,
@@ -388,10 +389,18 @@ pub(crate) fn nested_layout(
             // laid alone: a moved vector layer drawn again where it shows
             Layered::One(part) => match part.vector {
                 Some(art) if !is_identity(part.matrix) => {
-                    let art = art.mapped(part.matrix);
-                    let drawn = if camera { art.render(w, h) } else { art.render_reaching(w, h) };
+                    let from = (part.pixels.stamp(), part.matrix, camera, (w, h));
+                    let (drawn, again) = redrawn.picture(part.source.0, from, || {
+                        let art = art.mapped(part.matrix);
+                        if camera { art.render(w, h) } else { art.render_reaching(w, h) }
+                    });
                     let source = (part.source.0, REDRAWN);
+                    let before = made.get();
                     items.push(Layered::One(laid(&plain(&drawn, source).with(part))));
+                    // (one drawn for a frame before is that frame's)
+                    if again {
+                        made.set(before);
+                    }
                 }
                 _ => items.push(Layered::One(laid(part))),
             },
@@ -400,6 +409,47 @@ pub(crate) fn nested_layout(
         }
     }
     Some((fill, items, made.get()))
+}
+
+/// What a moved vector layer drawn again in place was drawn from: its picture as it is (by its
+/// stamp), where it is moved to, whether a camera cuts it, and the size.
+type RedrawnFrom = (u64, Affine, bool, (u32, u32));
+
+/// The vector layers drawn again where they are moved to for the frames laid out last (see
+/// [`nested_layout`]), by the layer's id: a part of a rig that lies where it lay is shown by the
+/// picture it had, rather than drawn from its shapes again and sent to the GPU again at each frame.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Redrawn {
+    kept: std::collections::HashMap<u64, (RedrawnFrom, Raster, u64)>,
+    /// Counts the pictures asked for, so the ones asked for last are known.
+    asked: u64,
+}
+
+impl Redrawn {
+    /// The most bytes of them kept (the last one always is).
+    const MOST: u64 = 48 << 20;
+
+    /// Layer `id`'s picture drawn from `from`: the one kept, or the one `draw` makes; and whether
+    /// it was kept.
+    fn picture(&mut self, id: u64, from: RedrawnFrom, draw: impl FnOnce() -> Raster) -> (Raster, bool) {
+        self.asked += 1;
+        let asked = self.asked;
+        if let Some((was, picture, used)) = self.kept.get_mut(&id)
+            && *was == from
+        {
+            *used = asked;
+            return (picture.clone(), true);
+        }
+        let picture = draw();
+        self.kept.insert(id, (from, picture.clone(), asked));
+        let mut bytes: u64 = self.kept.values().map(|(_, p, _)| p.painted_bytes()).sum();
+        while bytes > Self::MOST && self.kept.len() > 1 {
+            let oldest = self.kept.iter().min_by_key(|(_, (_, _, used))| *used).map(|(id, _)| *id);
+            let Some((_, gone, _)) = oldest.and_then(|id| self.kept.remove(&id)) else { break };
+            bytes = bytes.saturating_sub(gone.painted_bytes());
+        }
+        (picture, false)
+    }
 }
 
 /// The number the frames of the export's smoothing passes (see [`smoothing_layout`]) are laid out

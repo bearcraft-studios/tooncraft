@@ -986,7 +986,10 @@ impl EffectCache {
             let global = effects.iter().any(|k| matches!(k, EffectKind::DropShadow { global: true, .. }));
             let linear = if global { Affine { e: 0.0, f: 0.0, ..m } } else { Affine::IDENTITY };
             let place = (Masking::default(), 0, 0, false, true);
-            let mut sources = vec![(fingerprint(&l.pixels), 0, bits(linear), place)];
+            // (a symbol's frame laid out for the GPU by its number: its picture, drawn again whenever
+            // memory let go of it, is new each time, and its effects were made again with it)
+            let own = nested::of_layer(l).map_or_else(|| fingerprint(&l.pixels), |n| vec![u64::MAX, n.key]);
+            let mut sources = vec![(own, 0, bits(linear), place)];
             if let Some(p) = paper {
                 sources.push((vec![u64::from(u32::from_le_bytes(p.pixel(1, 1)))], 1, [0; 6], place));
             }
@@ -1341,6 +1344,7 @@ mod tests {
     use crate::effects;
     use crate::project::Project;
 
+    mod alike;
     mod full_size;
     mod kept;
 
