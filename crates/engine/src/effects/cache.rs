@@ -923,16 +923,6 @@ impl EffectCache {
             let (effects, bend, bent) = self.effects_of(scene, &at, l, local);
             // (its frame with effects carried, if it had one: kept below while it is the same)
             let was_carried = self.carried.remove(&l.id);
-            // a pixel layer whose only effect drawing is a mesh too small to draw shows nothing
-            if l.is_pixel() && empty_mesh_only(&l.effects) {
-                live.insert(l.id);
-                let key =
-                    Key { sources: vec![(fingerprint(&l.pixels), 0, [0; 6], Default::default())], effects, cap, bend };
-                if !self.have(l.id, &key) {
-                    self.entries.insert(l.id, (key, Some(Raster::new(l.pixels.width(), l.pixels.height()))));
-                }
-                continue;
-            }
             if effects.is_empty() && bend.is_none() {
                 continue;
             }
@@ -1334,17 +1324,13 @@ fn ids_in(clip: &Clip) -> HashSet<Id> {
         .collect()
 }
 
-/// Whether effect `e` is one whose points the bones move (a Mesh or a Warp).
+/// Whether effect `e` is one whose points the bones move: a Warp, or a Mesh with a triangle to draw
+/// through (one without, just added or cut away whole, passes the layer on as it is, so the bones
+/// bend the layer itself: neither the mesh nor the bones may make a drawing vanish).
 fn bends_points(e: &Effect) -> bool {
-    matches!(e.kind, EffectKind::Mesh(_) | EffectKind::Warp(_))
-}
-
-/// Whether the only effect of `list` that draws is a shown mesh with too few points or no
-/// triangle (a pixel layer is then drawn through no triangles at all).
-fn empty_mesh_only(list: &[Effect]) -> bool {
-    let mut drawing = list.iter().filter(|e| e.visible && e.kind.draws());
-    match (drawing.next(), drawing.next()) {
-        (Some(e), None) => matches!(&e.kind, EffectKind::Mesh(m) if !m.draws()),
+    match &e.kind {
+        EffectKind::Mesh(m) => m.draws(),
+        EffectKind::Warp(_) => true,
         _ => false,
     }
 }
@@ -1418,8 +1404,10 @@ mod tests {
         assert!(cache.take_times().is_empty());
     }
 
+    /// A mesh just added (or cut away whole) has no triangle to draw through: the layer under it
+    /// shows as it is, its picture never gone for an effect not yet laid.
     #[test]
-    fn a_pixel_layer_whose_only_effect_is_a_mesh_too_small_to_draw_shows_nothing() {
+    fn a_layer_whose_only_effect_is_a_mesh_without_a_triangle_shows_as_it_is() {
         let mut p = Project::new("t", 64, 64, 24);
         let mesh = Effect::new(p.new_id(), effects::MESH);
         let clip = &mut p.scenes[0];
@@ -1428,8 +1416,14 @@ mod tests {
         l.effects.push(mesh);
         let id = l.id;
         let mut cache = EffectCache::default();
-        cache.update(clip, 1, 2048, &FileIds::default());
-        assert!(cache.get(id).is_some_and(|r| r.painted_bounds().is_empty()));
+        for points in [0, 1, 2] {
+            if let EffectKind::Mesh(m) = &mut clip.layers[0].drawings[0].layers[0].effects[0].kind {
+                m.points = (0..points).map(|i| crate::geom::Vec2::new(5.0 + 10.0 * i as f32, 5.0)).collect();
+                m.triangulate();
+            }
+            cache.update(clip, 1, 2048, &FileIds::default());
+            assert!(cache.get(id).is_none_or(|r| r.pixel(21, 21)[3] == 255), "{points} points");
+        }
         // with three points round the block it draws the block through its triangle(s)
         if let EffectKind::Mesh(m) = &mut clip.layers[0].drawings[0].layers[0].effects[0].kind {
             m.points = vec![

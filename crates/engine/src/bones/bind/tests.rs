@@ -330,6 +330,42 @@ fn a_warps_and_a_meshs_points_follow_the_bones() {
     assert_eq!(none.warp_points(area, &rest), rest);
 }
 
+/// A Mesh effect with no triangle yet (just added, its first points being laid) beside the rig: the
+/// bones bend the layer itself, as without it, and the layer shows; with a triangle to draw through
+/// the mesh's points take the bones, the layer drawn through them.
+#[test]
+fn a_mesh_without_a_triangle_leaves_the_layer_to_the_bones() {
+    let shown = |points: Option<&[Vec2]>| {
+        let mut p = Project::new("t", 200, 200, 24);
+        let mut a = bar(&mut p, "A", 100);
+        if let Some(points) = points {
+            let mut fx = Effect::new(p.new_id(), crate::effects::MESH);
+            if let EffectKind::Mesh(m) = &mut fx.kind {
+                m.points = points.to_vec();
+                m.triangulate();
+            }
+            a.effects.push(fx);
+        }
+        let mut k = Keyframes::default();
+        key(&mut k, ROTATION, 0, FRAC_PI_2);
+        let rig = rig_effect(&mut p, vec![stick("B1", (20.0, 100.0), (140.0, 100.0))], k);
+        a.effects.push(rig);
+        p.scenes[0].layers[0].drawings[0].layers = vec![a];
+        let cache = updated(&p);
+        (covers(&p, &cache, 0, 20, 160), covers(&p, &cache, 0, 120, 100), cache.get(layer(&p, 0).id).cloned())
+    };
+    // turned a quarter about its left end: the bar runs down from (20, 100)
+    let alone = shown(None);
+    assert_eq!((alone.0, alone.1), (true, false));
+    let corners = [Vec2::new(0.0, 80.0), Vec2::new(200.0, 80.0), Vec2::new(200.0, 120.0), Vec2::new(0.0, 120.0)];
+    for n in 0..3 {
+        let with = shown(corners.get(..n));
+        assert!(with.2 == alone.2, "a mesh of {n} points: the layer bent as without it");
+    }
+    let through = shown(corners.get(..));
+    assert!(through.2.is_some() && through.0, "drawn through the mesh its points bent");
+}
+
 /// A one-drawing project (the bar A at 100 on the row's drawing) whose row carries a Mesh over the
 /// band y 80 to 120 across the canvas; the mesh's id.
 fn row_with_mesh() -> (Project, Id) {
