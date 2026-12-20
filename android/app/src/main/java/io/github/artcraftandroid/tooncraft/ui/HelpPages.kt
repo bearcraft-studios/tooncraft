@@ -131,7 +131,7 @@ fun HelpPages(vm: CanvasViewModel, w: Float, h: Float) {
 }
 
 /** Opens [url] in the browser (nothing when there is none). */
-private fun openUrl(context: Context, url: String) {
+internal fun openUrl(context: Context, url: String) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: ActivityNotFoundException) {

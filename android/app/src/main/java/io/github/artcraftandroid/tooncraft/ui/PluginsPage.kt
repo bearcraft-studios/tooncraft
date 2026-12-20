@@ -51,28 +51,28 @@ private val SETTING_COLOURS = listOf(0x0A84FFu, 0x30D158u, 0xFF9F0Au, 0xFF375Fu,
 
 private val quietTaps = MutableInteractionSource()
 
-private fun Modifier.quietTap(onTap: () -> Unit): Modifier = clickable(interactionSource = quietTaps, indication = null, onClick = onTap)
+internal fun Modifier.quietTap(onTap: () -> Unit): Modifier = clickable(interactionSource = quietTaps, indication = null, onClick = onTap)
 
 /** Words on a card, wrapping, in the interface font. */
 @Composable
-private fun Words(text: String, size: Float, colour: Color, modifier: Modifier = Modifier, weight: FontWeight = FontWeight.Normal) {
+internal fun Words(text: String, size: Float, colour: Color, modifier: Modifier = Modifier, weight: FontWeight = FontWeight.Normal) {
     Text(text, modifier, color = colour, fontSize = units(size), fontFamily = Look.family, fontWeight = weight)
 }
 
 /** A card of the page, as Settings' cards are drawn. */
 @Composable
-private fun PageCard(content: @Composable () -> Unit) {
+internal fun PageCard(content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().background(rgb(Look.theme.settingsCard), RoundedCornerShape(10.dp)).padding(vertical = 3.5.dp)) { content() }
 }
 
 @Composable
-private fun Line() {
+internal fun Line() {
     Box(Modifier.fillMaxWidth().padding(horizontal = 11.25.dp).height(2.dp).background(rgb(Look.theme.settingsSeparator)))
 }
 
 /** A row with a label and a switch, as Settings' toggle rows. */
 @Composable
-private fun SwitchRow(label: String, on: Boolean, onSet: (Boolean) -> Unit) {
+internal fun SwitchRow(label: String, on: Boolean, onSet: (Boolean) -> Unit) {
     val t = Look.theme
     Row(Modifier.fillMaxWidth().height(47.dp).quietTap { onSet(!on) }.padding(horizontal = 11.25.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
@@ -86,7 +86,7 @@ private fun SwitchRow(label: String, on: Boolean, onSet: (Boolean) -> Unit) {
 
 /** A full-width button, as Settings' buttons; red words when it takes something away. */
 @Composable
-private fun ButtonRow(label: String, destructive: Boolean = false, onTap: () -> Unit) {
+internal fun ButtonRow(label: String, destructive: Boolean = false, onTap: () -> Unit) {
     val t = Look.theme
     Box(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 11.25.dp, vertical = 3.dp)) {
         Box(Modifier.fillMaxSize().background(rgb(t.button), RoundedCornerShape(8.dp)).clickable(onClick = onTap), contentAlignment = Alignment.Center) {
@@ -190,9 +190,13 @@ private fun FolderRow(vm: CanvasViewModel, key: String, label: String, chosen: S
     }
 }
 
+/** What the Plugins page shows: the plugins here, the store's list, or a plugin's page in it. */
+private enum class StoreAt { PLUGINS, BROWSE, PAGE }
+
 /**
- * The Plugins tab of the Settings sheet: Restricted mode and Import at the top, then a card for each
- * plugin (its name, version and author, what it does, what it may reach and what it put in the app,
+ * The Plugins tab of the Settings sheet: Restricted mode and Import at the top, then the plugins from
+ * anywhere else under the store's card (Browse and a plugin's page show in its place, [StoreAt]), and
+ * those the app comes with, the ones removed under them with Restore. A card for each plugin (its name, version and author, what it does, what it may reach and what it put in the app,
  * why it doesn't run, its settings and rows while it runs, the switch that turns it on, and Remove,
  * which asks first). Importing reads the file, asks with what it says of itself, then takes it in.
  */
@@ -209,6 +213,8 @@ fun PluginsPage(vm: CanvasViewModel, x: Float, top: Float, w: Float, h: Float, s
     var told by remember { mutableStateOf<Pair<String, String>?>(null) }
     var removing by remember { mutableStateOf<PluginInfo?>(null) }
     var askingOff by remember { mutableStateOf(false) }
+    val browse = vm.pluginBrowse
+    var at by remember { mutableStateOf(StoreAt.PLUGINS) }
     val importer = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
@@ -221,7 +227,26 @@ fun PluginsPage(vm: CanvasViewModel, x: Float, top: Float, w: Float, h: Float, s
         if (refused != null) told = "Can't Import" to refused else offer = bytes to said
     }
     Box(Modifier.offset(x.dp, top.dp).size(w.dp, h.dp)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+        if (at == StoreAt.BROWSE) {
+            PluginBrowsePage(browse, onBack = { at = StoreAt.PLUGINS }) { id ->
+                browse.openPage(id)
+                at = StoreAt.PAGE
+            }
+        } else if (at == StoreAt.PAGE) {
+            PluginStorePage(
+                browse,
+                onBack = {
+                    browse.closePage()
+                    at = StoreAt.BROWSE
+                },
+                onTurn = { id, on ->
+                    plugins.setOn(id, on)
+                    vm.pluginsChanged()
+                    browse.changed()
+                },
+                onRemove = { id -> removing = list.find { it.id == id } },
+            )
+        } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(13.dp)) {
             PageCard {
                 SwitchRow("Restricted Mode", restricted) { on ->
                     if (on) {
@@ -239,10 +264,18 @@ fun PluginsPage(vm: CanvasViewModel, x: Float, top: Float, w: Float, h: Float, s
                 Line()
                 ButtonRow("Import Plugin…") { importer.launch(arrayOf("*/*")) }
             }
-            if (list.isEmpty()) {
-                Words("No plugins yet. Import a .craft-plugin file to add one.", 14f, rgb(t.secondaryLabel), modifier = Modifier.padding(11.25.dp))
+            PluginsSection("Community Plugins")
+            BrowsePluginsCard(browse) {
+                browse.open()
+                at = StoreAt.BROWSE
             }
-            for (plugin in list) PluginCard(vm, plugin) { removing = plugin }
+            for (plugin in list) if (!plugin.bundled) PluginCard(vm, plugin) { removing = plugin }
+            PluginsSection("Core Plugins")
+            for (plugin in list) if (plugin.bundled) PluginCard(vm, plugin) { removing = plugin }
+            RemovedCoreCard(remember(generation, vm.version) { plugins.removedCore() }) { id ->
+                plugins.restoreCore(id)?.let { told = "Can't Restore" to it }
+                vm.pluginsChanged()
+            }
             Box(Modifier.height(20.dp))
         }
     }
@@ -256,11 +289,18 @@ fun PluginsPage(vm: CanvasViewModel, x: Float, top: Float, w: Float, h: Float, s
             }
         }
     }
+    vm.storeOffer?.let { said ->
+        Alert(sheetW, sheetH, "Install “${said.name}”?", said.message, listOf("Cancel" to false, "Install" to false)) { choice ->
+            vm.storeOffer = null
+            if (choice == 1) browse.accept()?.let { told = "Can't Install" to it } else browse.decline()
+        }
+    }
+    vm.storeTold?.let { said -> Alert(sheetW, sheetH, "Plugins", said, listOf("OK" to false)) { vm.storeTold = null } }
     removing?.let { plugin ->
         Alert(sheetW, sheetH, "Remove “${plugin.name}”?", "It goes, with its settings and its files.", listOf("Cancel" to false, "Remove" to true)) { choice ->
             removing = null
             if (choice == 1) {
-                if (!plugins.remove(plugin.id)) told = "Can't Remove" to "The plugin's files couldn't be removed."
+                if (plugins.remove(plugin.id)) browse.removed(plugin.id) else told = "Can't Remove" to "The plugin's files couldn't be removed."
                 vm.pluginsChanged()
             }
         }

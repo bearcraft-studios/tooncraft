@@ -17,6 +17,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.tooncraft.core.FileException
 import io.github.artcraftandroid.tooncraft.core.ImportPath
 import io.github.artcraftandroid.tooncraft.core.LibraryWork
@@ -62,6 +63,21 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             // the folders picked for plugins' folder controls, through the system's document trees
             p.useFolderAccess(SystemFolders(app))
         }
+
+    /** The plugin store's download asked about, waiting for Install or Cancel, and what the store has to tell (null: nothing). */
+    var storeOffer by mutableStateOf<io.github.artcraftandroid.tooncraft.core.PluginOffer?>(null)
+    var storeTold by mutableStateOf<String?>(null)
+
+    /** The plugin store (crates/core plugins/registry.rs), kept beside the plugins; made when the Plugins page first shows. */
+    val pluginBrowse: PluginBrowse by lazy {
+        PluginBrowse(
+            io.github.artcraftandroid.tooncraft.core.PluginRegistry(plugins, File(app.filesDir, "plugin-store").absolutePath, StoreNetwork),
+            viewModelScope,
+            tell = { storeTold = it },
+            offered = { storeOffer = it },
+            installed = { pluginsChanged() },
+        )
+    }
 
     /** Moves on whenever the plugins may have changed what the interface shows. */
     var pluginsVersion by mutableIntStateOf(0)
