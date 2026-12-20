@@ -143,7 +143,8 @@ fn the_effects_blur_goes_to_the_gpu_when_given_one() {
         EffectKind::GaussianBlur { radius: 16.0, clip_to_bounds: false },
         EffectKind::DropShadow {
             radius: 20.0,
-            colour: Rgba::BLACK,
+            // (a black one's strength alone is blurred, on the processor: quicker than going there)
+            colour: Rgba::new(0.1, 0.2, 0.4, 1.0),
             opacity: 0.6,
             offset: Vec2::new(12.0, 9.0),
             global: true,
@@ -197,4 +198,39 @@ fn the_gpu_blur_timed_against_the_processor() {
         );
         assert!(most <= 1);
     }
+    // a drop shadow round a disc: its colours' blur on the GPU, or (black) its strength's alone on the
+    // processor
+    let blur = Arc::new(blur);
+    set_blurrer(Some(Arc::new(move |img: &mut Img, weights: &[f32], times: u32| {
+        blur.run(&mut img.px, (img.w, img.h), weights, times).is_ok()
+    })));
+    for side in [512u32, 1024, 2048] {
+        let mut layer = Raster::new(side, side);
+        let half = side as f32 / 2.0;
+        let disc: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let (x, y) = ((i % side) as f32 - half, (i / side) as f32 - half);
+                if x.hypot(y) < half * 0.9 { [90, 60, 30, 255] } else { [0; 4] }
+            })
+            .collect();
+        layer.paste(0, 0, side, side, &disc);
+        let shadow = |colour| {
+            let kind = EffectKind::DropShadow {
+                radius: 20.0,
+                colour,
+                opacity: 0.6,
+                offset: Vec2::new(12.0, 9.0),
+                global: true,
+            };
+            let one = |_| {
+                let t = Instant::now();
+                std::hint::black_box(apply(&layer, std::slice::from_ref(&kind), 4096, [1.0, 0.0, 0.0, 1.0]));
+                t.elapsed().as_secs_f64() * 1000.0
+            };
+            (0..5).map(one).fold(f64::INFINITY, f64::min)
+        };
+        let (black, coloured) = (shadow(Rgba::BLACK), shadow(Rgba::new(0.2, 0.4, 0.6, 1.0)));
+        println!("a shadow over {side}²: black {black:.1} ms on the processor, coloured {coloured:.1} ms on the GPU");
+    }
+    set_blurrer(None);
 }

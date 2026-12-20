@@ -1290,19 +1290,44 @@ pub(super) fn drop_shadow(
         }
         img.px.get(y as usize * img.w + x as usize).map_or(0.0, |p| p[3])
     };
-    in_bands(&mut out.px, w, &|y0, band| {
-        for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
-            let Some(&(y, ty)) = rows.get(y0 + dy) else { continue };
-            for (p, &(x, tx)) in row.iter_mut().zip(&cols) {
-                let (a, b, c, d) = (alpha(y, x), alpha(y, x + 1), alpha(y + 1, x), alpha(y + 1, x + 1));
-                let top = a + (b - a) * tx;
-                let bottom = c + (d - c) * tx;
-                let a = (top + (bottom - top) * ty) * opacity;
-                *p = [rgb[0] * a, rgb[1] * a, rgb[2] * a, a];
+    let silhouette = |y: isize, ty: f32, x: isize, tx: f32| {
+        let (a, b, c, d) = (alpha(y, x), alpha(y, x + 1), alpha(y + 1, x), alpha(y + 1, x + 1));
+        let top = a + (b - a) * tx;
+        let bottom = c + (d - c) * tx;
+        (top + (bottom - top) * ty) * opacity
+    };
+    let sigma = SIGMA_PER_RADIUS * r;
+    if rgb.iter().all(|c| *c == 0.0 || *c == 1.0) && super::shrunk::shrink_for(sigma) == 1 {
+        // a black shadow (or one of full and no strength in each colour): its colours are its
+        // strength or nothing, so its strength alone is blurred, the same sums as for all four and a
+        // quarter of them (less work than sending it to the GPU and back too)
+        let mut strength = vec![[0.0f32; 1]; w * out.h];
+        in_bands(&mut strength, w, &|y0, band| {
+            for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+                let Some(&(y, ty)) = rows.get(y0 + dy) else { continue };
+                for (p, &(x, tx)) in row.iter_mut().zip(&cols) {
+                    *p = [silhouette(y, ty, x, tx)];
+                }
             }
-        }
-    });
-    effect_blur(&mut out, r);
+        });
+        super::blur::gaussian_blur_plane(&mut strength, (w, out.h), sigma, 2);
+        in_bands(&mut out.px, w, &|y0, band| {
+            for (p, [a]) in band.iter_mut().zip(strength.get(y0 * w..).unwrap_or_default()) {
+                *p = [rgb[0] * a, rgb[1] * a, rgb[2] * a, *a];
+            }
+        });
+    } else {
+        in_bands(&mut out.px, w, &|y0, band| {
+            for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+                let Some(&(y, ty)) = rows.get(y0 + dy) else { continue };
+                for (p, &(x, tx)) in row.iter_mut().zip(&cols) {
+                    let a = silhouette(y, ty, x, tx);
+                    *p = [rgb[0] * a, rgb[1] * a, rgb[2] * a, a];
+                }
+            }
+        });
+        effect_blur(&mut out, r);
+    }
     // the layer itself over its shadow
     let iw = img.w;
     in_bands(&mut out.px, w, &|y0, band| {

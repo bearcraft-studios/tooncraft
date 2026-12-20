@@ -158,6 +158,12 @@ fn the_shadow_pixelate_and_sharpness_make_the_plain_ones_pictures_to_the_bit() {
             let quick = passes::drop_shadow(&src, grow, r, o, [0.2, 0.4, 0.6], 0.6);
             let slow = plain::drop_shadow(&src, grow, r, o, [0.2, 0.4, 0.6], 0.6);
             assert!(same(&quick, &slow), "shadow on {w} × {h}, {grow:?} {r} {o:?}");
+            // its strength alone blurred where its colours are that or nothing (a black one's)
+            for rgb in [[0.0; 3], [1.0, 0.0, 1.0]] {
+                let quick = passes::drop_shadow(&src, grow, r, o, rgb, 0.6);
+                let slow = plain::drop_shadow(&src, grow, r, o, rgb, 0.6);
+                assert!(same(&quick, &slow), "{rgb:?} shadow on {w} × {h}, {grow:?} {r} {o:?}");
+            }
         }
         for (cell, pivot) in
             [(1.0, Vec2::new(0.5, 0.5)), (3.0, Vec2::ZERO), (7.5, Vec2::new(1.0, 0.3)), (40.0, Vec2::new(0.5, 0.5))]
@@ -211,6 +217,28 @@ fn best_of(n: usize, f: &mut dyn FnMut()) -> f64 {
 /// at idle priority, beside them: a blur of radius 40 took 1389 ms, the default drop shadow 844
 /// ms, a stroke 20 wide 1710 ms, a stroke 60 wide 344 ms, the chain alone 114 ms); in a debug
 /// build over 512² against bounds as loose as such a build needs.
+/// A black shadow (the one an effect starts as) round a character of 900 × 700 pixels takes a part of
+/// what a coloured one takes, which is what it took too: its strength alone is blurred, not four
+/// numbers a pixel.
+#[test]
+fn a_black_shadow_takes_less_than_a_coloured_one() {
+    let mut src = Img::new(900, 700);
+    for (i, p) in src.px.iter_mut().enumerate() {
+        let (x, y) = ((i % 900) as f32 - 450.0, (i / 900) as f32 - 350.0);
+        if (x / 400.0).powi(2) + (y / 320.0).powi(2) < 1.0 {
+            *p = [0.4, 0.3, 0.2, 1.0];
+        }
+    }
+    let shadow = |rgb| {
+        best_of(7, &mut || {
+            std::hint::black_box(passes::drop_shadow(&src, (30, 30, 30, 30), 20.0, Vec2::new(8.0, 8.0), rgb, 0.5));
+        })
+    };
+    let (black, coloured) = (shadow([0.0; 3]), shadow([0.2, 0.4, 0.6]));
+    println!("a shadow of 900 × 700 pixels: {black:.1} ms in black, {coloured:.1} ms in a colour");
+    assert!(black < coloured * 0.75, "{black:.1} ms against {coloured:.1} ms");
+}
+
 #[test]
 fn the_heavy_effects_keep_within_their_times() {
     use super::EffectKind;
