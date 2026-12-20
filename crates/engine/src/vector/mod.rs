@@ -79,6 +79,16 @@ impl Paint {
         }
     }
 
+    /// Lays the paint onto `target` where `outlines` filled by `rule` cover it within `clip`.
+    fn lay_outlines(&self, target: &mut Raster, outlines: &[Vec<Vec2>], rule: FillRule, clip: IRect) {
+        match self {
+            Paint::None => {}
+            Paint::Colour(c) => scan::coverage_in_bands(outlines, rule, clip, |part| lay(target, part, *c, Lay::Over)),
+            // (read once for the whole)
+            Paint::Gradient(_) => self.lay(target, &coverage(outlines, rule, clip)),
+        }
+    }
+
     /// The paint as it shows on its shape mapped by `m`: a gradient's points carried with the
     /// shape (see [`gradient::Gradient::mapped`]); a colour or none as it is.
     pub fn mapped(&self, m: Affine) -> Paint {
@@ -331,15 +341,22 @@ impl VectorShape {
     /// As [`VectorShape::draw`], within `clip` (past the picture's canvas as far as it reaches).
     pub fn draw_within(&self, target: &mut Raster, clip: IRect) {
         let cut = self.has_stroke() && self.align != StrokeAlign::Center;
-        let fill_cov = (self.has_fill() || cut).then(|| coverage(&self.fill_outlines(), FillRule::EvenOdd, clip));
-        if let Some(cov) = fill_cov.as_ref().filter(|_| self.has_fill()) {
-            self.fill.lay(target, cov);
-        }
-        if self.has_stroke() && !self.stroke.is_none() {
-            let mut cov = coverage(&self.stroke_outlines(), FillRule::NonZero, clip);
-            if let Some(f) = fill_cov.as_ref().filter(|_| cut) {
-                clip_stroke(&mut cov, f, self.align);
+        if !cut {
+            if self.has_fill() {
+                self.fill.lay_outlines(target, &self.fill_outlines(), FillRule::EvenOdd, clip);
             }
+            if self.has_stroke() {
+                self.stroke.lay_outlines(target, &self.stroke_outlines(), FillRule::NonZero, clip);
+            }
+            return;
+        }
+        let fill = coverage(&self.fill_outlines(), FillRule::EvenOdd, clip);
+        if self.has_fill() {
+            self.fill.lay(target, &fill);
+        }
+        if !self.stroke.is_none() {
+            let mut cov = coverage(&self.stroke_outlines(), FillRule::NonZero, clip);
+            clip_stroke(&mut cov, &fill, self.align);
             self.stroke.lay(target, &cov);
         }
     }

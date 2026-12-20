@@ -74,15 +74,38 @@ pub fn bounds(outlines: &[Vec<Vec2>]) -> IRect {
 
 /// How much of each pixel within `clip` the closed `outlines` cover by `rule`.
 pub fn coverage(outlines: &[Vec<Vec2>], rule: FillRule, clip: IRect) -> Coverage {
-    let mut rect = bounds(outlines).intersect(clip);
-    if (rect.width() as usize).saturating_mul(rect.height() as usize) > MOST_PIXELS {
-        rect = IRect::EMPTY;
+    let mut whole = Coverage { rect: IRect::EMPTY, values: Vec::new() };
+    let all = |_, bottom| bottom;
+    fill(outlines, rule, clip, all, |made| {
+        whole = std::mem::replace(made, Coverage { rect: IRect::EMPTY, values: Vec::new() });
+    });
+    whole
+}
+
+/// [`coverage`] a row of tiles at a time, from the top: `each` is given the part of it in each (its
+/// rows to the tiles' edge), the one buffer used for all of them. A long line's box is mostly what
+/// it doesn't touch: kept whole, the box was made, gone over and let go of for every line of a
+/// drawing.
+pub fn coverage_in_bands(outlines: &[Vec<Vec2>], rule: FillRule, clip: IRect, mut each: impl FnMut(&Coverage)) {
+    let t = crate::raster::TILE as i32;
+    fill(outlines, rule, clip, |y, bottom| ((y.div_euclid(t) + 1) * t).min(bottom), |band| each(band));
+}
+
+/// The box `outlines` filled by `rule` cover within `clip`, row by row from the top, `each` given
+/// every band of rows as it is filled: from row `y` to the one `end_of` says (given `y` and the box's
+/// bottom).
+fn fill(
+    outlines: &[Vec<Vec2>],
+    rule: FillRule,
+    clip: IRect,
+    end_of: impl Fn(i32, i32) -> i32,
+    mut each: impl FnMut(&mut Coverage),
+) {
+    let rect = bounds(outlines).intersect(clip);
+    if rect.is_empty() || (rect.width() as usize).saturating_mul(rect.height() as usize) > MOST_PIXELS {
+        return;
     }
-    let (w, h) = (rect.width() as usize, rect.height() as usize);
-    let mut values = vec![0.0f32; w * h];
-    if rect.is_empty() {
-        return Coverage { rect: IRect::EMPTY, values: Vec::new() };
-    }
+    let w = rect.width() as usize;
     let mut edges: Vec<Edge> = Vec::new();
     for outline in outlines {
         let n = outline.len();
@@ -110,37 +133,52 @@ pub fn coverage(outlines: &[Vec<Vec2>], rule: FillRule, clip: IRect) -> Coverage
     let mut crossings: Vec<(f32, i32)> = Vec::new();
     let share = 1.0 / SUB_ROWS as f32;
     let mut sums = Row::new(w);
-    for row in 0..h {
-        let line = values.get_mut(row * w..(row + 1) * w).unwrap_or_default();
-        for k in 0..SUB_ROWS {
-            let y = (rect.y0 as f32) + row as f32 + (k as f32 + 0.5) * share;
-            while let Some(e) = edges.get(next) {
-                if e.top > y {
-                    break;
-                }
-                active.push(*e);
-                next += 1;
-            }
-            active.retain(|e| e.bottom > y);
-            crossings.clear();
-            crossings.extend(active.iter().filter(|e| e.top <= y).map(|e| (e.x + (y - e.top) * e.slope, e.winding)));
-            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut wind = 0;
-            let mut from = 0.0;
-            for &(x, dw) in &crossings {
-                let was_in = inside(rule, wind);
-                wind += dw;
-                let now_in = inside(rule, wind);
-                if !was_in && now_in {
-                    from = x;
-                } else if was_in && !now_in {
-                    sums.add_span(k, rect.x0 as f32, from, x, share);
-                }
-            }
+    let mut band = Coverage { rect, values: Vec::new() };
+    let mut from_row = rect.y0;
+    while from_row < rect.y1 {
+        let end = end_of(from_row, rect.y1).clamp(from_row + 1, rect.y1);
+        band.rect = IRect::new(rect.x0, from_row, rect.x1, end);
+        let pixels = w * (end - from_row) as usize;
+        if band.values.capacity() < pixels {
+            // (memory the system hands over clear: rows no line crosses are never written)
+            band.values = vec![0.0; pixels];
+        } else {
+            band.values.clear();
+            band.values.resize(pixels, 0.0);
         }
-        sums.sum_into(line, share);
+        for (row, line) in ((from_row - rect.y0) as usize..).zip(band.values.chunks_exact_mut(w)) {
+            for k in 0..SUB_ROWS {
+                let y = (rect.y0 as f32) + row as f32 + (k as f32 + 0.5) * share;
+                while let Some(e) = edges.get(next) {
+                    if e.top > y {
+                        break;
+                    }
+                    active.push(*e);
+                    next += 1;
+                }
+                active.retain(|e| e.bottom > y);
+                crossings.clear();
+                crossings
+                    .extend(active.iter().filter(|e| e.top <= y).map(|e| (e.x + (y - e.top) * e.slope, e.winding)));
+                crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut wind = 0;
+                let mut from = 0.0;
+                for &(x, dw) in &crossings {
+                    let was_in = inside(rule, wind);
+                    wind += dw;
+                    let now_in = inside(rule, wind);
+                    if !was_in && now_in {
+                        from = x;
+                    } else if was_in && !now_in {
+                        sums.add_span(k, rect.x0 as f32, from, x, share);
+                    }
+                }
+            }
+            sums.sum_into(line, share);
+        }
+        each(&mut band);
+        from_row = end;
     }
-    Coverage { rect, values }
 }
 
 fn inside(rule: FillRule, wind: i32) -> bool {
