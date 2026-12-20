@@ -4145,6 +4145,8 @@ mod pointer_tests;
 #[cfg(test)]
 mod rig_frames_tests;
 #[cfg(test)]
+mod fill_cut_tests;
+#[cfg(test)]
 mod sharp_tests;
 #[cfg(test)]
 mod symbol_context_tests;
