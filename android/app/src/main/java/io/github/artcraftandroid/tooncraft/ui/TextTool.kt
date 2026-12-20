@@ -65,10 +65,9 @@ fun copyToClipboard(context: Context, text: String) {
  */
 @Composable
 fun TextGizmoOverlay(s: Session, vm: CanvasViewModel) {
-    val context = LocalContext.current
     var blink by remember { mutableIntStateOf(0) }
-    val canPaste = remember(vm.version) { clipboardHasText(context) }
-    val g = remember(vm.version, vm.moves, blink, canPaste) { s.textGizmo(canPaste) } ?: return
+    // (the box is the same whatever the clipboard holds: the menu asks it)
+    val g = remember(vm.version, vm.moves, blink) { s.textGizmo(false) } ?: return
     if (g.caret.isNotEmpty()) {
         LaunchedEffect(blink, vm.version) {
             delay((g.caretFlipIn * 1000f).toLong().coerceAtLeast(10L))
@@ -115,8 +114,11 @@ fun TextGizmoOverlay(s: Session, vm: CanvasViewModel) {
 @Composable
 fun TextMenuPopover(s: Session, vm: CanvasViewModel, screenW: Float) {
     val context = LocalContext.current
-    val canPaste = remember(vm.version) { clipboardHasText(context) }
-    val g = remember(vm.version, canPaste) { s.textGizmo(canPaste) } ?: return
+    // the clipboard asked (the system's own process answers) only while a text is edited and its menu
+    // would open: it was asked twice at every change drawn, whatever the tool in hand
+    val g = remember(vm.version) {
+        if (s.textGizmo(true)?.menu.isNullOrEmpty()) null else s.textGizmo(clipboardHasText(context))
+    } ?: return
     if (g.menu.isEmpty()) return
     val t = Look.theme
     val l = textLook

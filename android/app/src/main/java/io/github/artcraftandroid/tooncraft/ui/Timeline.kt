@@ -85,7 +85,6 @@ import io.github.artcraftandroid.tooncraft.core.StripPicture
 import io.github.artcraftandroid.tooncraft.core.Thumbnail
 import io.github.artcraftandroid.tooncraft.core.HeaderLift
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
-import io.github.artcraftandroid.tooncraft.core.cellWidth
 import io.github.artcraftandroid.tooncraft.core.currentFrameBox
 import io.github.artcraftandroid.tooncraft.core.drawingCellStrip
 import io.github.artcraftandroid.tooncraft.core.drawingMarks
@@ -181,12 +180,28 @@ private class Thumbs {
         return groupCellStrip(row.spanStart, end, fw, row.groupLoop).also { groupStrips[key] = it }
     }
 
+    /** Whether pictures are asked for as cells draw: not while the animation plays (none is made then, and a symbol's cell shows another picture at each frame). Asked for as it stops, the timeline drawn again then. */
+    var asking = true
+
     private fun picture(s: Session, key: PictureKey, version: ULong): ImageBitmap? {
         // (read while drawing: the timeline draws again as pictures come)
         if (arrived < 0) return null
         val had = kept[key]
-        if (had?.first != version) s.wantPicture(key, version)
+        if (asking && had?.first != version) s.wantPicture(key, version)
         return had?.second
+    }
+
+    /** A picture's size and its place's, and where the core fits it there. */
+    private data class Fit(val width: Int, val height: Int, val w: Float, val h: Float)
+
+    private val fits = HashMap<Fit, List<Float>>()
+
+    /** Where [picture] goes in a place [w] by [h]: the core's fit, asked once for each size and place. */
+    fun fit(picture: ImageBitmap, w: Float, h: Float): List<Float> {
+        val key = Fit(picture.width, picture.height, w, h)
+        fits[key]?.let { return it }
+        if (fits.size >= KEPT_STRIPS) fits.clear()
+        return fitPicture(key.width.toFloat(), key.height.toFloat(), w, h).also { fits[key] = it }
     }
 
     /** Keeps the pictures the core made. */
@@ -216,6 +231,7 @@ fun Timeline(
     top: Float,
     height: Float,
     tl: TimelineInfo,
+    leftHanded: Boolean,
     renamingRow: Pair<Int, String>?,
     onRenamed: () -> Unit,
     onFps: () -> Unit,
@@ -235,7 +251,9 @@ fun Timeline(
     val t = Look.theme
     val z = Look.sizes
     Box(Modifier.offset(0.dp, top.dp).size(w.dp, height.dp).background(rgb(t.background2)).blockTouches())
-    Header(s, vm, w, top, height, tl, onFps, onSettings)
+    // (the headers and the bars drawn again only as what they show changes, not at each frame played)
+    val still = kept(tl.still())
+    Header(s, vm, w, top, height, still, leftHanded, onFps, onSettings)
     if (!tl.expanded) return
     val rulerTop = top + z.timelineHeader
     // with frame markers the ruler is taller: a strip of them over its numbers
@@ -251,14 +269,16 @@ fun Timeline(
     // the rows' area scrolls up and down once they don't fit (past the cap)
     var vscroll by remember { mutableFloatStateOf(0f) }
     val thumbs = remember { Thumbs() }
-    // the pictures the core makes, taken as they come
+    // the pictures the core makes, taken as they come (none is made while the animation plays)
+    val playing by rememberUpdatedState(tl.playing)
     LaunchedEffect(s) {
         while (true) {
             thumbs.keep(s.takePictures())
-            delay(if (s.picturesPending()) 16L else 100L)
+            delay(if (!playing && s.picturesPending()) 16L else 100L)
         }
     }
-    val measurer = rememberTextMeasurer()
+    // (the ruler's numbers on the screen kept measured: each is drawn again at every frame played)
+    val measurer = rememberTextMeasurer(64)
     // the open clip's own frame width (the gestures read it as it is now: a pinch changes it)
     val frameWidth = tl.frameWidth
     val latestFrameWidth by rememberUpdatedState(frameWidth)
@@ -339,7 +359,7 @@ fun Timeline(
             if (swipe > 0f) SwipeStrip(indent(i), y, swipe, z.timelineRow)
             ActionStrip(0f, y, z.layerColumn, z.timelineRow, swipe, actions)
             MovedRow(swipe, y, z.layerColumn, z.timelineRow + cellBelow(i), held?.scale ?: 1f, 1f) {
-                RowCell(s, vm, i, tl, keys, indent(i), live = held == null || (held.scale == 1f && swipe == 0f), renamingRow = renamingRow, onRenamed = onRenamed, onKeyMenu = { ky -> onKeyRowMenu(z.keyInset + 110f, y + ky) }, onPaperMenu = { onRowMenu(tl.paperIndex.toInt(), 110f, y) })
+                RowCell(s, vm, i, still, keys, indent(i), live = held == null || (held.scale == 1f && swipe == 0f), renamingRow = renamingRow, onRenamed = onRenamed, onKeyMenu = { ky -> onKeyRowMenu(z.keyInset + 110f, y + ky) }, onPaperMenu = { onRowMenu(still.paperIndex.toInt(), 110f, y) })
             }
         }
     }
@@ -348,7 +368,7 @@ fun Timeline(
         val k = (p.width / z.layerColumn).coerceIn(0.001f, 1f)
         val i = view.index.toInt()
         MovedRow(p.x - z.layerColumn / 2f, rowsTop + p.y - vs - p.height / k / 2f, z.layerColumn, p.height / k, k, p.alpha) {
-            RowCell(s, vm, i, tl, keys, indent(i), live = false, renamingRow = null, onRenamed = {})
+            RowCell(s, vm, i, still, keys, indent(i), live = false, renamingRow = null, onRenamed = {})
         }
         CountBadge(p.x + p.width / 2f, rowsTop + p.y - vs - p.height / 2f, view.count)
     }
@@ -544,11 +564,15 @@ fun Timeline(
                 }
             },
     ) {
+        thumbs.asking = !tl.playing
         drawCells(s, tl, thumbs, measurer, scroll, vs, frameWidth, keys, gridView, rulerH, numbersTop)
         withinGrid(markerStripSizes().viewShift * density) { drawMarkerStrip(markerViews, markerLooks, measurer) }
     }
 
-    BottomBar(s, vm, w, bottomTop, tl, hierarchyOpen, curvesOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)
+    val sound = still.rows.any { it.selected && it.sound }
+    val picked = remember(vm.version, tl.keyframeMode) { tl.keyframeMode && s.keyPicked() }
+    val canSplit = remember(vm.version, sound) { sound && s.canSplitSound() }
+    BottomBar(s, vm, w, bottomTop, still, sound, picked, canSplit, hierarchyOpen, curvesOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)
 }
 
 /** The lines keyframe mode's property rows take under row [i] (the paper's after the last). */
@@ -770,10 +794,11 @@ private fun RowCell(
 private fun DrawScope.withinGrid(past: Float = 0f, draw: DrawScope.() -> Unit) = clipRect(-past, 0f, size.width, size.height, block = draw)
 
 /** The ruler over the cells scrolled by [scroll], frames [fw] wide: its top [rulerH] pixels, the numbers' from [numbers] down. */
-private fun DrawScope.drawRuler(tl: TimelineInfo, measurer: TextMeasurer, scroll: Float, fw: Float, rulerH: Float, numbers: Float) {
+private fun DrawScope.drawRuler(tl: TimelineInfo, measurer: TextMeasurer, line: FrameLine, scroll: Float, rulerH: Float, numbers: Float) {
     val t = Look.theme
     val u = density
-    fun x(frame: UInt) = frameX(frame, fw, scroll) * u
+    val fw = line.fw
+    fun x(frame: UInt) = line.x(frame) * u
     // the ruler: ticks at the boundaries (every fourth brighter; one band where they run together),
     // the numbers the core says centred (whole seconds on narrow frames, cut to their room), the
     // current tab with its own number
@@ -811,8 +836,9 @@ private fun DrawScope.drawRuler(tl: TimelineInfo, measurer: TextMeasurer, scroll
     fun left(f: UInt, width: Int) = x(f) + fw * u / 2 - width / 2
     // the current frame's number, on its tab: the others keep clear of it
     val current = measured(tl.frame, true, null)
-    val clearFrom = left(tl.frame, current.size.width) - labelGap() / 2 * u
-    val clearTo = clearFrom + current.size.width + labelGap() * u
+    val gap = labelGap()
+    val clearFrom = left(tl.frame, current.size.width) - gap / 2 * u
+    val clearTo = clearFrom + current.size.width + gap * u
     for (f in marks.labels) {
         if (f == tl.frame) continue
         val text = measured(f, false, marks.labelRoom)
@@ -820,7 +846,7 @@ private fun DrawScope.drawRuler(tl: TimelineInfo, measurer: TextMeasurer, scroll
         if (at < clearTo && at + text.size.width > clearFrom) continue
         drawText(text, topLeft = Offset(at, numbers + 15 * u - text.size.height / 2))
     }
-    val tab = currentFrameBox(frameX(tl.frame, fw, scroll), fw, 0f)
+    val tab = currentFrameBox(line.x(tl.frame), fw, 0f)
     if (tab.x * u < size.width && (tab.x + tab.width) * u > 0f) {
         drawRoundRect(rgb(t.accent1), topLeft = Offset(tab.x * u, numbers), size = Size(tab.width * u, rulerH - numbers + 2 * u), cornerRadius = CornerRadius(4 * u))
         drawText(current, topLeft = Offset(left(tl.frame, current.size.width), numbers + 15 * u - current.size.height / 2))
@@ -838,10 +864,11 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     val tops = rowTops(tl, z.timelineRow, z.keyRow)
     fun rowY(i: Int) = rulerH + tops.getOrElse(i) { 0f } * u
     drawRect(rgb(t.background0), topLeft = Offset(0f, rulerH), size = Size(size.width, size.height - rulerH))
-    fun x(frame: UInt) = frameX(frame, fw, scroll) * u
+    val frames = FrameLine(fw, scroll)
+    fun x(frame: UInt) = frames.x(frame) * u
     // the ruler kept to the grid: a frame scrolled past its left edge is cut there, as the cells
     // are below it, never reaching over the layer column beside it
-    withinGrid { drawRuler(tl, measurer, scroll, fw, rulerH, numbers) }
+    withinGrid { drawRuler(tl, measurer, frames, scroll, rulerH, numbers) }
     val hidden = grid?.hidden.orEmpty()
     // the rows scrolled up by vs: what spans the area (the column, its tint) spans it scrolled too
     val shift = vs * u
@@ -851,6 +878,8 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         // the rows' cells (not those a drag shows elsewhere)
         tl.rows.forEachIndexed { i, row ->
             val y = rowY(i)
+            // (a row scrolled out of sight draws nothing)
+            if (y + rowH < areaTop || y > areaBottom) return@forEachIndexed
             if (row.camera) {
                 // the camera's one cell over the scene, a camera in the middle of each frame
                 val gx = x(1u)
@@ -880,19 +909,19 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                 val gx = x(row.spanStart)
                 val gw = x(maxOf(end, row.spanStart) + 1u) - u - gx
                 drawRoundRect(rgb(t.foreground).copy(alpha = z.groupCellAlpha), Offset(gx, y), Size(gw, rowH - u), CornerRadius(z.cellRadius * u))
-                stripPictures(thumbs.groupStrip(row, end, fw), gx, y, gw, rowH - u, 1f) { thumbs.group(s, row, it) }
+                stripPictures(thumbs, thumbs.groupStrip(row, end, fw), gx, y, gw, rowH - u, 1f) { thumbs.group(s, row, it) }
             }
             for (cell in row.cells) {
-                if (cell.id in hidden) continue
+                if (cell.id in hidden || !frames.shows(cell.start, cell.length, size.width / u)) continue
                 if (row.sound) {
-                    soundCell(s, cell.id, x(cell.start), y, cellWidth(cell.length, fw) * u, rowH - u)
+                    soundCell(s, cell.id, x(cell.start), y, frames.width(cell.length) * u, rowH - u)
                 } else {
-                    drawingCell(s, thumbs, row.index.toInt(), cell, x(cell.start), y, fw, 1f)
+                    drawingCell(s, thumbs, row.index.toInt(), cell, x(cell.start), y, frames, 1f)
                 }
             }
         }
         // a drag's cells: the dragged ones where they would land, those they push where they would go
-        grid?.moved?.forEach { drawGridCell(s, tl, thumbs, it, x(it.start), rulerH + it.top * u, fw) }
+        grid?.moved?.forEach { drawGridCell(s, tl, thumbs, it, x(it.start), rulerH + it.top * u, frames) }
         // the paper's row, to the clip's end
         // the property rows, each block's under its row: each selected one's band over the frames it
         // says, and the keys' diamonds (the selected ones tinted)
@@ -902,7 +931,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                 val place = tl.rows.indexOfFirst { it.index == row.block }.takeIf { it >= 0 } ?: tl.rows.size
                 val y = rowY(place) + rowH + row.line.toInt() * z.keyRow * u
                 val bandX = x(row.spanStart)
-                val bandW = cellWidth(row.spanLength, fw) * u
+                val bandW = frames.width(row.spanLength) * u
                 // a selected header's band on its line, in the secondary accent
                 if (row.headerSelected) {
                     drawRoundRect(rgb(t.rowSecondary), Offset(bandX, y - z.keyRow * u), Size(bandW, (z.keyRow - 1) * u), CornerRadius(4 * u))
@@ -934,12 +963,12 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         }
         // the paper: one rounded cell the row's height, to the clip's end
         if (tl.backgroundVisible) {
-            val b = paperCell(frameX(1u, fw, scroll), tl.length, fw, 0f)
+            val b = paperCell(frames.x(1u), tl.length, fw, 0f)
             drawRoundRect(rgb(tl.paperColour), Offset(b.x * u, rowY(tl.rows.size)), Size(b.width * u, b.height * u), CornerRadius(z.cellRadius * u))
         }
         // the current frame's column (the core's): accent sides down all of it, tinted between them
         // above and below the selected row, whose box is framed
-        val col = currentFrameBox(frameX(tl.frame, fw, scroll), fw, 0f)
+        val col = currentFrameBox(frames.x(tl.frame), fw, 0f)
         val cx = col.x * u
         val cw = col.width * u
         val line = z.columnLine * u
@@ -966,7 +995,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         drawRect(rgb(t.accent1), Offset(cx, areaTop), Size(line, areaBottom - areaTop))
         drawRect(rgb(t.accent1), Offset(cx + cw - line, areaTop), Size(line, areaBottom - areaTop))
         if (tl.paperSelected) {
-            val b = paperCell(frameX(1u, fw, scroll), tl.length, fw, 0f)
+            val b = paperCell(frames.x(1u), tl.length, fw, 0f)
             drawRoundRect(
                 rgb(t.accent1),
                 Offset(b.x * u + line / 2, rowY(tl.rows.size) + line / 2),
@@ -982,13 +1011,14 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
             val by = rowY(i)
             if (cell.group) {
                 val dx = x(cell.start)
-                val dw = cellWidth(cell.length, fw) * u
+                val dw = frames.width(cell.length) * u
                 for (gx in listOf(dx + 4 * u, dx + dw - 8 * u)) {
                     drawRoundRect(rgb(t.retime), Offset(gx, by + rowH / 2 - 6.5f * u), Size(4 * u, 13 * u), CornerRadius(2 * u))
                 }
                 continue
             }
-            drawingMarks(frameX(cell.start, fw, scroll), cellWidth(cell.length, fw), 0f).let { m ->
+            if (!frames.shows(cell.start, cell.length, size.width / u + fw)) continue
+            drawingMarks(frames.x(cell.start), frames.width(cell.length), 0f).let { m ->
                 val mLine = m.line * u
                 val outer = CornerRadius((m.radius + m.line / 2) * u)
                 fun box(b: Bounds) = Rect(b.x * u, by + b.y * u, (b.x + b.width) * u, by + (b.y + b.height) * u)
@@ -1010,8 +1040,8 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
         grid?.lifted?.let { c ->
             val cx = x(c.start)
             val cy = rulerH + c.top * u
-            scale(c.scale, pivot = Offset(cx + cellWidth(c.length, fw) * u / 2, cy + rowH / 2)) {
-                drawGridCell(s, tl, thumbs, c, cx, cy, fw)
+            scale(c.scale, pivot = Offset(cx + frames.width(c.length) * u / 2, cy + rowH / 2)) {
+                drawGridCell(s, tl, thumbs, c, cx, cy, frames)
             }
         }
         // the rectangle selecting drawings, in front of the cells
@@ -1027,10 +1057,10 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     } }
     // the picture following the pointer, past the cells too, with how many are dragged
     grid?.picture?.let { p ->
-        val cw = cellWidth(p.cell.length, fw) * u
+        val cw = frames.width(p.cell.length) * u
         val left = (p.x - scroll) * u - cw / 2
         val top = rulerH + p.y * u - rowH / 2 - shift
-        drawGridCell(s, tl, thumbs, p.cell, left, top, fw)
+        drawGridCell(s, tl, thumbs, p.cell, left, top, frames)
         if (grid.count > 1u && p.cell.alpha > 0f) {
             val l = listLooks()
             drawCircle(rgb(l.countFill).copy(alpha = p.cell.alpha), l.countBadge * u / 2, Offset(left + cw, top))
@@ -1042,20 +1072,21 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
 }
 
 /** Drawing [cell] of row [row] with its top left at [x], [y] (pixels), at [alpha]: one rounded grey cell over its frames, the paper (the checker) under its first picture, and its pictures along it (an empty drawing's paper with nothing on it). */
-private fun DrawScope.drawingCell(s: Session, thumbs: Thumbs, row: Int, cell: CellInfo, x: Float, y: Float, fw: Float, alpha: Float) {
+private fun DrawScope.drawingCell(s: Session, thumbs: Thumbs, row: Int, cell: CellInfo, x: Float, y: Float, frames: FrameLine, alpha: Float) {
     val u = density
+    val fw = frames.fw
     val rowH = Look.sizes.timelineRow * u
-    val w = cellWidth(cell.length, fw) * u
+    val w = frames.width(cell.length) * u
     if (x > size.width || x + w < 0f) return
     drawRoundRect(rgb(Look.theme.cellHold), Offset(x, y), Size(w, rowH), CornerRadius(Look.sizes.cellRadius * u), alpha = alpha)
     val strip = thumbs.strip(cell, fw)
     val first = minOf((strip.firstOrNull()?.width ?: (fw - 1)) * u, w)
     checker(x, y, first, rowH, alpha)
-    stripPictures(strip, x, y, w, rowH, alpha) { thumbs.drawing(s, row, cell, it) }
+    stripPictures(thumbs, strip, x, y, w, rowH, alpha) { thumbs.drawing(s, row, cell, it) }
 }
 
 /** The pictures [strip] lays along a cell at [x], [y] (pixels), [w] × [h] (each place from the cell's left, its full height), each [image] gives for its frame fitted into its place, centred, cut at the cell's end, at [alpha]; those off the screen are skipped. */
-private fun DrawScope.stripPictures(strip: List<StripPicture>, x: Float, y: Float, w: Float, h: Float, alpha: Float, image: (UInt) -> ImageBitmap?) {
+private fun DrawScope.stripPictures(thumbs: Thumbs, strip: List<StripPicture>, x: Float, y: Float, w: Float, h: Float, alpha: Float, image: (UInt) -> ImageBitmap?) {
     val u = density
     clipRect(x, y, x + w, y + h) {
         for (pic in strip) {
@@ -1063,7 +1094,7 @@ private fun DrawScope.stripPictures(strip: List<StripPicture>, x: Float, y: Floa
             val pw = pic.width * u
             if (px > size.width || px + pw < 0f) continue
             val picture = image(pic.frame) ?: continue
-            val fit = fitPicture(picture.width.toFloat(), picture.height.toFloat(), pw, h)
+            val fit = thumbs.fit(picture, pw, h)
             if (fit.size < 4 || fit[2] < 1f || fit[3] < 1f) continue
             drawImage(
                 picture,
@@ -1076,26 +1107,27 @@ private fun DrawScope.stripPictures(strip: List<StripPicture>, x: Float, y: Floa
 }
 
 /** A cell the grid draws away from its place (moved, lifted or following the pointer), its top left at [x], [y] (pixels). */
-private fun DrawScope.drawGridCell(s: Session, tl: TimelineInfo, thumbs: Thumbs, cell: GridCell, x: Float, y: Float, fw: Float) {
+private fun DrawScope.drawGridCell(s: Session, tl: TimelineInfo, thumbs: Thumbs, cell: GridCell, x: Float, y: Float, frames: FrameLine) {
     val u = density
+    val fw = frames.fw
     if (cell.group) {
         val z = Look.sizes
-        val w = cellWidth(cell.length, fw) * u
+        val w = frames.width(cell.length) * u
         val h = (z.timelineRow - 1) * u
         drawRoundRect(rgb(Look.theme.foreground).copy(alpha = z.groupCellAlpha * cell.alpha), Offset(x, y), Size(w, h), CornerRadius(z.cellRadius * u))
         // its pictures go with it
         val row = tl.rows.firstOrNull { it.index == cell.row && it.group } ?: return
         val end = if (row.spanEnd == 0u) tl.length else row.spanEnd
-        stripPictures(thumbs.groupStrip(row, end, fw), x, y, w, h, cell.alpha) { thumbs.group(s, row, it) }
+        stripPictures(thumbs, thumbs.groupStrip(row, end, fw), x, y, w, h, cell.alpha) { thumbs.group(s, row, it) }
         return
     }
     val row = tl.rows.firstOrNull { it.index == cell.row }
     if (row?.sound == true) {
-        soundCell(s, cell.id, x, y, cellWidth(cell.length, fw) * u, (Look.sizes.timelineRow - 1) * u, cell.alpha)
+        soundCell(s, cell.id, x, y, frames.width(cell.length) * u, (Look.sizes.timelineRow - 1) * u, cell.alpha)
         return
     }
     val info = row?.cells?.firstOrNull { it.id == cell.id } ?: return
-    drawingCell(s, thumbs, cell.row.toInt(), info.copy(length = cell.length), x, y, fw, cell.alpha)
+    drawingCell(s, thumbs, cell.row.toInt(), info.copy(length = cell.length), x, y, frames, cell.alpha)
 }
 
 /** The paper under a drawing's first picture: a 5-unit checker of the light and dark squares (the light one first), its corners rounded as the cell's, at [alpha]. */
@@ -1183,7 +1215,7 @@ private fun Modifier.headerDrag(
     }
 
 @Composable
-private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, height: Float, tl: TimelineInfo, onFps: () -> Unit, onSettings: (Popover, Float, Float) -> Unit) {
+private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, height: Float, tl: TimelineInfo, leftHanded: Boolean, onFps: () -> Unit, onSettings: (Popover, Float, Float) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     // the scene button as wide as its title (as drawn here) and the core's padding
@@ -1192,7 +1224,6 @@ private fun Header(s: Session, vm: CanvasViewModel, w: Float, top: Float, height
     val titleW = measurer.measure(tl.sceneName, titleStyle).size.width / LocalDensity.current.density
     val sceneW = sceneButtonWidth(titleW)
     // left-handed, its ends change places
-    val leftHanded = remember(vm.version) { s.appearance().leftHanded }
     val laid = remember(w, tl.hasEffects, titleW, leftHanded) { timelineHeaderSided(w, tl.hasEffects, titleW, leftHanded) }
     val xs = laid.xs
     // too narrow for its buttons, the header scrolls; popovers point at the buttons where they show
@@ -1294,6 +1325,9 @@ private fun BottomBar(
     w: Float,
     top: Float,
     tl: TimelineInfo,
+    sound: Boolean,
+    picked: Boolean,
+    canSplit: Boolean,
     hierarchyOpen: Boolean,
     curvesOpen: Boolean,
     onAdd: () -> Unit,
@@ -1309,10 +1343,7 @@ private fun BottomBar(
     // a key picked: the curves and the keyframe buttons; none while the camera, a transform row or
     // a video row is selected (they have no drawings); a sound row: Split Audio Clip where
     // Duplicate is, and Extend
-    val picked = remember(vm.version, tl.keyframeMode) { tl.keyframeMode && s.keyPicked() }
     val noTexts = tl.paperSelected || tl.rows.any { it.selected && (it.camera || it.transformLayer || it.video) }
-    val sound = tl.rows.any { it.selected && it.sound }
-    val canSplit = remember(vm.version, sound) { sound && s.canSplitSound() }
     val fromRight = when {
         picked -> z.deleteKeyWidth + 20f + 40f + z.addKeyWidth
         noTexts -> 0f

@@ -147,10 +147,10 @@ impl State {
         let tool = self.editor.tool();
         let switch = cursor_switch(tool)?;
         let density = self.editor.viewport().density.max(1e-3);
-        let tip = tooncraft_engine::brush::footprint::stamp_outline(self.editor.brush());
         let out = |(at, w, h, angle): (Vec2, f32, f32, f32), opacity: f32| {
             let (sin, cos) = angle.sin_cos();
             // the tip's loops (in its square, −1..1 each way) laid on the stamp
+            let tip = tooncraft_engine::brush::footprint::stamp_outline(self.editor.brush());
             let place = |p: &Vec2| {
                 let (x, y) = (p.x * w / 2.0, p.y * h / 2.0);
                 crate::GizmoPoint { x: (at.x + x * cos - y * sin) / density, y: (at.y + x * sin + y * cos) / density }

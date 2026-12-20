@@ -63,6 +63,7 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import androidx.compose.ui.input.pointer.PointerType
 import io.github.artcraftandroid.tooncraft.core.BarSliderLift
 import io.github.artcraftandroid.tooncraft.core.Bounds
+import io.github.artcraftandroid.tooncraft.core.EditorPart
 import io.github.artcraftandroid.tooncraft.core.GuideMenu
 import io.github.artcraftandroid.tooncraft.core.barSliderFollow
 import io.github.artcraftandroid.tooncraft.core.barSliderGrip
@@ -133,7 +134,9 @@ fun EditorScreen(vm: CanvasViewModel) {
     val s = vm.session
     val version = vm.version
     val tl = remember(version) { s.timeline() }
-    val tools = remember(version) { s.toolState() }
+    val tools = kept(remember(version) { s.toolState() })
+    // which of the parts that mostly don't show do (one question for them all)
+    val parts = remember(version) { s.partsShown() }
     var labels by remember { mutableStateOf(false) }
     var fullscreen by vm::fullscreen
     var layersOpen by remember { mutableStateOf(false) }
@@ -182,7 +185,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
 
     // the colour picker floating as a panel (dragged off its button): shown whatever else is open
-    val colourFloating = remember(version) { s.colourPanelFloating() }
+    val colourFloating = parts.shows(EditorPart.COLOUR_PANEL)
     val colourShown = popover == Popover.COLOUR || colourFloating
     LaunchedEffect(colourFloating, popover) {
         if (colourFloating && popover == Popover.COLOUR) popover = null
@@ -340,37 +343,11 @@ fun EditorScreen(vm: CanvasViewModel) {
         CanvasCoverOverlay(s, vm)
         // the keyboard follows the text being edited (shown, told of changes, gone with the editing)
         LaunchedEffect(version) { canvasView.value?.inputChanged() }
-        // the camera's outline (and its darkened outside), then the transform tool's gizmo over the
-        // canvas, under the bars
-        CameraOverlayView(s, vm)
-        // the drawing guide, the ruler and their handles
-        GuideOverlayView(s, vm)
-        TransformGizmoOverlay(s, vm, bar, side, w - 2 * side)
-        // the outline of the area the selection tool is drawing
-        SelectionOutlineOverlay(s, vm)
-        FillFlashOverlay(s, vm)
-        // the way of the eraser's trim
-        TrimLineOverlay(s, vm)
-        // the path tool's points over the selected path layer
-        PathGizmoOverlay(s, vm)
-        // the bone tool's bones over the rig's layer
-        BoneGizmoOverlay(s, vm)
-        // the mesh tool's mesh over its layer
-        MeshGizmoOverlay(s, vm)
-        ShapeHandlesOverlay(s, vm)
-        CropGizmoOverlay(s, vm)
-        // the text tool's box over the text being edited
-        TextGizmoOverlay(s, vm)
-        // the pipette's loupe while the pipette is in hand
-        PipetteLoupeOverlay(s, vm)
-        // the page flip's number wheel while three fingers flip through the frames
-        PageFlipWheelOverlay(s, vm)
-        // the name of a tool just picked from the bar
-        ToolBannerOverlay(s, vm)
+        CanvasOverlays(s, vm, bar, side, w - 2 * side)
         // the brush's outline while drawing or while a pen hovers
         BrushCursorOverlay(s, vm)
         // the speaker, fullscreen too (with the bars hidden the sound plays on)
-        SoundSpeaker(s, version)
+        SoundSpeaker(s, parts.shows(EditorPart.SOUND))
 
         if (full) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
@@ -390,7 +367,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         Box(Modifier.offset(0.dp, z.topBar.dp).size(side.dp, (h - z.topBar - timelineH).dp).background(rgb(t.background2)).blockTouches())
         Box(Modifier.offset((w - side).dp, z.topBar.dp).size(side.dp, (h - z.topBar - timelineH).dp).background(rgb(t.background2)).blockTouches())
 
-        TopBar(s, vm, w, tools, labels, onLabels = { labels = !labels }, onMenu = { popover = if (popover == Popover.MENU) null else Popover.MENU }, onFullscreen = {
+        TopBar(s, vm, w, tools, parts.shows(EditorPart.LIQUIFY_BUTTON), parts.shows(EditorPart.EDIT_SHAPE_BUTTON), labels, onLabels = { labels = !labels }, onMenu = { popover = if (popover == Popover.MENU) null else Popover.MENU }, onFullscreen = {
             fullscreen = true
             popover = null
         }, onFillMore = {
@@ -419,7 +396,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
         }, onSliderLift = { strength, lift -> sliderPreview = sliderPreviewLifted(sliderPreview, strength, lift) })
         // left-handed, the tool bar goes right and the other bar and the panel left
-        val sides = remember(version, w) { editorSides(w, s.appearance().leftHanded) }
+        val sides = kept(remember(version, w) { editorSides(w, s.appearance().leftHanded) })
         // the keys for the panels, the colour picker and the menu on top
         LaunchedEffect(vm.panelKeys) {
             when (vm.panelShortcut) {
@@ -435,20 +412,21 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         // the tool bar: the bone tools while a rig is selected
         Box(Modifier.offset(sides.toolsX.dp, 0.dp)) {
-        val boneBar = remember(version) { s.boneBar() }
+        val boneBar = remember(version) { if (parts.shows(EditorPart.BONE_BAR)) s.boneBar() else null }
         if (boneBar != null) BoneToolBar(s, vm, boneBar) { popover = null }
         // and the mesh tools while a mesh is
-        val meshBar = remember(version) { s.meshBar() }
+        val meshBar = remember(version) { if (parts.shows(EditorPart.MESH_BAR)) s.meshBar() else null }
         if (meshBar != null) MeshToolBar(s, vm, meshBar) { popover = null }
         if (boneBar == null && meshBar == null) {
-            val toolList = tools()
-            val content = toolBarContent(toolList.size.toUInt())
+            // (the list, its icons and its height never change: asked for once)
+            val toolList = remember { tools().map { it to toolIcon(it) } }
+            val content = remember { toolBarContent(toolList.size.toUInt()) }
             val ts = scrollWithin(toolScroll, content, barH)
             Window(0f, z.topBar, z.button, barH, onScroll = { d -> toolScroll = scrollWithin(ts + d, content, barH) }) {
-                toolList.forEachIndexed { i, tool ->
+                toolList.forEachIndexed { i, (tool, icon) ->
                     val ty = z.topBar + i * z.button - ts
                     At(0f, ty, z.button, z.button) {
-                        IconButton(toolIcon(tool), on = tool == tools.tool && !tools.resting, modifier = Modifier.fillMaxSize()) {
+                        IconButton(icon, on = tool == tools.tool && !tools.resting, modifier = Modifier.fillMaxSize()) {
                             // a second tap on a brush tool opens the brush library, on the path tool Add Shape
                             val again = s.tapTool(tool)
                             if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && s.liquifyActive()) {
@@ -477,8 +455,9 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         }
         Box(Modifier.offset((sides.otherX - (w - z.sideBar)).dp, 0.dp)) {
-            val os = scrollWithin(otherScroll, otherBarContent(), barH)
-            Window(w - z.sideBar, z.topBar, z.sideBar, barH, onScroll = { d -> otherScroll = scrollWithin(os + d, otherBarContent(), barH) }) {
+            val otherContent = remember { otherBarContent() }
+            val os = scrollWithin(otherScroll, otherContent, barH)
+            Window(w - z.sideBar, z.topBar, z.sideBar, barH, onScroll = { d -> otherScroll = scrollWithin(os + d, otherContent, barH) }) {
                 Box(Modifier.offset(0.dp, (-os).dp)) {
                     RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
                         // a second tap closes the picker, floating or not
@@ -524,7 +503,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
         }
-        Timeline(s, vm, w, h - timelineH, timelineH, tl, renamingRow, onRenamed = { renamingRow = null }, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS }, onSettings = { which, x, y ->
+        Timeline(s, vm, w, h - timelineH, timelineH, tl, sides.leftHanded, renamingRow, onRenamed = { renamingRow = null }, onFps = { popover = if (popover == Popover.FPS) null else Popover.FPS }, onSettings = { which, x, y ->
             popover = which
             anchor = Offset(x, y)
         }, onRowMenu = { row, x, y ->
@@ -556,7 +535,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         LaunchedEffect(tl.expanded) { if (!tl.expanded && popover == Popover.HIERARCHY) popover = null }
 
         // the breadcrumb while a symbol is open
-        val crumb = remember(vm.version) { s.symbolPath() }
+        val crumb = remember(version) { if (parts.shows(EditorPart.CRUMB)) s.symbolPath() else null }
         if (crumb != null && !full) Crumb(s, vm, crumb)
         // the backup reminder's card, above the breadcrumb, under the panels and popovers
         BackupReminder(s, vm, w, h, shown = !full)
@@ -757,13 +736,13 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.ADD_SHAPE -> AddShapePopover(s, vm, w, h, anchor.y) { popover = null }
             Popover.PATH_MODES -> PathModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
             null -> {
-                TransformMenuPopover(s, vm, w)
-                TextMenuPopover(s, vm, w)
+                if (parts.shows(EditorPart.TRANSFORM_MENU)) TransformMenuPopover(s, vm, w)
+                if (parts.shows(EditorPart.TEXT_GIZMO)) TextMenuPopover(s, vm, w)
             }
         }
         sliderPreview?.let { at -> SliderPreviewPopover(s, vm, w, at) { sliderPreview = null } }
         // Perspective or Warp picked on a layer without a selection: edit its whole content?
-        val scalingAsk = remember(version) { s.scalingPrompt() }
+        val scalingAsk = remember(version) { if (parts.shows(EditorPart.SCALING_PROMPT)) s.scalingPrompt() else null }
         if (scalingAsk != null) {
             Alert(w, h, scalingAsk.title, scalingAsk.message, listOf("Cancel" to false, scalingAsk.confirm to true)) { choice ->
                 s.answerScalingPrompt(choice == 1)
@@ -774,7 +753,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         SoundLayer(s, vm, version, w, h, addAudio) { addAudio = false }
         MediaLayer(s, vm, w, h, addMedia) { addMedia = null }
         // Warp mode picked on a layer without a selection or a Warp effect: add one?
-        val warpAsk = remember(version) { s.warpPrompt() }
+        val warpAsk = remember(version) { if (parts.shows(EditorPart.WARP_PROMPT)) s.warpPrompt() else null }
         if (warpAsk != null) {
             val buttons = mutableListOf("Cancel" to false, "Add Effect" to true)
             if (warpAsk.editContents) buttons.add("Edit Layer Contents" to true)
@@ -790,7 +769,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
         }
         // a property row's Migrate Legacy Keyframes: go ahead?
-        val migrateAsk = remember(version) { s.migratePrompt() }
+        val migrateAsk = remember(version) { if (parts.shows(EditorPart.MIGRATE_PROMPT)) s.migratePrompt() else null }
         if (migrateAsk != null) {
             Alert(w, h, migrateAsk.title, migrateAsk.message, listOf("Cancel" to false, migrateAsk.confirm to false)) { choice ->
                 s.answerMigratePrompt(choice == 1)
@@ -798,7 +777,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
         }
         // the curves button with no keyframe to show
-        val curvesAlert = remember(version) { s.curvesAlert() }
+        val curvesAlert = remember(version) { if (parts.shows(EditorPart.CURVES_ALERT)) s.curvesAlert() else null }
         if (curvesAlert != null) {
             Alert(w, h, curvesAlert, "", listOf("OK" to false)) {
                 s.dismissCurvesAlert()
@@ -806,7 +785,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
         }
         // a drag refused by a locked group: unlock it?
-        val lockedAsk = remember(version) { s.lockedGroupPrompt() }
+        val lockedAsk = remember(version) { if (parts.shows(EditorPart.LOCKED_GROUP_PROMPT)) s.lockedGroupPrompt() else null }
         if (lockedAsk != null) {
             Alert(w, h, lockedAsk.title, lockedAsk.message, listOf("Cancel" to false, lockedAsk.confirm to true)) { choice ->
                 s.answerLockedGroupPrompt(choice == 1)
@@ -820,7 +799,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         val libraryPicker = rememberSystemLibraryPicker { files -> takeLibraryFiles(s, vm, files) }
         if (vm.clipLibrary) ClipLibrarySheet(s, vm, w, h, libraryPicker) { vm.closeLibrary() }
         // the brush editor over everything while it is open
-        val brushEditor = remember(version) { s.brushEditor() }
+        val brushEditor = remember(version) { if (parts.shows(EditorPart.BRUSH_EDITOR)) s.brushEditor() else null }
         if (brushEditor != null) BrushEditorScreen(s, vm, brushEditor, w, h)
         // the Export page over everything while it is open
         if (vm.exporting) ExportScreen(s, vm, w, h) {
@@ -832,12 +811,52 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
 }
 
+/** Whether these parts (the core's `partsShown`) hold [part]: its bit is its place in the list. */
+internal fun ULong.shows(part: EditorPart): Boolean = (this shr part.ordinal) and 1uL != 0uL
+
+/**
+ * What shows over the canvas, under the bars: the camera's outline and its darkened outside, the guides and the ruler,
+ * the tools' boxes, points and handles, the flashes and labels. Looked at again whenever the session changes or a
+ * pointer moves on the canvas: one question for them all, each then asking for itself only while it shows.
+ */
+@Composable
+private fun CanvasOverlays(s: Session, vm: CanvasViewModel, canvasTop: Float, canvasLeft: Float, canvasW: Float) {
+    val parts = remember(vm.version, vm.moves) { s.partsShown() }
+    if (parts.shows(EditorPart.CAMERA)) CameraOverlayView(s, vm)
+    // the drawing guide, the ruler and their handles
+    if (parts.shows(EditorPart.GUIDES)) GuideOverlayView(s, vm)
+    if (parts.shows(EditorPart.TRANSFORM_GIZMO)) TransformGizmoOverlay(s, vm, canvasTop, canvasLeft, canvasW)
+    // the outline of the area the selection tool is drawing
+    if (parts.shows(EditorPart.SELECTION_OUTLINE)) SelectionOutlineOverlay(s, vm)
+    if (parts.shows(EditorPart.FILL_FLASH)) FillFlashOverlay(s, vm)
+    // the way of the eraser's trim
+    if (parts.shows(EditorPart.TRIM_LINE)) TrimLineOverlay(s, vm)
+    // the path tool's points over the selected path layer
+    if (parts.shows(EditorPart.PATH_GIZMO)) PathGizmoOverlay(s, vm)
+    // the bone tool's bones over the rig's layer
+    if (parts.shows(EditorPart.BONE_GIZMO)) BoneGizmoOverlay(s, vm)
+    // the mesh tool's mesh over its layer
+    if (parts.shows(EditorPart.MESH_GIZMO)) MeshGizmoOverlay(s, vm)
+    if (parts.shows(EditorPart.SHAPE_HANDLES)) ShapeHandlesOverlay(s, vm)
+    if (parts.shows(EditorPart.CROP_GIZMO)) CropGizmoOverlay(s, vm)
+    // the text tool's box over the text being edited
+    if (parts.shows(EditorPart.TEXT_GIZMO)) TextGizmoOverlay(s, vm)
+    // the pipette's loupe while the pipette is in hand
+    if (parts.shows(EditorPart.PIPETTE_LOUPE)) PipetteLoupeOverlay(s, vm)
+    // the page flip's number wheel while three fingers flip through the frames
+    if (parts.shows(EditorPart.PAGE_FLIP_WHEEL)) PageFlipWheelOverlay(s, vm)
+    // the name of a tool just picked from the bar
+    if (parts.shows(EditorPart.TOOL_BANNER)) ToolBannerOverlay(s, vm)
+}
+
 @Composable
 private fun TopBar(
     s: Session,
     vm: CanvasViewModel,
     w: Float,
     tools: ToolState,
+    liquifyButton: Boolean,
+    editShapeButton: Boolean,
     labels: Boolean,
     onLabels: () -> Unit,
     onMenu: () -> Unit,
@@ -855,7 +874,7 @@ private fun TopBar(
     val z = Look.sizes
     if (w > z.wideScreen) {
         // wide: the menu's first items as words, where the core puts them
-        for (word in wideBarWords()) {
+        for (word in remember { wideBarWords() }) {
             val text = word.label
             At(word.x, 0f, word.width, z.topBar) {
                 Box(Modifier.fillMaxSize().clickable {
@@ -903,11 +922,9 @@ private fun TopBar(
     val secondW = if (fill) moreW else sw
     val drop = if (labels) z.labelsSliderDrop else 0f
     // the smudge tool's Liquify button before the sliders, on a pixel layer
-    val liquifyButton = remember(vm.version) { s.liquifyButton() }
-    val liquifyShown = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && liquifyButton.shown
+    val liquifyShown = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && liquifyButton
     // the brush's or eraser's Edit Shape button there, after a stroke Shape Assist made a shape of
-    val editShape = remember(vm.version) { s.editShapeButton() }
-    val editShapeShown = editShape.shown &&
+    val editShapeShown = editShapeButton &&
         (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.BRUSH || tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.ERASER)
     val firstLeft = if (liquifyShown || editShapeShown) liquifyOptionLeft(w, w) else sizeLeft
     if (labels) {

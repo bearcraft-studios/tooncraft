@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,15 +41,21 @@ import io.github.artcraftandroid.tooncraft.core.BrushCursor
 import io.github.artcraftandroid.tooncraft.core.GuideShape
 import io.github.artcraftandroid.tooncraft.core.QuickGuideView
 import io.github.artcraftandroid.tooncraft.core.Session
+import kotlinx.coroutines.flow.collectLatest
 
 /** The brush's outline over the canvas while drawing or while a pen hovers, as the core places it. */
 @Composable
 fun BrushCursorOverlay(s: Session, vm: CanvasViewModel) {
     var cursor by remember { mutableStateOf<BrushCursor?>(null) }
     LaunchedEffect(s) {
-        while (true) {
-            withFrameNanos { }
-            cursor = s.brushCursor()
+        // looked for as a pointer or the session does something, then at every frame while it shows
+        // (looked for at every frame of the display all along, it kept a tablet at work with nothing
+        // touched, and took from playback)
+        snapshotFlow { vm.version to vm.moves }.collectLatest {
+            do {
+                cursor = s.brushCursor()
+                if (cursor != null) withFrameNanos { }
+            } while (cursor != null)
         }
     }
     val c = cursor ?: return

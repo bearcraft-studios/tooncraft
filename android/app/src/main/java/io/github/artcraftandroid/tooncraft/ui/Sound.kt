@@ -56,8 +56,7 @@ import io.github.artcraftandroid.tooncraft.core.soundAddTitle
  * the editor shows, fullscreen too: taken out with the bars, it went quiet as they hid.
  */
 @Composable
-fun SoundSpeaker(s: Session, version: Int) {
-    val hasSound = remember(version) { s.hasSound() }
+fun SoundSpeaker(s: Session, hasSound: Boolean) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(hasSound, lifecycle) {
         val out = if (hasSound) runCatching { SoundServices.Output(s.soundOut()) }.getOrNull() else null
@@ -201,11 +200,13 @@ fun DrawScope.soundCell(s: Session, id: ULong, x: Float, y: Float, w: Float, h: 
     val u = density
     val t = Look.theme
     drawRoundRect(rgb(t.soundCell), Offset(x, y), Size(w, h), CornerRadius(Look.sizes.cellRadius * u), alpha = alpha)
-    val bars = s.cellWave(id, (w / u).toUInt().coerceAtLeast(1u))
+    // (the bars on the screen alone: a long sound's cell is many screens wide)
+    val first = maxOf(0, kotlin.math.floor(-x / u).toInt())
+    val bars = s.cellWavePart(id, (w / u).toUInt().coerceAtLeast(1u), first.toUInt(), (size.width / u).toUInt() + 2u)
     val tall = h - 4 * u
     val colour = rgb(t.soundWave)
     for ((k, b) in bars.withIndex()) {
-        val bx = x + k * u
+        val bx = x + (first + k) * u
         if (b <= 0f || bx < 0f || bx > size.width) continue
         val bh = maxOf(b * tall, u)
         drawRect(colour, Offset(bx, y + (h - bh) / 2f), Size(u, bh), alpha = alpha)

@@ -184,6 +184,26 @@ mod tests {
             .unwrap_or(Duration::MAX)
     }
 
+    /// Frames lie a frame's width apart from the first's left edge, whatever the scroll, and a cell
+    /// ends short of the next frame's: the tablet's timeline asks for the first frame alone as it
+    /// draws a scene's cells, and lays the others by this.
+    #[test]
+    fn frames_lie_a_frames_width_apart_from_the_first() {
+        use crate::chrome::{cell_width, frame_x};
+        for (fw, scroll) in [(80.0, 0.0), (80.0, 12_345.5), (7.25, 300.0), (160.0, 9_000.0), (1.5, 40.0)] {
+            let first = frame_x(1, fw, scroll);
+            for frame in [1u32, 2, 3, 25, 240, 2_000] {
+                let laid = first + fw * (frame - 1) as f32;
+                assert!((laid - frame_x(frame, fw, scroll)).abs() < 0.05, "frame {frame}, {fw} wide, at {scroll}");
+            }
+            assert_eq!(frame_x(0, fw, scroll), first);
+            for length in [1u32, 2, 48] {
+                let end = frame_x(5, fw, scroll) + cell_width(length, fw);
+                assert!(end <= frame_x(5 + length, fw, scroll) + 1.0, "{length} frames, {fw} wide");
+            }
+        }
+    }
+
     /// The timeline lays its drawings' cells from what it was told of them: the same pictures the
     /// session gives, without asking it. Asked of the session cell by cell, each waited while it was
     /// held elsewhere (a frame gathered, a stroke, a save: a 274 ms stall of the app's thread on a

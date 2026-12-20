@@ -36,6 +36,7 @@ pub mod colours;
 mod crop_api;
 pub mod demo;
 pub mod editor;
+mod editor_parts;
 mod effects_api;
 pub mod effects_gpu;
 pub mod export;
