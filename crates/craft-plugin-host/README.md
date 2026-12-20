@@ -47,6 +47,18 @@ copied into each app (ProCraft: `crates/craft-plugin-host`) by its `tools/sync_c
   person's choice and makes the plugin's `network` message.
 - `documents`: the app's documents as a plugin reaches them (`DocumentAccess`): `gallery.list`,
   `document.export` (the file Share makes, into a folder or handed over) and `gallery.import`.
+- `registry`: the plugin store (each app's `docs/plugin-store.md`): each app's own list, in a
+  repository of the app's own (`Sources::github`, which the app gives `Store::new`); the list
+  (`plugins.json`) and its downloads (`stats.json`) read, an entry that breaks a rule skipped and
+  the rest kept; Browse's list (`listings`: this app and its version, searched, sorted by
+  downloads, updates, listing or name, only what is installed if asked; Installed and Update); a
+  release as GitHub answers for it and its plugin file; Install from URL (`source_of`); every
+  request https only (http only to the computer itself), each redirect checked, the answer capped
+  (`get`); the store's folder (`Store`: the list, releases and READMEs as last read with their
+  `ETag`s, kept for offline; a download checked by its size, its SHA-256 and the id it must have;
+  where each plugin installed from it came from; the updates known); how long ago (`ago`), in
+  steps a person reads; and a README's Markdown read into blocks of words (`registry::readme`).
+  The words shown are each app's.
 - `dispatch`: plugins stepping in on the app's own commands however a person runs them
   (`commands.wrap`: told `before` and `after`; `commands.replace`: told `instead`, `commands.pass`
   lets the app's own go ahead), a replacement that fails, runs over its two seconds or stops never

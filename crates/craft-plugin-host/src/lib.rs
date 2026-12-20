@@ -26,6 +26,7 @@ pub mod manifest;
 pub mod network;
 pub mod package;
 pub mod records;
+pub mod registry;
 pub mod runtime;
 pub mod stop;
 pub mod text;

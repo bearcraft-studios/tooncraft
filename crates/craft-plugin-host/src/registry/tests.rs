@@ -1,0 +1,693 @@
+//! The plugin store: the list read with its bad entries skipped, Browse's filter, search and sort,
+//! releases and their plugin file, Install from URL, the network's rules, the folder kept (offline,
+//! ETags), downloads checked, updates, and README blocks. Every request goes to a fake network: a
+//! map of addresses to answers, as a local server would give them.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use serde_json::json;
+
+use super::readme::{Block, Kind, blocks, inline};
+use super::*;
+
+fn procraft() -> App {
+    App::new("procraft", "ProCraft", "0.0.9-beta")
+}
+
+fn tooncraft() -> App {
+    App::new("tooncraft", "ToonCraft", "0.3.0")
+}
+
+fn entry_json(id: &str, repo: &str) -> Value {
+    json!({
+        "id": id, "name": format!("Plugin {id}"), "author": "Jane", "description": "Does a thing.",
+        "repo": repo, "apps": ["procraft", "tooncraft"]
+    })
+}
+
+fn list_of(entries: Vec<Value>) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "schema": 1, "plugins": entries })).unwrap()
+}
+
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("craft-registry-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A network of fixed answers by address, as a local server would give them, which notes every
+/// request; an address it doesn't know answers 404, and while it is `down` nothing answers.
+#[derive(Default)]
+struct Net {
+    answers: Mutex<BTreeMap<String, Response>>,
+    asked: Mutex<Vec<Request>>,
+    down: Mutex<bool>,
+}
+
+impl Net {
+    fn answer(&self, url: &str, status: u16, headers: &[(&str, &str)], body: &[u8]) {
+        let headers = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+        let response = Response { status, headers, body: body.to_vec(), error: None };
+        self.answers.lock().unwrap().insert(url.to_owned(), response);
+    }
+
+    fn fetch(&self, request: Request) -> Response {
+        self.asked.lock().unwrap().push(request.clone());
+        if *self.down.lock().unwrap() {
+            return Response { error: Some("no network".to_owned()), ..Response::default() };
+        }
+        // an ETag asked again that the answer still has: unchanged
+        let answer = self.answers.lock().unwrap().get(&request.url).cloned();
+        match answer {
+            Some(answer) => {
+                let asked_tag = request.headers.iter().find(|(n, _)| n == "If-None-Match").map(|(_, v)| v.clone());
+                let tag = answer.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("etag")).map(|(_, v)| v.clone());
+                if asked_tag.is_some() && asked_tag == tag {
+                    Response { status: 304, headers: answer.headers, body: Vec::new(), error: None }
+                } else {
+                    answer
+                }
+            }
+            None => Response { status: 404, ..Response::default() },
+        }
+    }
+
+    fn asked(&self) -> Vec<Request> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn forget_asked(&self) {
+        self.asked.lock().unwrap().clear();
+    }
+}
+
+#[test]
+fn the_list_keeps_its_good_entries_and_skips_each_bad_one_saying_why() {
+    let mut bad_apps = entry_json("jane.a3", "jane/a3");
+    bad_apps["apps"] = json!([]);
+    let mut bad_version = entry_json("jane.a4", "jane/a4");
+    bad_version["minAppVersion"] = json!("soon");
+    let mut bad_tags = entry_json("jane.a5", "jane/a5");
+    bad_tags["tags"] = json!(["Has Spaces"]);
+    let mut long_name = entry_json("jane.a6", "jane/a6");
+    long_name["name"] = json!("n".repeat(61));
+    let mut hidden = entry_json("jane.a7", "jane/a7");
+    hidden["description"] = json!("Looks\u{202e}fine");
+    let mut good = entry_json("jane.good", "jane/good");
+    good["minAppVersion"] = json!({ "procraft": "0.0.9", "tooncraft": "0.4.0" });
+    good["tags"] = json!(["layers", "guides-2"]);
+    good["later"] = json!("a field a later list adds");
+    let list = list_of(vec![
+        good,
+        json!("not an entry"),
+        entry_json("Jane.Upper", "jane/upper"),
+        entry_json("procraft.mine", "jane/mine"),
+        bad_apps,
+        bad_version,
+        bad_tags,
+        long_name,
+        hidden,
+        entry_json("jane.repo", "jane/a/b"),
+        entry_json("jane.good", "jane/other"),
+        entry_json("jane.other", "JANE/GOOD"),
+        entry_json("jane.second", "jane/second"),
+    ]);
+    let registry = read_list(&list).unwrap();
+    let ids: Vec<&str> = registry.entries.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["jane.good", "jane.second"]);
+    let good = &registry.entries[0];
+    assert_eq!(good.needs("procraft"), Some("0.0.9"));
+    assert_eq!(good.needs("tooncraft"), Some("0.4.0"));
+    assert_eq!(good.tags, ["layers", "guides-2"]);
+    assert_eq!(registry.entries[1].at, 12);
+    let why: Vec<Why> = registry.skipped.iter().map(|s| s.why).collect();
+    assert_eq!(
+        why,
+        [
+            Why::NotAnEntry,
+            Why::Id,
+            Why::Id,
+            Why::Apps,
+            Why::MinAppVersion,
+            Why::Tags,
+            Why::Name,
+            Why::Description,
+            Why::Repo,
+            Why::SameId,
+            Why::SameRepo,
+        ]
+    );
+    assert_eq!(registry.skipped[1].id.as_deref(), Some("Jane.Upper"));
+    // a bare array reads the same; what isn't the list is refused whole
+    let bare = serde_json::to_vec(&json!([entry_json("jane.good", "jane/good")])).unwrap();
+    assert_eq!(read_list(&bare).unwrap().entries.len(), 1);
+    assert_eq!(read_list(b"{not json").unwrap_err(), Problem::Unreadable);
+    assert_eq!(read_list(b"{\"plugins\": 3}").unwrap_err(), Problem::Unreadable);
+    assert_eq!(read_list(&vec![b' '; MOST_LIST + 1]).unwrap_err(), Problem::TooBig);
+}
+
+#[test]
+fn the_downloads_file_reads_what_it_can() {
+    let stats = json!({
+        "schema": 1, "updated": "2026-12-14T03:00:00Z",
+        "plugins": {
+            "jane.a": { "downloads": 12, "latest": "v1.2.0", "updated": "2026-12-01T10:00:00Z" },
+            "jane.b": { "downloads": "many", "latest": "soon", "updated": "yesterday" },
+            "NOT AN ID": { "downloads": 5 }
+        }
+    });
+    let stats = read_stats(&serde_json::to_vec(&stats).unwrap());
+    assert_eq!(stats.updated.as_deref(), Some("2026-12-14T03:00:00Z"));
+    assert_eq!(
+        stats.plugins["jane.a"],
+        Counted { downloads: 12, latest: Some("1.2.0".to_owned()), updated: Some("2026-12-01T10:00:00Z".to_owned()) }
+    );
+    assert_eq!(stats.plugins["jane.b"], Counted::default());
+    assert_eq!(stats.plugins.len(), 2);
+    assert_eq!(read_stats(b"nonsense"), Stats::default());
+}
+
+fn browse_list() -> (Registry, Stats) {
+    let mut old = entry_json("jane.old", "jane/old");
+    old["minAppVersion"] = json!("9.0.0");
+    let mut toon = entry_json("jane.toon", "jane/toon");
+    toon["apps"] = json!(["tooncraft"]);
+    let mut grid = entry_json("jane.grid", "jane/grid");
+    grid["name"] = json!("Grid Tools");
+    grid["tags"] = json!(["layers"]);
+    let mut brush = entry_json("sam.brush", "sam/brush");
+    brush["name"] = json!("brush pack");
+    brush["author"] = json!("Sam");
+    let mut zoom = entry_json("kim.zoom", "kim/zoom");
+    zoom["name"] = json!("Zoom");
+    zoom["minAppVersion"] = json!({ "procraft": "0.0.9" });
+    let list = list_of(vec![grid, brush, old, toon, zoom, entry_json("jane.bundled", "jane/bundled")]);
+    let stats = json!({ "plugins": {
+        "jane.grid": { "downloads": 10, "latest": "1.1.0", "updated": "2026-11-01T00:00:00Z" },
+        "sam.brush": { "downloads": 50, "updated": "2026-12-01T00:00:00Z" },
+        "kim.zoom": { "downloads": 10 }
+    }});
+    (read_list(&list).unwrap(), read_stats(&serde_json::to_vec(&stats).unwrap()))
+}
+
+fn ids(shown: &[Listing]) -> Vec<&str> {
+    shown.iter().map(|l| l.entry.id.as_str()).collect()
+}
+
+#[test]
+fn browse_lists_what_runs_in_this_app_and_version_found_and_sorted() {
+    let (registry, stats) = browse_list();
+    let installed = [
+        Installed { id: "jane.grid".to_owned(), version: "1.0.0".to_owned(), apps_own: false },
+        Installed { id: "jane.bundled".to_owned(), version: "1.0.0".to_owned(), apps_own: true },
+    ];
+    let none = BTreeMap::new();
+    let shown = |app: &App, query: &str, sort: Sort| {
+        let browse = Browse { query: query.to_owned(), sort, installed_only: false };
+        listings(&registry, &stats, &none, app, &installed, &browse)
+    };
+    // too new for this app, made for another, or one of the app's own: not listed
+    assert_eq!(ids(&shown(&procraft(), "", Sort::Downloads)), ["sam.brush", "jane.grid", "kim.zoom"]);
+    assert_eq!(ids(&shown(&procraft(), "", Sort::Name)), ["sam.brush", "jane.grid", "kim.zoom"]);
+    assert_eq!(ids(&shown(&procraft(), "", Sort::Updated)), ["sam.brush", "jane.grid", "kim.zoom"]);
+    assert_eq!(ids(&shown(&procraft(), "", Sort::Listed)), ["kim.zoom", "sam.brush", "jane.grid"]);
+    // only what is installed
+    let browse = Browse { installed_only: true, ..Browse::default() };
+    assert_eq!(ids(&listings(&registry, &stats, &none, &procraft(), &installed, &browse)), ["jane.grid"]);
+    // a version too old for one of them
+    let older = App::new("procraft", "ProCraft", "0.0.8");
+    assert_eq!(ids(&shown(&older, "", Sort::Name)), ["sam.brush", "jane.grid"]);
+    // the other app sees its own and not the one only this app runs
+    assert_eq!(ids(&shown(&tooncraft(), "", Sort::Name)), ["sam.brush", "jane.grid", "jane.toon", "kim.zoom"]);
+    // a build of its own (no version) sees everything its app runs
+    let own_build = App::new("procraft", "ProCraft", "dev");
+    assert_eq!(shown(&own_build, "", Sort::Name).len(), 4);
+    // search: every word, in any field, any case
+    assert_eq!(ids(&shown(&procraft(), "GRID", Sort::Name)), ["jane.grid"]);
+    assert_eq!(ids(&shown(&procraft(), "layers", Sort::Name)), ["jane.grid"]);
+    assert_eq!(ids(&shown(&procraft(), "sam pack", Sort::Name)), ["sam.brush"]);
+    assert_eq!(ids(&shown(&procraft(), "jane", Sort::Name)), ["jane.grid", "kim.zoom"]);
+    assert!(shown(&procraft(), "grid nothing", Sort::Name).is_empty());
+    // installed, and its update from the downloads file
+    let grid = shown(&procraft(), "grid", Sort::Name).remove(0);
+    assert_eq!(
+        (grid.installed.as_deref(), grid.latest.as_deref(), grid.update, grid.downloads),
+        (Some("1.0.0"), Some("1.1.0"), true, 10)
+    );
+    // a release read knows better than the downloads file
+    let read: BTreeMap<String, (String, Option<String>)> =
+        [("jane.grid".to_owned(), ("1.0.0".to_owned(), Some("2026-12-10T00:00:00Z".to_owned())))].into();
+    let browse = Browse { query: "grid".to_owned(), ..Browse::default() };
+    let grid = listings(&registry, &stats, &read, &procraft(), &installed, &browse).remove(0);
+    assert!(!grid.update);
+    assert_eq!(grid.updated.as_deref(), Some("2026-12-10T00:00:00Z"));
+}
+
+#[test]
+fn recently_updated_puts_those_without_a_release_last_the_most_recently_listed_first() {
+    let list = list_of(vec![
+        entry_json("a.first", "a/first"),
+        entry_json("a.second", "a/second"),
+        entry_json("a.third", "a/third"),
+    ]);
+    let registry = read_list(&list).unwrap();
+    let stats = read_stats(br#"{"plugins": {"a.first": {"updated": "2026-01-01T00:00:00Z"}}}"#);
+    let browse = Browse { sort: Sort::Updated, ..Browse::default() };
+    let shown = listings(&registry, &stats, &BTreeMap::new(), &procraft(), &[], &browse);
+    assert_eq!(ids(&shown), ["a.first", "a.third", "a.second"]);
+}
+
+#[test]
+fn versions_compare_by_their_numbers_and_tags_lose_their_v() {
+    assert_eq!(tag_version("v1.2.0").as_deref(), Some("1.2.0"));
+    assert_eq!(tag_version(" 1.10.0 ").as_deref(), Some("1.10.0"));
+    assert_eq!(tag_version("release-one"), None);
+    assert!(newer("1.10.0", "1.9.0"));
+    assert!(!newer("1.9.0", "1.10.0"));
+    assert!(!newer("1.0.0", "1.0.0"));
+    assert!(!newer("soon", "1.0.0"));
+}
+
+fn release_json(tag: &str, assets: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "tag_name": tag, "published_at": "2026-12-02T09:30:00Z", "body": "Fixed a thing.\r\nAnd \u{202e}another.",
+        "draft": false, "prerelease": false, "assets": assets
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_release_s_plugin_file_is_its_craft_plugin_else_this_app_s_older_name() {
+    let asset = |name: &str| json!({ "name": name, "browser_download_url": format!("https://github.com/j/r/releases/download/v1/{name}"), "size": 10 });
+    let mut digested = asset("grid.craft-plugin");
+    digested["digest"] = json!(format!("sha256:{}", "AB".repeat(32)));
+    let release = read_release(
+        &release_json(
+            "v1.2.0",
+            json!([asset("notes.txt"), asset("grid.tooncraft-plugin"), asset("grid.procraft-plugin"), digested]),
+        ),
+        &procraft(),
+    )
+    .unwrap();
+    assert_eq!(release.version, "1.2.0");
+    assert_eq!(release.published.as_deref(), Some("2026-12-02T09:30:00Z"));
+    assert_eq!(release.notes, "Fixed a thing.\nAnd another.");
+    let chosen = release.asset.unwrap();
+    assert_eq!(chosen.name, "grid.craft-plugin");
+    assert_eq!(chosen.sha256, Some("ab".repeat(32)));
+    // without one: this app's older name, then any
+    let older = json!([asset("grid.tooncraft-plugin"), asset("grid.procraft-plugin")]);
+    assert_eq!(
+        read_release(&release_json("1.0.0", older.clone()), &procraft()).unwrap().asset.unwrap().name,
+        "grid.procraft-plugin"
+    );
+    assert_eq!(
+        read_release(&release_json("1.0.0", older), &tooncraft()).unwrap().asset.unwrap().name,
+        "grid.tooncraft-plugin"
+    );
+    // none, or one not over https: no plugin file
+    let plain = json!([{ "name": "a.craft-plugin", "browser_download_url": "http://example.com/a.craft-plugin" }]);
+    assert_eq!(read_release(&release_json("1.0.0", plain), &procraft()).unwrap().asset, None);
+    assert_eq!(read_release(&release_json("1.0.0", json!([asset("a.zip")])), &procraft()).unwrap().asset, None);
+    assert_eq!(read_release(b"[]", &procraft()).unwrap_err(), Problem::Unreadable);
+}
+
+#[test]
+fn install_from_url_takes_a_repository_or_a_file_s_address() {
+    let repo = |r: &str| Ok(Source::Repo(r.to_owned()));
+    let file = |f: &str| Ok(Source::File(f.to_owned()));
+    assert_eq!(source_of(" jane/grid-tools "), repo("jane/grid-tools"));
+    assert_eq!(source_of("https://github.com/jane/grid-tools"), repo("jane/grid-tools"));
+    assert_eq!(source_of("github.com/jane/grid-tools.git"), repo("jane/grid-tools"));
+    assert_eq!(source_of("https://github.com/jane/grid-tools/tree/main/src?x=1"), repo("jane/grid-tools"));
+    assert_eq!(
+        source_of("https://github.com/jane/grid/releases/download/v1/grid.craft-plugin"),
+        file("https://github.com/jane/grid/releases/download/v1/grid.craft-plugin")
+    );
+    assert_eq!(source_of("https://example.com/x.craft-plugin"), file("https://example.com/x.craft-plugin"));
+    assert_eq!(source_of("http://localhost:8080/x.craft-plugin"), file("http://localhost:8080/x.craft-plugin"));
+    assert_eq!(source_of("http://example.com/x.craft-plugin"), Err(Problem::NotHttps));
+    for wrong in ["", "jane", "example.com/x.craft-plugin", "https://github.com/jane", "ftp://example.com/a", "a b/c"] {
+        assert_eq!(source_of(wrong), Err(Problem::NotAnAddress), "{wrong}");
+    }
+}
+
+#[test]
+fn the_store_reads_https_only_follows_redirects_it_may_and_caps_what_it_reads() {
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    let app = procraft();
+    let github: Vec<String> = GITHUB_HOSTS.iter().map(|h| (*h).to_owned()).collect();
+    assert_eq!(get(&app, "http://example.com/a", &[], &[], 10, &fetch), Err(Problem::NotHttps));
+    assert!(net.asked().is_empty(), "nothing was asked of the network");
+    net.answer("http://127.0.0.1:9/a", 200, &[], b"here");
+    assert_eq!(get(&app, "http://127.0.0.1:9/a", &[], &[], 10, &fetch).unwrap().body, b"here");
+    // who asks goes with every request
+    assert!(net.asked()[0].headers.iter().any(|(n, v)| n == "User-Agent" && v.starts_with("procraft/0.0.9-beta")));
+    // a redirect: followed to GitHub's hosts, never to http nor elsewhere
+    net.answer("https://github.com/j/r/a", 302, &[("Location", "https://objects.githubusercontent.com/a")], b"");
+    net.answer("https://objects.githubusercontent.com/a", 200, &[], b"file");
+    assert_eq!(get(&app, "https://github.com/j/r/a", &[], &github, 10, &fetch).unwrap().body, b"file");
+    net.answer("https://github.com/j/r/b", 302, &[("Location", "http://objects.githubusercontent.com/a")], b"");
+    assert_eq!(get(&app, "https://github.com/j/r/b", &[], &github, 10, &fetch), Err(Problem::NotHttps));
+    net.answer("https://github.com/j/r/c", 302, &[("Location", "https://evil.example/a")], b"");
+    assert_eq!(get(&app, "https://github.com/j/r/c", &[], &github, 10, &fetch), Err(Problem::Redirected));
+    // too much, and no answer
+    assert_eq!(get(&app, "https://objects.githubusercontent.com/a", &[], &[], 3, &fetch), Err(Problem::TooBig));
+    *net.down.lock().unwrap() = true;
+    assert!(matches!(get(&app, "https://x.example/", &[], &[], 3, &fetch), Err(Problem::Unreachable(_))));
+}
+
+/// The app's own list on GitHub, and where its two files are read.
+const LIST_REPO: &str = "bearcraft-studios/procraft-plugins";
+const LIST: &str = "https://raw.githubusercontent.com/bearcraft-studios/procraft-plugins/main/plugins.json";
+const STATS: &str = "https://raw.githubusercontent.com/bearcraft-studios/procraft-plugins/main/stats.json";
+
+/// A store in a folder of its own, its list at the fake network's GitHub addresses.
+fn store(name: &str) -> (Store, PathBuf) {
+    let folder = dir(name);
+    (Store::new(folder.join("plugin-store"), procraft(), Sources::github(LIST_REPO)), folder)
+}
+
+#[test]
+fn each_app_reads_the_list_and_its_downloads_from_its_own_repository() {
+    // the addresses are the app's list repository's, on its main branch
+    let procraft_list = Sources::github(LIST_REPO);
+    assert_eq!((procraft_list.list.as_str(), procraft_list.stats.as_str()), (LIST, STATS));
+    let tooncraft_list = Sources::github("bearcraft-studios/tooncraft-plugins");
+    assert_eq!(
+        (tooncraft_list.list.as_str(), tooncraft_list.stats.as_str()),
+        (
+            "https://raw.githubusercontent.com/bearcraft-studios/tooncraft-plugins/main/plugins.json",
+            "https://raw.githubusercontent.com/bearcraft-studios/tooncraft-plugins/main/stats.json"
+        )
+    );
+    // GitHub's API, files and hosts, whichever the list
+    assert_eq!((procraft_list.api.as_str(), procraft_list.raw.as_str()), (API, RAW));
+    assert_eq!(procraft_list.hosts, tooncraft_list.hosts);
+    assert_eq!(procraft_list.hosts, GITHUB_HOSTS);
+    // a store reads the list it is given and its downloads, nothing else
+    let folder = dir("own-list");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    net.answer(&tooncraft_list.list, 200, &[], &list_of(vec![entry_json("jane.a", "jane/a")]));
+    net.answer(&tooncraft_list.stats, 200, &[], br#"{"plugins": {"jane.a": {"downloads": 3}}}"#);
+    let tooncraft_store = Store::new(folder.join("tooncraft"), tooncraft(), tooncraft_list.clone());
+    let read = tooncraft_store.refresh(10, true, &fetch);
+    assert_eq!(read.problem, None);
+    assert_eq!(read.catalogue.map(|c| c.stats.plugins["jane.a"].downloads), Some(3));
+    let asked: Vec<String> = net.asked().into_iter().map(|r| r.url).collect();
+    assert_eq!(asked, [tooncraft_list.list.clone(), tooncraft_list.stats.clone()]);
+    // the other app's store asks its own list, which isn't there: the first app's isn't read
+    net.forget_asked();
+    let procraft_store = Store::new(folder.join("procraft"), procraft(), procraft_list);
+    let other = procraft_store.refresh(10, true, &fetch);
+    assert_eq!((other.catalogue, other.problem), (None, Some(Problem::NotFound)));
+    let asked: Vec<String> = net.asked().into_iter().map(|r| r.url).collect();
+    assert_eq!(asked, [LIST]);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_list_is_kept_read_again_with_its_etag_and_shown_offline() {
+    let (store, folder) = store("offline");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    // never read and offline: nothing to show, and why
+    *net.down.lock().unwrap() = true;
+    let first = store.refresh(1000, false, &fetch);
+    assert_eq!(first.catalogue, None);
+    assert!(matches!(first.problem, Some(Problem::Unreachable(_))));
+    *net.down.lock().unwrap() = false;
+    net.answer(LIST, 200, &[("ETag", "\"v1\"")], &list_of(vec![entry_json("jane.a", "jane/a")]));
+    net.answer(STATS, 200, &[], br#"{"plugins": {"jane.a": {"downloads": 7}}}"#);
+    let read = store.refresh(1000, false, &fetch);
+    assert_eq!(read.problem, None);
+    let catalogue = read.catalogue.unwrap();
+    assert_eq!(catalogue.registry.entries.len(), 1);
+    assert_eq!(catalogue.stats.plugins["jane.a"].downloads, 7);
+    assert_eq!(store.kept(), Some(catalogue.clone()));
+    // under an hour old, opening Browse reads nothing
+    net.forget_asked();
+    assert_eq!(store.refresh(1000 + LIST_AGE - 1, false, &fetch).catalogue, Some(catalogue.clone()));
+    assert!(net.asked().is_empty());
+    // older, or Refresh: read again with its ETag, and unchanged it stays
+    let again = store.refresh(1000 + LIST_AGE, false, &fetch);
+    assert_eq!(again.catalogue.as_ref().map(|c| &c.registry), Some(&catalogue.registry));
+    assert!(net.asked()[0].headers.contains(&("If-None-Match".to_owned(), "\"v1\"".to_owned())));
+    // offline: the list kept, and why
+    *net.down.lock().unwrap() = true;
+    let offline = store.refresh(9999, true, &fetch);
+    assert_eq!(offline.catalogue.map(|c| c.registry), Some(catalogue.registry.clone()));
+    assert!(matches!(offline.problem, Some(Problem::Unreachable(_))));
+    // a list that doesn't read never takes the place of the good one
+    *net.down.lock().unwrap() = false;
+    net.answer(LIST, 200, &[("ETag", "\"v2\"")], b"{damaged");
+    let damaged = store.refresh(10_000, true, &fetch);
+    assert_eq!(damaged.problem, Some(Problem::Unreadable));
+    assert_eq!(damaged.catalogue.map(|c| c.registry), Some(catalogue.registry));
+    // the server's errors are said as what they are
+    net.answer(LIST, 500, &[], b"");
+    assert_eq!(store.refresh(10_001, true, &fetch).problem, Some(Problem::Status(500)));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+const REPO_RELEASE: &str = "https://api.github.com/repos/jane/grid/releases/latest";
+const ASSET: &str = "https://github.com/jane/grid/releases/download/v1.1.0/grid.craft-plugin";
+
+/// A release of `jane/grid` at `version`, its plugin file `file` at [`ASSET`] (redirected to
+/// GitHub's download host), with its size and SHA-256 as given.
+fn release_of(net: &Net, version: &str, file: &[u8], size: usize, sha: &str) {
+    let asset = json!([{
+        "name": "grid.craft-plugin", "browser_download_url": ASSET, "size": size, "digest": format!("sha256:{sha}")
+    }]);
+    // (a release changed is a new ETag)
+    net.answer(REPO_RELEASE, 200, &[("ETag", &format!("\"{version}-{size}-{sha}\""))], &release_json(version, asset));
+    net.answer(ASSET, 302, &[("Location", "https://release-assets.githubusercontent.com/grid")], b"");
+    net.answer("https://release-assets.githubusercontent.com/grid", 200, &[], file);
+}
+
+#[test]
+fn a_download_is_checked_by_its_size_its_sha256_and_who_it_says_it_is() {
+    let (store, folder) = store("download");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    let file = b"a plugin file".to_vec();
+    let sha = crate::digest::sha256(&file);
+    release_of(&net, "v1.1.0", &file, file.len(), &sha);
+    let source = Source::Repo("jane/grid".to_owned());
+    let got = store.download(&source, Some("jane.grid"), true, 50, &fetch).unwrap();
+    assert_eq!(got.bytes, file);
+    assert_eq!(
+        got.origin,
+        Origin {
+            repo: Some("jane/grid".to_owned()),
+            url: ASSET.to_owned(),
+            version: Some("1.1.0".to_owned()),
+            sha256: sha.clone(),
+            listed: true
+        }
+    );
+    assert_eq!(got.check_id("jane.grid"), Ok(()));
+    assert_eq!(got.check_id("mallory.grid"), Err(Problem::OtherPlugin));
+    // the release says another size, or another SHA-256: refused
+    release_of(&net, "v1.1.0", &file, file.len() + 1, &sha);
+    assert_eq!(store.download(&source, None, true, 60, &fetch), Err(Problem::Size));
+    release_of(&net, "v1.1.0", &file, file.len(), &"0".repeat(64));
+    assert_eq!(store.download(&source, None, true, 70, &fetch), Err(Problem::Digest));
+    // a listed plugin's file goes nowhere but GitHub; one from a repository off the list may
+    net.answer(ASSET, 302, &[("Location", "https://cdn.example.com/grid")], b"");
+    net.answer("https://cdn.example.com/grid", 200, &[], &file);
+    release_of(&net, "v1.1.0", &file, file.len(), &sha);
+    net.answer(ASSET, 302, &[("Location", "https://cdn.example.com/grid")], b"");
+    assert_eq!(store.download(&source, None, true, 80, &fetch), Err(Problem::Redirected));
+    assert!(store.download(&source, None, false, 90, &fetch).is_ok());
+    // a release without a plugin file, and no release at all
+    net.answer(REPO_RELEASE, 200, &[], &release_json("v2.0.0", json!([])));
+    assert_eq!(store.download(&source, None, true, 100, &fetch), Err(Problem::NoPluginFile));
+    net.answer(REPO_RELEASE, 404, &[], b"");
+    assert_eq!(store.download(&source, None, true, 110, &fetch), Err(Problem::NotFound));
+    // GitHub's allowance spent
+    net.answer(REPO_RELEASE, 403, &[("X-RateLimit-Remaining", "0")], b"");
+    assert_eq!(store.download(&source, None, true, 120, &fetch), Err(Problem::RateLimited));
+    // a file's own address: no release, so no size or SHA-256 to hold it to
+    net.answer("https://example.com/x.craft-plugin", 200, &[], &file);
+    let got = store
+        .download(&Source::File("https://example.com/x.craft-plugin".to_owned()), None, false, 130, &fetch)
+        .unwrap();
+    assert_eq!((got.origin.repo, got.origin.version, got.origin.sha256), (None, None, sha));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn updates_come_from_where_a_plugin_came_from_else_its_listing() {
+    let (store, folder) = store("updates");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    let file = b"file".to_vec();
+    release_of(&net, "v1.1.0", &file, file.len(), &crate::digest::sha256(&file));
+    net.answer(
+        LIST,
+        200,
+        &[],
+        &list_of(vec![entry_json("jane.grid", "jane/grid"), entry_json("jane.own", "jane/own")]),
+    );
+    let catalogue = store.refresh(10, true, &fetch).catalogue.unwrap();
+    let installed = vec![
+        Installed { id: "jane.grid".to_owned(), version: "1.0.0".to_owned(), apps_own: false },
+        Installed { id: "jane.own".to_owned(), version: "0.1.0".to_owned(), apps_own: true },
+        Installed { id: "kim.url".to_owned(), version: "2.0.0".to_owned(), apps_own: false },
+    ];
+    // nothing read yet: none known
+    assert!(store.kept_updates(Some(&catalogue), &installed).is_empty());
+    let found = store.check_updates(Some(&catalogue), &installed, 20, RELEASE_AGE, &fetch);
+    let update = Update {
+        id: "jane.grid".to_owned(),
+        installed: "1.0.0".to_owned(),
+        latest: "1.1.0".to_owned(),
+        repo: "jane/grid".to_owned(),
+    };
+    assert_eq!(found, std::slice::from_ref(&update));
+    // known from then on without the network, and its card in Browse says so
+    *net.down.lock().unwrap() = true;
+    assert_eq!(store.kept_updates(Some(&catalogue), &installed), [update]);
+    let card = store
+        .listings(&catalogue, &installed, &Browse::default())
+        .into_iter()
+        .find(|l| l.entry.id == "jane.grid")
+        .unwrap();
+    assert!(card.update && card.latest.as_deref() == Some("1.1.0"));
+    // the app's own plugins are never the store's: none for it, though listed
+    let own = Browse { query: "own".to_owned(), ..Browse::default() };
+    assert!(store.listings(&catalogue, &installed, &own).is_empty());
+    *net.down.lock().unwrap() = false;
+    // within its age, a release isn't read again
+    net.forget_asked();
+    store.check_updates(Some(&catalogue), &installed, 30, RELEASE_AGE, &fetch);
+    assert!(net.asked().is_empty());
+    // one installed from a repository off the list gets updates from there
+    net.answer("https://api.github.com/repos/kim/url/releases/latest", 200, &[], &release_json("2.1.0", json!([])));
+    store.installed(
+        "kim.url",
+        Origin {
+            repo: Some("kim/url".to_owned()),
+            url: "u".to_owned(),
+            version: None,
+            sha256: String::new(),
+            listed: false,
+        },
+    );
+    let found = store.check_updates(Some(&catalogue), &installed, 40, RELEASE_AGE, &fetch);
+    assert_eq!(found.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), ["jane.grid", "kim.url"]);
+    // removed, it is forgotten
+    store.forget("kim.url");
+    assert_eq!(store.origin("kim.url"), None);
+    assert_eq!(store.kept_updates(Some(&catalogue), &installed).len(), 1);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_release_and_a_readme_are_shown_from_what_is_kept_offline() {
+    let (store, folder) = store("kept");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    release_of(&net, "v1.1.0", b"f", 1, &crate::digest::sha256(b"f"));
+    net.answer(
+        "https://raw.githubusercontent.com/jane/grid/HEAD/README.md",
+        200,
+        &[("ETag", "\"r1\"")],
+        b"# Grid\r\nLines.",
+    );
+    assert_eq!(store.readme("jane/grid", 5, &fetch).unwrap(), "# Grid\nLines.");
+    assert_eq!(store.release("jane/grid", 5, 0, false, &fetch).unwrap().version, "1.1.0");
+    // unchanged: asked with its ETag, answered from what is kept
+    assert_eq!(store.readme("jane/grid", 6, &fetch).unwrap(), "# Grid\nLines.");
+    assert!(net.asked().last().unwrap().headers.contains(&("If-None-Match".to_owned(), "\"r1\"".to_owned())));
+    *net.down.lock().unwrap() = true;
+    assert_eq!(store.readme("jane/grid", 7, &fetch).unwrap(), "# Grid\nLines.");
+    assert_eq!(store.release("jane/grid", 7, 0, false, &fetch).unwrap().version, "1.1.0");
+    // fresh only (an install): offline is offline
+    assert!(matches!(store.release("jane/grid", 7, 0, true, &fetch), Err(Problem::Unreachable(_))));
+    // never read: nothing
+    assert!(store.readme("jane/other", 7, &fetch).is_err());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_readme_reads_into_blocks_of_plain_words() {
+    let md = "Grid Tools\n==========\n\n<p align=\"center\"><img src=\"x.png\"></p>\n\n\
+        Adds **grid** layers and `a panel` with [its docs](https://example.com) ![shot](s.png).\nA second line.\n\n\
+        ## Install ##\n\n- one\n  - two with snake_case_name\n1. first\n2) second\n- [x] done\n\n> said\n> twice\n\n\
+        ```rust\nlet a = 1;\n\n```\n---\n| a | b |\n|---|---|\n| 1 | 2 |\n[ref]: https://example.com\nAT&amp;T &lt;3 \\*x\\*";
+    let got = blocks(md);
+    let want = [
+        (Kind::Heading(1), "Grid Tools"),
+        (Kind::Paragraph, "Adds grid layers and a panel with its docs . A second line."),
+        (Kind::Heading(2), "Install"),
+        (Kind::Item { depth: 0, number: None }, "one"),
+        (Kind::Item { depth: 1, number: None }, "two with snake_case_name"),
+        (Kind::Item { depth: 0, number: Some(1) }, "first"),
+        (Kind::Item { depth: 0, number: Some(2) }, "second"),
+        (Kind::Item { depth: 0, number: None }, "done"),
+        (Kind::Quote, "said twice"),
+        (Kind::Code, "let a = 1;\n"),
+        (Kind::Rule, ""),
+        (Kind::Paragraph, "a  ·  b"),
+        (Kind::Paragraph, "1  ·  2"),
+        (Kind::Paragraph, "AT&T <3 *x*"),
+    ];
+    let got: Vec<(Kind, &str)> = got.iter().map(|b: &Block| (b.kind, b.text.as_str())).collect();
+    assert_eq!(got, want);
+    assert_eq!(inline("see <https://x.example> and <b>bold</b>"), "see https://x.example and bold");
+    assert_eq!(blocks("Title\n---\nText").first().map(|b| b.kind), Some(Kind::Heading(2)));
+    assert!(blocks("").is_empty());
+}
+
+#[test]
+fn times_read_as_github_writes_them_and_say_how_long_ago_as_people_do() {
+    assert_eq!(seconds_of("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(seconds_of("2000-02-29T00:00:00Z"), Some(951_782_400));
+    assert_eq!(seconds_of("2023-11-14T22:13:20Z"), Some(1_700_000_000));
+    assert_eq!(seconds_of("2026-13-01T00:00:00Z"), None);
+    assert_eq!(seconds_of("yesterday"), None);
+    let now = 1_800_000_000;
+    let (minute, hour, day) = (60, 3600, 86_400);
+    let cases = [
+        (0, Ago::Moments),
+        (44, Ago::Moments),
+        (45, Ago::Minutes(1)),
+        (89, Ago::Minutes(1)),
+        (90, Ago::Minutes(2)),
+        (44 * minute, Ago::Minutes(44)),
+        (45 * minute, Ago::Hours(1)),
+        (3 * hour, Ago::Hours(3)),
+        (21 * hour, Ago::Hours(21)),
+        (22 * hour, Ago::Days(1)),
+        (36 * hour, Ago::Days(2)),
+        (25 * day, Ago::Days(25)),
+        (26 * day, Ago::Months(1)),
+        (45 * day, Ago::Months(2)),
+        (200 * day, Ago::Months(7)),
+        (319 * day, Ago::Months(10)),
+        (320 * day, Ago::Years(1)),
+        (548 * day, Ago::Years(2)),
+        (1000 * day, Ago::Years(3)),
+    ];
+    for (before, said) in cases {
+        assert_eq!(ago(now - before, now), said, "{before} s");
+    }
+    // a time to come: moments
+    assert_eq!(ago(now + 100, now), Ago::Moments);
+}
+
+#[test]
+fn browse_keeps_the_order_it_was_last_shown_in() {
+    let (store, folder) = store("sort");
+    assert_eq!(store.sort(), Sort::Downloads);
+    store.set_sort(Sort::Listed);
+    let again = Store::new(folder.join("plugin-store"), procraft(), Sources::github(LIST_REPO));
+    assert_eq!(again.sort(), Sort::Listed);
+    let _ = std::fs::remove_dir_all(folder);
+}
