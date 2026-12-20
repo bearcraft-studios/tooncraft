@@ -613,7 +613,7 @@ impl Editor {
     /// Whether row `s` has a key on any of its channels.
     fn spec_keyed(&self, s: &KeySpec) -> bool {
         let Some((keys, _)) = self.keys_of(s.keys_box()) else { return false };
-        s.channels.iter().filter_map(|c| keys.channel(c)).any(|c| !c.keys.is_empty())
+        !keys.channels_of(&s.channels).is_empty()
     }
 
     /// The rows hidden under the timeline row with id `row`.
@@ -764,12 +764,7 @@ impl Editor {
             let shown = self.keys_of(spec.keys_box());
             let start = shown.map_or(1, |(_, s)| s);
             let clip_frame = |f: i64| u32::try_from(f + i64::from(start)).ok().filter(|f| *f >= 1);
-            let mut locals: Vec<i64> = spec
-                .channels
-                .iter()
-                .filter_map(|c| shown.and_then(|(k, _)| k.channel(c)))
-                .flat_map(|c| c.keys.iter().map(|k| k.frame))
-                .collect();
+            let mut locals: Vec<i64> = shown.map_or_else(Vec::new, |(k, _)| k.frames_of(&spec.channels));
             // the keys a drag moves, where they would land (in place of keys there)
             let (moved, shift) = drag.as_ref().map_or((Vec::new(), 0), |(keys, shift)| {
                 (keys.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect::<Vec<i64>>(), *shift)
@@ -1206,8 +1201,7 @@ impl Editor {
     /// in order, each once: a key's place among them is how a file names it.
     fn spec_locals(&self, s: &KeySpec) -> Vec<i64> {
         let Some((keys, _)) = self.keys_of(s.keys_box()) else { return Vec::new() };
-        let mut locals: Vec<i64> =
-            s.channels.iter().filter_map(|c| keys.channel(c)).flat_map(|c| c.keys.iter().map(|k| k.frame)).collect();
+        let mut locals = keys.frames_of(&s.channels);
         locals.sort_unstable();
         locals.dedup();
         locals
@@ -1526,10 +1520,9 @@ impl Editor {
             let mine: Vec<i64> = picked.iter().filter(|(r, _)| *r == i).map(|(_, l)| *l).collect();
             let frames: Vec<i64> =
                 if mine.is_empty() { self.home_local(spec.home, spec.rig).into_iter().collect() } else { mine };
-            let found = spec
-                .channels
-                .iter()
-                .filter_map(|c| keys.channel(c))
+            let found = keys
+                .channels_of(&spec.channels)
+                .into_iter()
                 .find_map(|c| c.keys.iter().find(|k| frames.contains(&k.frame)));
             if let Some(k) = found {
                 return Some(k.easing.clone());

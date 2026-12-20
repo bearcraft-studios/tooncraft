@@ -162,7 +162,7 @@ pub use editor::{
     TransformMenu, TransformMenuItem, TransformValues, Viewport, key_menu_action_label, key_row_action_label,
 };
 pub use editor::{CropGizmo, CropHandle, CropLabel};
-pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};
+pub use editor::{MeshBar, MeshGizmo, MeshMode, MeshPrompt, WarpAnswer, WarpPrompt};
 pub use effects_api::{
     EFFECT_GROUP_ROW, EFFECT_LIST_TOP, EFFECT_ROW, EffectPage, EffectPageRow, EffectPageSizes, effect_list_top,
     effect_page_sizes,
@@ -311,6 +311,9 @@ pub struct ToolState {
     /// standing in for it while the colour picker edits a gradient: the tool bar shows none
     /// chosen and the top bar no options.
     pub resting: bool,
+    /// Whether the top bar shows the Size and Strength sliders: a brush tool's, or the mesh tool's
+    /// while it smudges.
+    pub sliders: bool,
     /// 0..1 along the slider, and the size it gives in pixels.
     pub size: f32,
     pub size_px: f32,
@@ -2830,6 +2833,7 @@ impl Session {
         self.edit(|e| ToolState {
             tool: e.tool(),
             resting: e.tool_resting() || e.gradient_tool_on(),
+            sliders: e.tool().has_brush() || e.mesh_smudge_active(),
             size: e.brush_size(),
             size_px: e.brush_size_px(),
             strength: e.brush_strength(),

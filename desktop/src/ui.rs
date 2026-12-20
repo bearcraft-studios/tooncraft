@@ -324,6 +324,8 @@ pub enum Popover {
     PathMode,
     /// The smudge tool's second tap while it liquifies: Liquify's modes and settings.
     Liquify,
+    /// The mesh bar's add button: Point Spacing and Generate Mesh.
+    AddMesh,
     /// The Transform Hierarchy popover (the timeline's hierarchy button), and a transform row's
     /// cell menu (`menu_row`'s), whose one item opens it.
     Hierarchy,
@@ -596,7 +598,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     // the canvas first, so the bars drawn after take their own clicks; the labels' tab covers it
     let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
     let mut covered: Vec<Rect> = Vec::new();
-    let tab_open = state.labels && has_options(tools.tool) && !tools.resting && !state.fullscreen;
+    let tab_open = state.labels && has_options(&tools) && !tools.resting && !state.fullscreen;
     if tab_open {
         let first = option_rects(top, tools.tool).0.left();
         let liquify = if tools.tool == Tool::Smudge { crate::liquify::button_rect(session, top) } else { None };
@@ -798,6 +800,13 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
             session.answer_warp_prompt(answer);
         }
     }
+    // Generate Mesh over a mesh with keyframes or bones bound to it: replace it?
+    if let Some(ask) = session.mesh_prompt() {
+        let buttons = [("Cancel", false), (ask.confirm.as_str(), true)];
+        if let Some(i) = crate::projects::top_alert(ui, screen, &ask.title, &ask.message, &buttons) {
+            session.answer_mesh_prompt(i == 1);
+        }
+    }
     // a property row's Migrate Legacy Keyframes: go ahead?
     if let Some(ask) = session.migrate_prompt() {
         let buttons = [("Cancel", false), (ask.confirm.as_str(), false)];
@@ -988,7 +997,7 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         crate::paths::options(ui, session, state, bar);
         return;
     }
-    if !has_options(tools.tool) {
+    if !has_options(tools) {
         return;
     }
     let fill = tools.tool == Tool::Fill;
@@ -1082,9 +1091,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
     }
 }
 
-/// Whether `tool` shows options in the top bar.
-fn has_options(tool: Tool) -> bool {
-    tool.has_brush() || tool == Tool::Fill
+/// Whether the tool in hand shows options in the top bar: the brush tools' sliders (and the mesh
+/// tool's while it smudges), or the fill tool's Threshold and More.
+fn has_options(tools: &tooncraft_core::ToolState) -> bool {
+    tools.sliders || tools.tool == Tool::Fill
 }
 
 /// The places of the tool's two options on the top bar, right-aligned before the fullscreen
@@ -1446,6 +1456,10 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         Popover::Liquify => {
             let anchor = state.popover_anchor;
             crate::liquify::popover(ui, session, state, anchor, screen)
+        }
+        Popover::AddMesh => {
+            let anchor = state.popover_anchor;
+            crate::mesh::popover(ui, session, state, anchor, screen)
         }
         Popover::Brushes => {
             let (r, edit) = crate::brushes::library(ui, session, &mut state.brushes, state.popover_anchor, screen);

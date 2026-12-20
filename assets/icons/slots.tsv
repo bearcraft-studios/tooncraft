@@ -145,6 +145,7 @@ HierarchyArrow	14.90	19.00	36.60	35.78	2.2
 MeshAdd	6.40	7.40	42.50	41.50	1.8
 MeshCut	6.40	7.40	42.85	41.85	1.8
 MeshTransform	6.40	7.40	41.00	42.70	1.8
+MeshSmudge	6.40	7.40	42.50	42.50	1.8
 Liquify	15.25	15.25	34.75	34.75	1.5
 LiquifyPush	13.00	16.70	38.00	33.30	2.2
 LiquifyTwirlRight	17.99	16.03	37.97	34.57	2

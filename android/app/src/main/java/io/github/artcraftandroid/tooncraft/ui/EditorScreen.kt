@@ -104,7 +104,7 @@ import io.github.artcraftandroid.tooncraft.core.toolIcon
 import io.github.artcraftandroid.tooncraft.core.tools
 
 /** The popovers the bars open. */
-enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, KEY_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY, HIERARCHY, CELL_MENU, CURSOR_MENU, MARKER_INFO, EFFECT_MENU, TIMELINE_HEIGHT }
+enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, KEY_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY, ADD_MESH, HIERARCHY, CELL_MENU, CURSOR_MENU, MARKER_INFO, EFFECT_MENU, TIMELINE_HEIGHT }
 
 /**
  * Keeps touches on the bars, panels, cards and sheets from reaching what is under them (the canvas,
@@ -416,7 +416,20 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (boneBar != null) BoneToolBar(s, vm, boneBar) { popover = null }
         // and the mesh tools while a mesh is
         val meshBar = remember(version) { if (parts.shows(EditorPart.MESH_BAR)) s.meshBar() else null }
-        if (meshBar != null) MeshToolBar(s, vm, meshBar) { popover = null }
+        if (meshBar != null) {
+            val content = toolBarContent(MESH_BAR_BUTTONS.toUInt())
+            val ts = scrollWithin(toolScroll, content, barH)
+            Window(0f, z.topBar, z.button, barH, onScroll = { d -> toolScroll = scrollWithin(ts + d, content, barH) }) {
+                MeshToolBar(s, vm, meshBar, ts, onBack = { popover = null }) { mode, middle ->
+                    // the add button opens its popover (and closes it), another mode closes it
+                    val opens = mode == io.github.artcraftandroid.tooncraft.core.MeshMode.ADD && popover != Popover.ADD_MESH
+                    popover = if (opens) Popover.ADD_MESH else null
+                    if (opens) anchor = Offset(sides.toolsX + z.button / 2f, middle)
+                }
+            }
+        }
+        // (the mesh let go of by other means takes its popover with it)
+        LaunchedEffect(meshBar == null) { if (meshBar == null && popover == Popover.ADD_MESH) popover = null }
         if (boneBar == null && meshBar == null) {
             // (the list, its icons and its height never change: asked for once)
             val toolList = remember { tools().map { it to toolIcon(it) } }
@@ -474,7 +487,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         // both open, they share the column: the layers part as tall as its rows, at most half
         // (left-handed, the panel takes no room for the tool options' tab)
-        val panelTop = z.topBar + if (labels && tools.tool.hasOptions() && !tools.resting && !sides.leftHanded) z.labelsTab else 0f
+        val options = tools.sliders || tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.FILL
+        val panelTop = z.topBar + if (labels && options && !tools.resting && !sides.leftHanded) z.labelsTab else 0f
         val panelShift = sides.panelX - (w - z.sideBar - z.panelWidth)
         val panelBottom = h - timelineH
         // the canvas moves to the middle of the room beside the docked panel (while it fits there)
@@ -728,6 +742,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
             Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
             Popover.LIQUIFY -> LiquifyPopover(s, vm, w, h, anchor.y) { popover = null }
+            Popover.ADD_MESH -> AddMeshPopover(s, vm, w, h, anchor.y) { popover = null }
             Popover.SCALING_MODES -> ScalingModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.RESIZING_FILTERS -> ResizingFilterList(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.SELECTION_MODES -> SelectionModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
@@ -765,6 +780,14 @@ fun EditorScreen(vm: CanvasViewModel) {
                         else -> io.github.artcraftandroid.tooncraft.core.WarpAnswer.CANCEL
                     },
                 )
+                vm.changed()
+            }
+        }
+        // Generate Mesh over a mesh with keyframes or bones bound to it: replace it?
+        val meshAsk = remember(version) { s.meshPrompt() }
+        if (meshAsk != null) {
+            Alert(w, h, meshAsk.title, meshAsk.message, listOf("Cancel" to false, meshAsk.confirm to true)) { choice ->
+                s.answerMeshPrompt(choice == 1)
                 vm.changed()
             }
         }
@@ -908,8 +931,9 @@ private fun TopBar(
         PathOptions(s, vm, w, onPathModes)
         return
     }
-    if (!tools.tool.hasOptions()) return
     val fill = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.FILL
+    // the brush tools' sliders (and the mesh tool's while it smudges), the fill tool's Threshold and More
+    if (!tools.sliders && !fill) return
     // narrow or wide (a screen wider than the reference's portrait): the core's sizes and gaps
     val bl = remember(w) { barLooks(w) }
     val sw = bl.sliderWidth
@@ -1012,10 +1036,6 @@ private fun TopBar(
         }
     }
 }
-
-/** Whether the tool shows options in the top bar: the brush tools' sliders, the fill tool's Threshold and More. */
-private fun io.github.artcraftandroid.tooncraft.core.Tool.hasOptions(): Boolean =
-    hasBrush() || this == io.github.artcraftandroid.tooncraft.core.Tool.FILL
 
 private fun io.github.artcraftandroid.tooncraft.core.Tool.hasBrush(): Boolean = when (this) {
     io.github.artcraftandroid.tooncraft.core.Tool.BRUSH,

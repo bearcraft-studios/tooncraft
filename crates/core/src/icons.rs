@@ -185,10 +185,11 @@ pub enum Icon {
     BoneBinding,
     /// The Bone Hierarchy page's rows.
     HierarchyArrow,
-    /// The mesh bar: add, cut, transform.
+    /// The mesh bar: add, cut, transform, smudge.
     MeshAdd,
     MeshCut,
     MeshTransform,
+    MeshSmudge,
     /// The smudge tool's Liquify button.
     Liquify,
     /// Liquify's modes: push, twirl right and left, pinch, expand, reconstruct.
@@ -393,7 +394,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_drawn_in_closed_outlines_inside_its_box() {
-        assert_eq!(drawn::ALL.len(), 190);
+        assert_eq!(drawn::ALL.len(), 191);
         for &icon in drawn::ALL {
             let shapes = icon_shapes(icon);
             assert!(!shapes.is_empty(), "{icon:?}");

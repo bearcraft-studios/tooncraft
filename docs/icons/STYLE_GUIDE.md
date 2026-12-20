@@ -237,6 +237,7 @@ The Add Effect page's group headers show the FolderBack drawing in the accent co
 | MeshAdd | The mesh with a plus at its lower right |
 | MeshCut | The mesh with a cross at its lower right |
 | MeshTransform | The mesh with a cross of four arrows at its lower right |
+| MeshSmudge | The mesh with a smear at its lower right: a blob drawn out into three tapering streaks |
 | Liquify | A block melting, three drips running off it |
 | LiquifyPush | An arrow pushing right, waves trailing behind it |
 | LiquifyTwirlRight | A spiral winding out clockwise to an arrow head |

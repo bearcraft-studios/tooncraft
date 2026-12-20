@@ -145,6 +145,9 @@ impl State {
     /// The brush outline to draw now, if any.
     pub(crate) fn brush_cursor(&self) -> Option<BrushCursor> {
         let tool = self.editor.tool();
+        if self.editor.mesh_smudge_active() {
+            return self.mesh_smudge_cursor();
+        }
         let switch = cursor_switch(tool)?;
         let density = self.editor.viewport().density.max(1e-3);
         let out = |(at, w, h, angle): (Vec2, f32, f32, f32), opacity: f32| {
@@ -187,6 +190,34 @@ impl State {
         let opacity = (HOVER_FADE * (1.0 - height)).clamp(0.0, 1.0);
         (opacity > 0.0).then_some(())?;
         Some(out(stamp(self, at, p, tilt, lean, MIN_HOVER_STAMP)?, opacity))
+    }
+}
+
+impl State {
+    /// The ring round what the mesh tool's smudge pushes: always while it pushes (there is no paint
+    /// to show where the brush is), and as a brush's while a pen hovers.
+    fn mesh_smudge_cursor(&self) -> Option<BrushCursor> {
+        let density = self.editor.viewport().density.max(1e-3);
+        let view = self.editor.shown_view();
+        let scale = (view.a * view.d - view.b * view.c).abs().sqrt();
+        let across = self.editor.brush_size_px() * scale / density;
+        let ring = |at: Vec2, opacity: f32| BrushCursor {
+            x: at.x / density,
+            y: at.y / density,
+            width: across,
+            height: across,
+            angle: 0.0,
+            opacity,
+            line: CURSOR_LINE,
+            outline: Vec::new(),
+        };
+        if self.editor.mesh_smudging() {
+            let (at, ..) = self.cursor.drawing?;
+            return Some(ring(at, 1.0));
+        }
+        let (at, height, ..) = self.cursor.hover.filter(|_| self.prefs.on(Pref::HoverPreview))?;
+        let opacity = (HOVER_FADE * (1.0 - height)).clamp(0.0, 1.0);
+        (opacity > 0.0).then(|| ring(at, opacity))
     }
 }
 

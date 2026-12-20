@@ -18,7 +18,7 @@ fn tick() -> f64 {
     })
 }
 
-const POPOVERS: [Popover; 29] = [
+const POPOVERS: [Popover; 30] = [
     Popover::Menu,
     Popover::Fps,
     Popover::Onion,
@@ -42,6 +42,7 @@ const POPOVERS: [Popover; 29] = [
     Popover::AddShape,
     Popover::PathMode,
     Popover::Liquify,
+    Popover::AddMesh,
     Popover::Hierarchy,
     Popover::CellMenu,
     Popover::CursorMenu,
@@ -3076,6 +3077,97 @@ fn left_handed_the_tools_popovers_open_left_of_the_tool_bar_on_the_screen_and_ta
             feed_at(&ctx, (w, h), click_at(mode), |ui| ui::editor(ui, &session, &mut state));
             let chosen = session.liquify_modes().into_iter().find(|m| m.chosen).map(|m| m.mode);
             assert_eq!(chosen, Some(1), "{w} {left_handed}: the second mode picked");
+        }
+    }
+}
+
+/// The mesh's bar: its add button opens Add Mesh's popover beside it and closes it again, another
+/// mode closes it, Generate Mesh takes a click and lays a mesh, and the fourth button brings the
+/// smudge with the top bar's Size and Strength sliders.
+#[test]
+fn the_mesh_bar_opens_generate_mesh_and_its_smudge_shows_the_sliders() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    for (w, h) in [(1440.0, 900.0), (1024.0, 768.0)] {
+        for left_handed in [false, true] {
+            let at = format!("{w} wide, left-handed {left_handed}");
+            let session = Session::new();
+            session.add_drawing();
+            let pref = tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::LeftHanded };
+            session.settings_toggle(pref, left_handed);
+            let mut state = UiState::default();
+            frames(&ctx, (w, h), 3, |ui| ui::editor(ui, &session, &mut state));
+            // a stroke across the page, to lay a mesh over
+            let page = session.canvas_size();
+            let map = session.view_map();
+            for (k, phase) in [tooncraft_core::Phase::Down, tooncraft_core::Phase::Move, tooncraft_core::Phase::Up]
+                .into_iter()
+                .enumerate()
+            {
+                let (x, y) = (page.width as f32 * (0.3 + 0.2 * k as f32), page.height as f32 * 0.5);
+                session.pointer(tooncraft_core::PointerEvent {
+                    id: 1,
+                    phase,
+                    kind: tooncraft_core::PointerKind::Pen,
+                    x: map[0] * x + map[2] * y + map[4],
+                    y: map[1] * x + map[3] * y + map[5],
+                    pressure: 1.0,
+                    radius: 0.0,
+                    tilt: 0.0,
+                    orientation: 0.0,
+                    time: 0.02 * k as f64,
+                });
+            }
+            session.add_effect(false, 123);
+            // the quick guide adding an effect brings, put away (it covers the bar)
+            for _ in 0..8 {
+                session.quick_guide_skip();
+            }
+            let sides = tooncraft_core::appearance::editor_sides(w, left_handed);
+            let button =
+                |i: f32| egui::pos2(sides.tools_x + chrome::SIDE_BAR / 2.0, chrome::TOP_BAR + (i + 0.5) * 50.0);
+            let click = |state: &mut UiState, p: egui::Pos2| {
+                feed_at(&ctx, (w, h), click_at(p), |ui| ui::editor(ui, &session, state));
+            };
+            click(&mut state, button(1.0));
+            assert_eq!(state.popover, Some(Popover::AddMesh), "{at}");
+            let l = session.mesh_popover_looks();
+            let shapes = painted(&ctx, (w, h), |ui| ui::editor(ui, &session, &mut state));
+            let card = rects_in(&shapes, ui::c(ui::theme().background3))
+                .into_iter()
+                .map(|(_, r)| r)
+                .find(|r| (r.width() - l.width).abs() < 0.5)
+                .unwrap_or_else(|| panic!("{at}: no card"));
+            assert!((card.height() - l.height).abs() < 0.5, "{at}: {card:?}");
+            assert!(card.left() >= 0.0 && card.right() <= w && card.top() >= chrome::TOP_BAR, "{at}: {card:?}");
+            let beside = if left_handed { sides.tools_x - 24.0 - card.right() } else { card.left() - 74.0 };
+            assert!(beside.abs() < 0.01, "{at}: {card:?} beside the bar");
+            // Generate Mesh, the last row of the card
+            assert!(session.mesh_gizmo().is_none_or(|g| g.points.is_empty()));
+            click(&mut state, egui::pos2(card.center().x, card.top() + 50.0 + 63.0 + 25.0));
+            let laid = session.mesh_gizmo().map_or(0, |g| g.points.len());
+            assert!(laid > 10, "{at}: {laid} points laid");
+            assert_eq!(state.popover, Some(Popover::AddMesh), "{at}: open for another spacing");
+            // the add button again closes it, and opens it; a click beside it closes it, and the next
+            // picks another mode
+            click(&mut state, button(1.0));
+            assert_eq!(state.popover, None, "{at}");
+            click(&mut state, button(1.0));
+            assert_eq!(state.popover, Some(Popover::AddMesh), "{at}");
+            click(&mut state, button(2.0));
+            assert_eq!(state.popover, None, "{at}");
+            click(&mut state, button(2.0));
+            assert_eq!(state.popover, None, "{at}");
+            assert!(session.mesh_bar().is_some_and(|b| b.cut) && !session.tool_state().sliders, "{at}");
+            // the smudge, and its size slider
+            click(&mut state, button(4.0));
+            assert!(session.mesh_bar().is_some_and(|b| b.smudge) && session.tool_state().sliders, "{at}");
+            let bar = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, chrome::TOP_BAR));
+            let (size, _) = ui::option_rects(bar, tooncraft_core::Tool::Mesh);
+            let before = session.tool_state().size;
+            click(&mut state, egui::pos2(size.left() + size.width() * 0.8, size.center().y));
+            let after = session.tool_state().size;
+            assert!(after > 0.6 && after > before, "{at}: {before} to {after}");
         }
     }
 }

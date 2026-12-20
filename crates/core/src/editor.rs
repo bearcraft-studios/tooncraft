@@ -114,7 +114,7 @@ pub use keys::{
 };
 pub use liquify::LiquifyModeRow;
 pub use masks::MaskMenu;
-pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode};
+pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode, MeshPrompt};
 pub use path_tool::{PathMode, PathStyle, PointGizmo};
 pub use reorder::{DragPreview, LayerList, ListDragView, SwipeButton, SwipeOutcome, SwipeView};
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
@@ -2075,10 +2075,14 @@ impl Editor {
         self.library.find(id).and_then(|(c, b)| self.library.get(c, b)).unwrap_or(&self.fallback)
     }
 
-    /// The size slider (0..1); while the smudge tool liquifies, Liquify's own.
+    /// The size slider (0..1); while the smudge tool liquifies, Liquify's own, and the mesh tool's
+    /// while it smudges.
     pub fn brush_size(&self) -> f32 {
         if self.liquify_active() {
             return self.lq.size;
+        }
+        if self.mesh_smudge_active() {
+            return self.mt.size;
         }
         self.tool_brush().size
     }
@@ -2088,12 +2092,18 @@ impl Editor {
         if self.liquify_active() {
             return self.liquify_size_px();
         }
+        if self.mesh_smudge_active() {
+            return self.mesh_smudge_px();
+        }
         self.brush().size_px(self.brush_size())
     }
 
     pub fn brush_strength(&self) -> f32 {
         if self.liquify_active() {
             return self.lq.strength;
+        }
+        if self.mesh_smudge_active() {
+            return self.mt.strength;
         }
         self.tool_brush().strength
     }
@@ -2105,6 +2115,8 @@ impl Editor {
         }
         if self.liquify_active() {
             self.lq.size = v.clamp(0.0, 1.0);
+        } else if self.mesh_smudge_active() {
+            self.mt.size = v.clamp(0.0, 1.0);
         } else if let Some(t) = self.tool_brush_mut() {
             t.size = v.clamp(0.0, 1.0);
         }
@@ -2115,7 +2127,13 @@ impl Editor {
         if !px.is_finite() {
             return;
         }
-        let v = if self.liquify_active() { self.liquify_slider_for_px(px) } else { self.brush().slider_for_px(px) };
+        let v = if self.liquify_active() {
+            self.liquify_slider_for_px(px)
+        } else if self.mesh_smudge_active() {
+            self.mesh_slider_for_px(px)
+        } else {
+            self.brush().slider_for_px(px)
+        };
         self.set_brush_size(v);
     }
 
@@ -2126,6 +2144,8 @@ impl Editor {
         }
         if self.liquify_active() {
             self.lq.strength = v.clamp(0.0, 1.0);
+        } else if self.mesh_smudge_active() {
+            self.mt.strength = v.clamp(0.0, 1.0);
         } else if let Some(t) = self.tool_brush_mut() {
             t.strength = v.clamp(0.0, 1.0);
         }
@@ -2167,6 +2187,9 @@ impl Editor {
             snapping: self.transform_snapping(),
             nearest: self.resizing_filter().nearest(),
             mesh_mode: self.mt.mode.raw(),
+            mesh_size: self.mt.size,
+            mesh_strength: self.mt.strength,
+            mesh_spacing: self.mt.spacing,
             brushes: self.tool_brushes.each_ref().map(ToolBrush::infos),
             collections: self.tool_brushes.each_ref().map(|t| t.collection.clone()),
         }
@@ -2184,6 +2207,7 @@ impl Editor {
         let filter = if p.nearest { tooncraft_engine::lift::ResizingFilter::Nearest } else { Default::default() };
         self.set_resizing_filter(filter);
         self.mt.mode = mesh_tool::MeshMode::from_raw(p.mesh_mode);
+        self.set_mesh_prefs(p.mesh_size, p.mesh_strength, p.mesh_spacing);
         for ((t, infos), collection) in self.tool_brushes.iter_mut().zip(&p.brushes).zip(&p.collections) {
             t.collection.clone_from(collection);
             t.others = infos.clone();
@@ -3297,7 +3321,7 @@ impl Editor {
             Tool::Path => return self.path_begin(at),
             Tool::Text => return self.text_begin(at),
             Tool::Bone => return self.bone_begin(at),
-            Tool::Mesh => return self.mesh_begin(at),
+            Tool::Mesh => return self.mesh_begin(at, pressure),
         };
         let first = self.view.screen_to_canvas(at);
         if !self.begin_paint_stroke(mode, first) {
@@ -3652,7 +3676,7 @@ impl Editor {
             return;
         }
         if self.mesh_pressing() {
-            self.mesh_to(at);
+            self.mesh_to(at, pressure);
             return;
         }
         if self.text_pressing() {
@@ -4163,6 +4187,7 @@ impl Editor {
             || self.selection_drawing()
             || self.path_pressing()
             || self.bone_pressing()
+            || self.mesh_smudging()
     }
 
     // ---- the fill tool ----

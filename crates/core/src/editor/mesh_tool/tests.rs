@@ -509,3 +509,5 @@ fn a_mesh_keyed_on_two_frames_shows_its_picture_whole_between_them() {
     assert_eq!((holes, strays), (0, 0), "pixels not solid inside the block, and painted outside it");
     assert!(shown_at(&mut e, 2) == got, "frame 2: another picture when drawn again");
 }
+
+mod made;

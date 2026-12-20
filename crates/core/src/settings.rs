@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::effects::mesh;
 use tooncraft_engine::fill::{FillBlend, FillSettings, VectorFillMode};
 
 use crate::keys::Keymap;
@@ -561,8 +562,9 @@ pub struct AppSettings {
 
 /// The editor's state kept between runs: the tool in hand, both colours, the transform tool's
 /// snapping and Resizing Filter (Nearest Neighbor, else Bilinear), the mesh tool's mode (0 add, 1
-/// cut, 2 transform), and each brush tool's (brush, eraser, smudge) brushes' own size and
-/// strength sliders, by brush id.
+/// cut, 2 transform, 3 smudge), its smudge's size and strength sliders and its Point Spacing (1:
+/// 100 %), and each brush tool's (brush, eraser, smudge) brushes' own size and strength sliders, by
+/// brush id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorPrefs {
     pub tool: crate::editor::Tool,
@@ -571,6 +573,9 @@ pub struct EditorPrefs {
     pub snapping: bool,
     pub nearest: bool,
     pub mesh_mode: u32,
+    pub mesh_size: f32,
+    pub mesh_strength: f32,
+    pub mesh_spacing: f32,
     pub brushes: [BTreeMap<String, (f32, f32)>; 3],
     /// The collection each brush tool's library shows (ids; brush, eraser, smudge).
     pub collections: [Option<String>; 3],
@@ -585,6 +590,9 @@ impl Default for EditorPrefs {
             snapping: true,
             nearest: false,
             mesh_mode: 0,
+            mesh_size: crate::editor::mesh_tool::DEFAULT_SMUDGE_SLIDER,
+            mesh_strength: mesh::smudge::DEFAULT_STRENGTH,
+            mesh_spacing: mesh::generate::DEFAULT_SHARE,
             brushes: Default::default(),
             collections: Default::default(),
         }
@@ -633,7 +641,15 @@ impl EditorPrefs {
         e.secondary = colour_from(v.get("secondaryColor")).unwrap_or(e.secondary);
         e.snapping = v.get("snapping").and_then(Value::as_bool).unwrap_or(e.snapping);
         e.nearest = v.get("resizingFilter").and_then(Value::as_i64).is_some_and(|f| f == 0);
-        e.mesh_mode = v.get("meshMode").and_then(Value::as_u64).filter(|m| *m <= 2).map_or(0, |m| m as u32);
+        e.mesh_mode = v.get("meshMode").and_then(Value::as_u64).filter(|m| *m <= 3).map_or(0, |m| m as u32);
+        let number = |k: &str, lo: f32, hi: f32, plain: f32| {
+            let x = v.get(k).and_then(Value::as_f64).map(|x| x as f32).filter(|x| x.is_finite());
+            x.map_or(plain, |x| x.clamp(lo, hi))
+        };
+        e.mesh_size = number("meshSmudgeSize", 0.0, 1.0, e.mesh_size);
+        e.mesh_strength = number("meshSmudgeStrength", 0.0, 1.0, e.mesh_strength);
+        let (least, most) = (mesh::generate::LEAST_SHARE, mesh::generate::MOST_SHARE);
+        e.mesh_spacing = number("meshPointSpacing", least, most, e.mesh_spacing);
         let keys = ["brush", "eraser", "smudge"];
         for (slot, key) in e.brushes.iter_mut().zip(keys) {
             let Some(list) = v.get("brushInfo").and_then(|b| b.get(key)).and_then(Value::as_object) else { continue };
@@ -666,6 +682,9 @@ impl EditorPrefs {
             "snapping": self.snapping,
             "resizingFilter": if self.nearest { 0 } else { 1 },
             "meshMode": self.mesh_mode,
+            "meshSmudgeSize": self.mesh_size,
+            "meshSmudgeStrength": self.mesh_strength,
+            "meshPointSpacing": self.mesh_spacing,
             "brushInfo": {"brush": infos(brush), "eraser": infos(eraser), "smudge": infos(smudge)},
             "brushCollection": {
                 "brush": collection(c_brush),
@@ -965,7 +984,9 @@ mod tests {
         changed.editor.colour = Rgba::new(0.25, 0.5, 1.0, 1.0);
         changed.editor.snapping = false;
         changed.editor.nearest = true;
-        changed.editor.mesh_mode = 2;
+        changed.editor.mesh_mode = 3;
+        (changed.editor.mesh_size, changed.editor.mesh_strength) = (0.625, 0.25);
+        changed.editor.mesh_spacing = 2.5;
         changed.editor.brushes[1].insert("eraser-id".into(), (0.25, 0.75));
         let back = AppSettings::from_json(&changed.to_json());
         assert_eq!(back, changed);

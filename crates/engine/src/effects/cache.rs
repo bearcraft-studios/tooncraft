@@ -1227,6 +1227,25 @@ impl EffectCache {
     }
 }
 
+/// What `items` show laid together for a group lying on the canvas `size` by `space` (in its own
+/// space where it has one), `effects` run over it; and the map from that picture into the group's
+/// space.
+fn laid_in_space(
+    items: &[Layered<Shown<'_>>],
+    space: Affine,
+    size: (u32, u32),
+    effects: Vec<EffectKind>,
+    cap: u32,
+) -> Option<(Raster, Affine)> {
+    let own = OwnSpace::of(space, items, size);
+    let (to, at) = OwnSpace::laying(own.as_ref(), size);
+    let onto = OwnSpace::onto_picture(own.as_ref(), space);
+    let linear = own.map_or(IDENTITY, |o| [o.back.a, o.back.b, o.back.c, o.back.d]);
+    let laid = laid_out_at(items, to, at);
+    let picture = render::apply(&laid, &laid_by(effects, onto), cap, linear).unwrap_or(laid);
+    Some((picture, onto.inverse()?))
+}
+
 /// `effects` with the points of the meshes among them taken by `m` (from the space they are kept in
 /// onto the picture the effects run over): the only effects that name places of the picture.
 fn laid_by(effects: Vec<EffectKind>, m: Affine) -> Vec<EffectKind> {
@@ -1238,6 +1257,76 @@ fn laid_at(kind: EffectKind, m: Affine) -> EffectKind {
     match kind {
         EffectKind::Mesh(mesh) if !is_identity(m) => EffectKind::Mesh(mesh.mapped(m)),
         kind => kind,
+    }
+}
+
+impl EffectCache {
+    /// What effect `effect` of `host` (a drawing layer, a group of layers, a row or a group of rows
+    /// of `clip`) runs over at scene frame `frame`: the layer's picture, or what the group or row
+    /// holds laid together as it shows, with the host's effects before that one run over it; and
+    /// the map from the picture's pixels into the host's own space (where a mesh's points are
+    /// kept). None where it shows nothing there.
+    pub fn runs_over(
+        &self,
+        clip: &Clip,
+        frame: u32,
+        cap: u32,
+        ids: &FileIds,
+        (host, effect): (Id, Id),
+    ) -> Option<(Raster, Affine)> {
+        let times = clip.row_times(frame);
+        let before = |list: &[Effect], frame: i64| {
+            let k = list.iter().position(|e| e.id == effect).unwrap_or(0);
+            drawn_at(list.get(..k).unwrap_or_default(), frame)
+        };
+        // the pictures of what a group or a row holds, made as they show (this cache left as it is)
+        let shown = || {
+            let mut cache = self.clone();
+            cache.update(clip, frame, cap, ids);
+            cache
+        };
+        for (r, (row, time)) in clip.layers.iter().zip(&times).enumerate() {
+            let Some(time) = time.as_ref() else { continue };
+            if row.id == host && row.is_group() {
+                let inside = r + 1..block_end(&clip.layers, r);
+                let rows = clip.layers.get(inside.clone()).unwrap_or_default();
+                let size = rows.iter().flat_map(|r| &r.drawings).find_map(|d| d.layers.first()).map(canvas)?;
+                let effects = before(&row.effects, i64::from(time.frame) - 1);
+                let cache = shown();
+                let items = cache.rows_shown(clip, frame, inside);
+                return laid_in_space(&items, row.group_matrix_in(time, true), size, effects, cap);
+            }
+            let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
+            let size = d.layers.first().map_or((1, 1), canvas);
+            let at = (time, clip.fps);
+            if row.id == host {
+                let effects = before(&row.effects, i64::from(time.frame) - 1);
+                let cache = shown();
+                let items = cache.layers_shown(row, d, at, 0..d.layers.len());
+                // (a row's effects always work on the canvas)
+                let space = row.space_at(time, true);
+                let laid = laid_out_at(&items, Affine::IDENTITY, size);
+                let picture = render::apply(&laid, &laid_by(effects, space), cap, IDENTITY).unwrap_or(laid);
+                return Some((picture, space.inverse()?));
+            }
+            let Some((i, l)) = d.layers.iter().enumerate().find(|(_, l)| l.id == host) else { continue };
+            let local = i64::from(time.frame) - i64::from(d.start);
+            let effects = before(&l.effects, local);
+            if l.is_group() {
+                let cache = shown();
+                let items = cache.layers_shown(row, d, at, i + 1..block_end(&d.layers, i));
+                let space = cache.world(row, l, time, local, clip.fps, true);
+                return laid_in_space(&items, space, size, effects, cap);
+            }
+            // (a symbol whose clip's paper fills everything round it: over that paper, as it shows)
+            let papered =
+                l.symbol.as_ref().and_then(|u| u.fills.as_ref()).map(|p| crate::symbol::over_paper(&l.pixels, p));
+            let own = papered.as_ref().unwrap_or(&l.pixels);
+            let m = self.world(row, l, time, local, clip.fps, true);
+            let made = render::apply(own, &effects, cap, [m.a, m.b, m.c, m.d]);
+            return Some((made.unwrap_or_else(|| own.clone()), Affine::IDENTITY));
+        }
+        None
     }
 }
 
@@ -1871,24 +1960,28 @@ mod tests {
             for rows in [false, true] {
                 let mut p = Project::new("t", 120, 120, 24);
                 let mesh_id = p.new_id();
-                if rows {
+                let g = if rows {
                     let mut g = p.new_row_group("G");
                     g.transform = transform;
                     let mut r = p.new_animation_layer("A");
                     r.depth = 1;
                     r.drawings[0].layers[0].pixels.paste(30, 30, 20, 20, &[255; 1600]);
+                    let id = g.id;
                     p.scenes[0].layers = vec![g, r];
                     p.scenes[0].settle_groups();
+                    id
                 } else {
                     let mut g = p.new_layer_group("G");
                     g.transform = transform;
                     let mut l = p.new_drawing_layer("Block");
                     l.depth = 1;
                     l.pixels.paste(30, 30, 20, 20, &[255; 1600]);
+                    let id = g.id;
                     let d = &mut p.scenes[0].layers[0].drawings[0];
                     d.layers = vec![g, l];
                     d.settle_groups();
-                }
+                    id
+                };
                 let mut mesh = Mesh { points: points.to_vec(), ..Mesh::default() };
                 mesh.triangulate();
                 let set = |p: &mut Project, mesh: Option<&Mesh>| {
@@ -1925,7 +2018,40 @@ mod tests {
                 let off = meshed.iter().zip(&plain).filter(|(a, b)| a != b).count();
                 println!("a group {what} (of rows: {rows}): {off} of {count} pixels differ under a mesh at rest");
                 assert!(off <= count / 20, "{what}, rows {rows}: {off} of {count}");
+                // what the mesh runs over: the block, in the group's own space
+                let (picture, to_own) =
+                    EffectCache::default().runs_over(&p.scenes[0], 1, 2048, &FileIds::default(), (g, mesh_id)).unwrap();
+                let held = picture.content_bounds();
+                let (a, b) = (
+                    to_own.apply(Vec2::new(held.x0 as f32, held.y0 as f32)),
+                    to_own.apply(Vec2::new(held.x1 as f32, held.y1 as f32)),
+                );
+                let near = |p: Vec2, x: f32| (p.x - x).abs() < 1.1 && (p.y - x).abs() < 1.1;
+                assert!(near(a, 30.0) && near(b, 50.0), "{what}, rows {rows}: {a:?} {b:?}");
             }
         }
+    }
+
+    /// What an effect runs over is the layer as its effects before it leave it, not those after.
+    #[test]
+    fn an_effect_runs_over_what_those_before_it_make() {
+        let mut p = Project::new("t", 64, 64, 24);
+        let (first, second) = (red_stroke(&mut p), red_stroke(&mut p));
+        let mesh = Effect::new(p.new_id(), effects::MESH);
+        let id = mesh.id;
+        let l = &mut p.scenes[0].layers[0].drawings[0].layers[0];
+        l.pixels.paste(20, 20, 10, 10, &[255; 400]);
+        l.effects = vec![first, mesh, second];
+        let host = l.id;
+        let over = |effect: Id| {
+            let cache = EffectCache::default();
+            let (r, m) = cache.runs_over(&p.scenes[0], 1, 2048, &FileIds::default(), (host, effect)).unwrap();
+            assert!(is_identity(m));
+            r.content_bounds()
+        };
+        // the stroke before it, 2 px round the block; the one after it not
+        assert_eq!(over(id), IRect::new(18, 18, 32, 32));
+        assert_eq!(over(p.scenes[0].layers[0].drawings[0].layers[0].effects[0].id), IRect::new(20, 20, 30, 30));
+        assert!(EffectCache::default().runs_over(&p.scenes[0], 1, 2048, &FileIds::default(), (0, id)).is_none());
     }
 }

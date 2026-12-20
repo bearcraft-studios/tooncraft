@@ -2,6 +2,8 @@
 //! a channel of values at frames (counted from 0 at the drawing's first frame), each key with the
 //! curve that carries the value on to the next key.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value};
 
 use crate::colour::Rgba;
@@ -305,6 +307,24 @@ impl Keyframes {
         self.channels.iter().find(|c| c.id == id && !c.keys.is_empty())
     }
 
+    /// The channels `ids` name that have keys, in the order named. (Many are found at once: a mesh
+    /// keyed at hundreds of points has two channels for each.)
+    pub fn channels_of(&self, ids: &[String]) -> Vec<&Channel> {
+        if ids.len() < 16 {
+            return ids.iter().filter_map(|id| self.channel(id)).collect();
+        }
+        let mut by_id: HashMap<&str, &Channel> = HashMap::with_capacity(self.channels.len());
+        for c in self.channels.iter().filter(|c| !c.keys.is_empty()) {
+            by_id.entry(c.id.as_str()).or_insert(c);
+        }
+        ids.iter().filter_map(|id| by_id.get(id.as_str()).copied()).collect()
+    }
+
+    /// The frames of every key of the channels `ids` name, channel by channel.
+    pub fn frames_of(&self, ids: &[String]) -> Vec<i64> {
+        self.channels_of(ids).into_iter().flat_map(|c| c.keys.iter().map(|k| k.frame)).collect()
+    }
+
     /// Every key moved `by` frames.
     pub fn shift(&mut self, by: i64) {
         for k in self.channels.iter_mut().flat_map(|c| c.keys.iter_mut()) {
@@ -412,6 +432,27 @@ mod tests {
 
     fn linear() -> Easing {
         Easing::new(EaseKind::Linear)
+    }
+
+    #[test]
+    fn many_channels_are_found_at_once_as_one_by_one() {
+        let mut k = Keyframes::default();
+        for i in 0..60i64 {
+            let c = k.channel_mut(&format!("cx,{i}"), FLOAT).unwrap();
+            // every third without keys
+            if i % 3 != 0 {
+                c.set(i, KeyValue::Float(i as f32), &linear());
+                c.set(i + 100, KeyValue::Float(0.0), &linear());
+            }
+        }
+        for n in [3, 70] {
+            let ids: Vec<String> = (0..n).rev().map(|i| format!("cx,{i}")).collect();
+            let one: Vec<&Channel> = ids.iter().filter_map(|id| k.channel(id)).collect();
+            assert_eq!(k.channels_of(&ids), one, "{n}");
+            let frames: Vec<i64> = one.iter().flat_map(|c| c.keys.iter().map(|k| k.frame)).collect();
+            assert_eq!(k.frames_of(&ids), frames, "{n}");
+            assert!(!frames.is_empty());
+        }
     }
 
     fn floats(pairs: &[(i64, f32)], easing: &Easing) -> Channel {

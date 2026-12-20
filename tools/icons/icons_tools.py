@@ -242,6 +242,18 @@ def mesh_transform(w):
     return knock(mesh(w), U(*marks), gap=1.2)
 
 
+@icon('MeshSmudge', idea='the mesh with a smear at its lower right: a blob drawn out into three tapering streaks')
+def mesh_smudge(w):
+    c = (20.8, 15.0)
+    smear = [disc(c[0], c[1], 2.9)]
+    for off, length, r0 in ((-1.9, 6.0, 0.95), (0.0, 8.2, 1.15), (1.9, 6.6, 0.95)):
+        a = pt(c[0], c[1], off, 45)
+        b = pt(a[0], a[1], length, 135)
+        smear.append(taper(a, b, r0, 0.45))
+    # (the corner under the smear left out: what would show of it reads as a second blob)
+    return knock(cut(mesh(w), disc(20, 20, 3.0)), U(*smear), gap=1.2)
+
+
 @icon('Liquify', idea='a block melting, three drips running off it')
 def liquify(w):
     block = rbox(3, 3, 21, 11, 1.8)

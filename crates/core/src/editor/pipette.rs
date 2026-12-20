@@ -134,8 +134,8 @@ impl Editor {
     }
 
     /// Whether a long press may take the pipette up now (the press under way holds none of the
-    /// tool's handles, Liquify isn't in use, and the crop tool isn't in hand: its presses are its
-    /// rectangle's).
+    /// tool's handles, neither Liquify nor the mesh's smudge is in use, and the crop tool isn't in
+    /// hand: its presses are its rectangle's).
     pub fn long_press_allowed(&self) -> bool {
         // (a mesh's point held, as the transform tool's handles: a slow drag of it is a drag)
         if self.cropping() || self.guide_pressing() || self.gradient_pressed() || self.mesh_point_held() {
@@ -144,6 +144,8 @@ impl Editor {
         match self.tool {
             Tool::Pipette => false,
             Tool::Smudge => !self.liquify_active(),
+            // (the mesh's smudge held still is a brush at rest)
+            Tool::Mesh => !self.mesh_smudge_active(),
             Tool::Pointer => !self.transform_pressing(),
             Tool::Path => !self.path_pressing(),
             // (a bone held, as a mesh's point: a slow drag of it is a drag)

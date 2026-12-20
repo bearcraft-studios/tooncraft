@@ -65,6 +65,7 @@ impl MeshMode {
             MeshMode::Add => "Add Mesh Tool",
             MeshMode::Cut => "Cut Mesh Tool",
             MeshMode::Transform => "Transform Mesh Tool",
+            MeshMode::Smudge => "Smudge Mesh Tool",
         }
     }
 }
@@ -220,9 +221,8 @@ mod tests {
         // every tool's name, and the bone and mesh modes' words
         let modes: Vec<&str> = [BoneMode::Add, BoneMode::Transform].map(BoneMode::banner).into_iter().collect();
         assert_eq!(modes, ["Add Bones Tool", "Transform Bones Tool"]);
-        let modes: Vec<&str> =
-            [MeshMode::Add, MeshMode::Cut, MeshMode::Transform].map(MeshMode::banner).into_iter().collect();
-        assert_eq!(modes, ["Add Mesh Tool", "Cut Mesh Tool", "Transform Mesh Tool"]);
+        let modes: Vec<&str> = MeshMode::ALL.map(MeshMode::banner).into_iter().collect();
+        assert_eq!(modes, ["Add Mesh Tool", "Cut Mesh Tool", "Transform Mesh Tool", "Smudge Mesh Tool"]);
         let names: Vec<&str> = Tool::ALL.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["Transform", "Selection", "Brush", "Eraser", "Smudge", "Fill", "Pipette", "Text", "Path"]);
     }

@@ -168,6 +168,9 @@ pub enum EffectControl {
     LiquifyFilter,
     LiquifyIntensity,
     LiquifyReset,
+    /// The mesh tool's add popover's (see `mesh_tool`): Point Spacing and Generate Mesh.
+    MeshSpacing,
+    MeshGenerate,
     /// The Crop card's rectangle (whole pixels) and buttons, while cropping.
     CropX,
     CropY,
@@ -923,7 +926,7 @@ impl Editor {
 
     /// Row `control` of settings card `id`, wherever it shows: the selected effect's cards (of the
     /// selected row's when `row`), the camera's, a path or text layer's, the Edit Guides and crop
-    /// pages' and the Liquify popover's. None when no card shown has it.
+    /// pages', the Liquify popover's and the mesh tool's. None when no card shown has it.
     pub fn card_row(&self, row: bool, id: Id, control: EffectControl) -> Option<EffectRow> {
         let mut cards = self.effect_cards(row);
         cards.extend(self.camera_cards());
@@ -934,6 +937,9 @@ impl Editor {
         cards.extend(self.paper_cards());
         if self.liquify_shown() {
             cards.push(self.liquify_card());
+        }
+        if self.mesh_bar().is_some() {
+            cards.push(self.mesh_card());
         }
         cards.into_iter().filter(|c| c.id == id).flat_map(|c| c.rows).find(|r| r.control == control)
     }
@@ -946,6 +952,9 @@ impl Editor {
         }
         if super::liquify::is_liquify_control(control) {
             return self.set_liquify_number(control, value);
+        }
+        if super::mesh_tool::is_mesh_control(control) {
+            return self.set_mesh_number(control, value);
         }
         if super::guides::is_guide_control(control) {
             return self.set_guide_number(control, value);
@@ -1063,6 +1072,9 @@ impl Editor {
         }
         if super::liquify::is_liquify_control(control) {
             return self.press_liquify_button(control);
+        }
+        if super::mesh_tool::is_mesh_control(control) {
+            return self.press_mesh_button(control);
         }
         if super::guides::is_guide_control(control) {
             return self.press_guide_button(control);

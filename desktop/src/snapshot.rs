@@ -516,6 +516,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     bone_cards_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     bone_bindings_scene(&session, &mut state, scene, (pw as f32, ph as f32));
     warp_mesh_scene(&session, scene, w, (pw as f32, ph as f32));
+    made_mesh_scene(&session, &mut state, scene, (w, h), scale);
     effect_rows_scene(&session, &mut state, scene, h, (pw as f32, ph as f32));
     keyframes_all_scene(&session, scene, h, (pw as f32, ph as f32));
     let typed = text_scene(&session, scene, (pw as f32, ph as f32));
@@ -2386,6 +2387,132 @@ fn warp_mesh_scene(session: &Session, scene: &str, w: f32, (pw, ph): (f32, f32))
             session.select_effect(Some(id));
         }
         _ => {}
+    }
+}
+
+/// Generate Mesh and the mesh's smudge over a head of hair drawn in thick strokes: `made-mesh-before`
+/// (a Mesh effect added, its add button's popover open at 67 %), `made-mesh` (Generate Mesh
+/// pressed), `made-mesh-coarse` (at 200 %), `made-mesh-ring` (over a ring and a thin line, at 50 %),
+/// `smudge-mesh-before` (the smudge in hand over the mesh), `smudge-mesh` (the hair's tips blown to
+/// the right, a stroke each, the last still down with its ring) and `smudge-mesh-plain` (the same with
+/// the mesh put down).
+fn made_mesh_scene(session: &Session, state: &mut UiState, scene: &str, (w, h): (f32, f32), scale: f32) {
+    use tooncraft_core::MeshMode;
+    use tooncraft_core::editor::EffectControl;
+    if !(scene.starts_with("made-mesh") || scene.starts_with("smudge-mesh")) {
+        return;
+    }
+    // the canvas's room as it is once the timeline holds the drawing (it isn't fitted anew while the
+    // pen is down)
+    let (side, top) = (tooncraft_core::chrome::SIDE_BAR * scale, tooncraft_core::chrome::TOP_BAR * scale);
+    let bottom = tooncraft_core::chrome::timeline_height(2, true) * scale;
+    session.set_viewport(w * scale, h * scale, scale, side, top, side, bottom);
+    let size = session.canvas_size();
+    let (cw, ch) = (size.width as f32, size.height as f32);
+    let clock = std::cell::Cell::new(0.0f64);
+    // a pen at a place of the page (shares of it), a frame of the display after the last
+    let pen = |phase, (x, y): (f32, f32)| {
+        let m = session.view_map();
+        let [a, b, c, d, e, f] = m.as_slice() else { return };
+        let (x, y) = (x * cw, y * ch);
+        clock.set(clock.get() + 0.016);
+        session.pointer(PointerEvent {
+            id: 1,
+            phase,
+            kind: PointerKind::Pen,
+            x: a * x + c * y + e,
+            y: b * x + d * y + f,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time: clock.get(),
+        });
+    };
+    // a bend from a by b to c, in 24 steps; `lift` false leaves the pen down
+    let curve = |a: (f32, f32), b: (f32, f32), c: (f32, f32), lift: bool| {
+        pen(Phase::Down, a);
+        for k in 1..=24 {
+            let t = k as f32 / 24.0;
+            let mix = |a: f32, b: f32, c: f32| (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c;
+            pen(Phase::Move, (mix(a.0, b.0, c.0), mix(a.1, b.1, c.1)));
+        }
+        if lift {
+            pen(Phase::Up, c);
+        }
+    };
+    session.tap_tool(tooncraft_core::Tool::Brush);
+    // the size slider where it gives `px` pixels
+    let sized = |px: f32| {
+        let at = |t: f32| {
+            session.set_brush_size(t);
+            session.tool_state().size_px
+        };
+        let (least, most) = (at(0.0), at(1.0));
+        session.set_brush_size((px - least) / (most - least).max(1.0));
+    };
+    if scene == "made-mesh-ring" {
+        session.set_colour(0x2B_6C_E5);
+        sized(110.0);
+        let round = |t: f32| {
+            let a = t * std::f32::consts::TAU;
+            (0.36 + 0.16 * a.cos(), 0.5 + 0.16 * cw / ch * a.sin())
+        };
+        pen(Phase::Down, round(0.0));
+        for k in 1..=72 {
+            pen(Phase::Move, round(k as f32 / 72.0));
+        }
+        pen(Phase::Up, round(1.0));
+        sized(5.0);
+        curve((0.62, 0.85), (0.7, 0.1), (0.92, 0.35), true);
+    } else {
+        // the locks of hair, behind, then the head
+        sized(90.0);
+        for (k, colour) in [0x7A_2E_B8, 0x8F_3F_D1, 0x6A_25_A3, 0x9B_4D_DD, 0x7A_2E_B8].into_iter().enumerate() {
+            session.set_colour(colour);
+            let x = 0.40 + 0.05 * k as f32;
+            let out = (k as f32 - 2.0) * 0.055;
+            curve((x, 0.22), (x + out * 1.6, 0.5), (x + out * 0.9, 0.86), true);
+        }
+        session.set_colour(0xF3_C9_A5);
+        sized(220.0);
+        curve((0.46, 0.3), (0.5, 0.26), (0.54, 0.3), true);
+        curve((0.54, 0.36), (0.5, 0.42), (0.46, 0.36), true);
+    }
+    session.add_effect(false, 123);
+    // the quick guide adding an effect brings, put away
+    session.quick_guide_skip();
+    let id = session.mesh_card().id;
+    let share = match scene {
+        "made-mesh-coarse" => 2.0,
+        "made-mesh-ring" => 0.5,
+        _ => 0.67,
+    };
+    session.set_effect_number(false, id, EffectControl::MeshSpacing, share);
+    if scene.starts_with("made-mesh") {
+        state.popover = Some(crate::ui::Popover::AddMesh);
+        // the add button: the second of the mesh's bar
+        state.popover_anchor = egui::pos2(25.0, tooncraft_core::chrome::TOP_BAR + 1.5 * 50.0);
+        if scene != "made-mesh-before" {
+            session.press_effect_button(false, id, EffectControl::MeshGenerate);
+        }
+        return;
+    }
+    session.press_effect_button(false, id, EffectControl::MeshGenerate);
+    session.pick_mesh_mode(MeshMode::Smudge);
+    sized(460.0);
+    if scene == "smudge-mesh-before" {
+        return;
+    }
+    for k in (0..5).rev() {
+        // where the lock's tip is
+        let x = 0.40 + 0.05 * k as f32 + (k as f32 - 2.0) * 0.055 * 0.9;
+        let last = k == 0 && scene == "smudge-mesh";
+        curve((x - 0.01, 0.84), (x + 0.035, 0.84), (x + 0.07, 0.76), !last);
+    }
+    if scene == "smudge-mesh-plain" {
+        session.mesh_back();
+        session.select_effect(None);
     }
 }
 

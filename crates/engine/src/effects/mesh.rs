@@ -6,12 +6,21 @@
 //! triangulation of the resting points lays them, less those cut away) and the triangles cut away
 //! (each as its point numbers in rising order). Point `i` shows where its keys `cx,i` and `cy,i`
 //! put it, else where it rests. Only the triangles are drawn: what lies outside them is left out.
+//!
+//! [`generate`] makes a mesh by itself over what a picture shows, and [`smudge`] pushes a mesh's
+//! points under a brush.
+
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+use crate::easing::Easing;
 use crate::geom::{Affine, Vec2};
-use crate::keyframes::Keyframes;
+use crate::keyframes::{Channel, FLOAT, KeyValue, Keyframes};
 use crate::projfile::json::{get, number};
+
+pub mod generate;
+pub mod smudge;
 
 /// The most points a mesh is triangulated with (the rest are left out of it).
 pub const MOST_POINTS: usize = 65_535;
@@ -63,13 +72,22 @@ pub fn pack(t: Triangle) -> u64 {
     a + (b << 8) + (c << 16)
 }
 
+/// The most points a mesh has whose cut triangles all pack whole.
+const PACKED_POINTS: usize = 256;
+
+/// Whether cut triangle `t` comes back whole from its packed number.
+fn packs(t: &Triangle) -> bool {
+    t.iter().all(|i| (*i as usize) < PACKED_POINTS)
+}
+
 /// A cut triangle from the file's number: its three lowest bytes, in rising order.
 pub fn unpack(v: u64) -> Triangle {
     sorted([(v & 0xFF) as u32, ((v >> 8) & 0xFF) as u32, ((v >> 16) & 0xFF) as u32])
 }
 
 impl Mesh {
-    /// The mesh a record holds (`cp`, `i`, `dT`), each missing list empty.
+    /// The mesh a record holds (`cp`, `i`, `dT`), each missing list empty. With more points than
+    /// `dT` can name, the triangles cut away are found from those it keeps instead.
     pub fn read(v: &Value) -> Mesh {
         let list = |key: &str| get(v, key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let points = list("cp")
@@ -82,10 +100,15 @@ impl Mesh {
             .collect();
         let indices = list("i").iter().filter_map(Value::as_u64).filter_map(|i| u32::try_from(i).ok()).collect();
         let deleted = list("dT").iter().filter_map(Value::as_u64).map(unpack).collect();
-        Mesh { points, indices, deleted, shown: Vec::new() }
+        let mut mesh = Mesh { points, indices, deleted, shown: Vec::new() };
+        if mesh.points.len() > PACKED_POINTS && mesh.draws() {
+            mesh.deleted = mesh.left_out(&mesh.resting_triangles());
+        }
+        mesh
     }
 
-    /// Its keys as the file writes them: each list only when it holds something.
+    /// Its keys as the file writes them: each list only when it holds something (of the triangles
+    /// cut away, those that pack whole: the others are found again from the triangles kept).
     pub fn keys(&self) -> Vec<(&'static str, Option<Value>)> {
         let points =
             self.points.iter().map(|p| json!([crate::projfile::json::num(p.x), crate::projfile::json::num(p.y)]));
@@ -94,7 +117,10 @@ impl Mesh {
             ("i", (!self.indices.is_empty()).then(|| json!(self.indices))),
             (
                 "dT",
-                (!self.deleted.is_empty()).then(|| json!(self.deleted.iter().map(|t| pack(*t)).collect::<Vec<_>>())),
+                self.deleted
+                    .iter()
+                    .any(packs)
+                    .then(|| json!(self.deleted.iter().filter(|t| packs(t)).map(|t| pack(*t)).collect::<Vec<_>>())),
             ),
         ]
     }
@@ -120,38 +146,74 @@ impl Mesh {
 
     /// Where each point shows at `frame`: its keys' value where it has keys, else where it rests.
     pub fn shown(&self, keys: &Keyframes, frame: i64) -> Vec<Vec2> {
-        self.points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let at = |x: bool, plain: f32| {
-                    keys.float_at(&channel(x, i), frame).filter(|v| v.is_finite()).unwrap_or(plain)
-                };
-                Vec2::new(at(true, p.x), at(false, p.y))
-            })
-            .collect()
+        let mut out = self.points.clone();
+        // (one pass over the channels: a mesh may have hundreds of points keyed; the first channel
+        // of an id with keys counts)
+        let mut seen = HashSet::new();
+        for c in keys.channels.iter().filter(|c| !c.keys.is_empty()) {
+            let Some((x, i)) = channel_point(&c.id) else { continue };
+            let Some(p) = out.get_mut(i).filter(|_| seen.insert((x, i))) else { continue };
+            let Some(v) = c.float_at(frame).filter(|v| v.is_finite()) else { continue };
+            if x {
+                p.x = v;
+            } else {
+                p.y = v;
+            }
+        }
+        out
+    }
+
+    /// Keys the points `to` names (their number and where each goes) at `frame`, each channel
+    /// taking `easing`; with `first`, a channel's first key also goes on frame 0, holding where its
+    /// point rests.
+    pub fn key_points(&self, keys: &mut Keyframes, frame: i64, to: &[(usize, Vec2)], easing: &Easing, first: bool) {
+        let mut at: HashMap<(bool, usize), usize> = HashMap::with_capacity(keys.channels.len());
+        for (k, c) in keys.channels.iter().enumerate() {
+            if let Some(id) = channel_point(&c.id) {
+                at.entry(id).or_insert(k);
+            }
+        }
+        for &(i, p) in to {
+            let Some(rest) = self.points.get(i).copied() else { continue };
+            for (x, v, base) in [(true, p.x, rest.x), (false, p.y, rest.y)] {
+                let k = *at.entry((x, i)).or_insert_with(|| {
+                    keys.channels.push(Channel::new(&channel(x, i), FLOAT));
+                    keys.channels.len() - 1
+                });
+                let Some(c) = keys.channels.get_mut(k) else { continue };
+                if c.keys.is_empty() && frame != 0 && first {
+                    c.set(0, KeyValue::Float(base), easing);
+                }
+                c.set(frame, KeyValue::Float(v), easing);
+            }
+        }
     }
 
     /// Lays the triangles again: the Delaunay triangulation of the resting points (the first
     /// [`MOST_POINTS`]), in the order it makes them, less those cut away; none under three points.
     pub fn triangulate(&mut self) {
+        let cut: HashSet<Triangle> = self.deleted.iter().copied().collect();
         self.indices.clear();
-        let pts: Vec<delaunator::Point> = self
-            .points
-            .iter()
-            .take(MOST_POINTS)
-            .map(|p| delaunator::Point { x: f64::from(p.x), y: f64::from(p.y) })
-            .collect();
-        if pts.len() < 3 || !pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
-            return;
-        }
-        let t = delaunator::triangulate(&pts);
-        for &[a, b, c] in t.triangles.as_chunks::<3>().0 {
-            let (Ok(a), Ok(b), Ok(c)) = (u32::try_from(a), u32::try_from(b), u32::try_from(c)) else { continue };
-            if !self.deleted.contains(&sorted([a, b, c])) {
-                self.indices.extend([a, b, c]);
-            }
-        }
+        self.indices.extend(delaunay(&self.points).into_iter().filter(|t| !cut.contains(&sorted(*t))).flatten());
+    }
+
+    /// Its triangles where its points rest.
+    fn resting_triangles(&self) -> Vec<[Vec2; 3]> {
+        let at = |i: usize| self.points.get(i).copied().unwrap_or(Vec2::ZERO);
+        self.triangles().map(|t| t.map(at)).collect()
+    }
+
+    /// Of the Delaunay triangles of the resting points, those whose middle none of `kept` covers.
+    fn left_out(&self, kept: &[[Vec2; 3]]) -> Vec<Triangle> {
+        let cover = Cover::new(kept);
+        delaunay(&self.points)
+            .into_iter()
+            .filter(|t| {
+                let [a, b, c] = t.map(|i| self.points.get(i as usize).copied().unwrap_or(Vec2::ZERO));
+                !cover.holds((a + b + c) * (1.0 / 3.0))
+            })
+            .map(sorted)
+            .collect()
     }
 
     /// The mesh with its points where `m` takes them (where they rest and where they show), its
@@ -159,6 +221,14 @@ impl Mesh {
     pub fn mapped(&self, m: Affine) -> Mesh {
         let to = |points: &[Vec2]| points.iter().map(|p| m.apply(*p)).collect();
         Mesh { points: to(&self.points), shown: to(&self.shown), ..self.clone() }
+    }
+
+    /// Lays the triangles again after its points were moved where they rest, its outline and its
+    /// holes kept: the Delaunay triangles where its triangles lie now, the others cut away. (Laid
+    /// by [`Mesh::triangulate`], points moved far enough to pair up anew would fill its hollows.)
+    pub fn lay_within(&mut self) {
+        self.deleted = self.left_out(&self.resting_triangles());
+        self.triangulate();
     }
 
     /// Takes point `p` away (its keys in `keys` with it, the later points' keys renumbered): the
@@ -223,14 +293,14 @@ impl Mesh {
     /// Takes away the points no triangle uses (highest first), cutting the triangles laid anew
     /// where they were so the hole they leave stays open.
     fn drop_loose_points(&mut self, keys: &mut Keyframes) {
-        let used = |m: &Mesh, i: usize| m.indices.iter().any(|&k| k as usize == i);
-        let loose: Vec<usize> = (0..self.points.len().min(MOST_POINTS)).filter(|&i| !used(self, i)).collect();
+        let used: HashSet<usize> = self.indices.iter().map(|&k| k as usize).collect();
+        let loose: Vec<usize> = (0..self.points.len().min(MOST_POINTS)).filter(|i| !used.contains(i)).collect();
         if loose.is_empty() || self.points.len() < 3 {
             return;
         }
         // the triangles before, by their points' places (a point's number changes as others go)
         let place = |m: &Mesh, i: u32| m.points.get(i as usize).map(|p| (p.x.to_bits(), p.y.to_bits()));
-        let before: Vec<[Option<(u32, u32)>; 3]> =
+        let before: HashSet<[Option<(u32, u32)>; 3]> =
             self.triangles().map(|t| sorted_places(t.map(|i| place(self, i as u32)))).collect();
         for &p in loose.iter().rev() {
             self.delete_point(keys, p);
@@ -245,6 +315,67 @@ impl Mesh {
             self.triangulate();
         }
     }
+}
+
+/// The Delaunay triangles of `points` (the first [`MOST_POINTS`]), in the order they are made; none
+/// under three points or with one that isn't finite.
+fn delaunay(points: &[Vec2]) -> Vec<[u32; 3]> {
+    let pts: Vec<delaunator::Point> =
+        points.iter().take(MOST_POINTS).map(|p| delaunator::Point { x: f64::from(p.x), y: f64::from(p.y) }).collect();
+    if pts.len() < 3 || !pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        return Vec::new();
+    }
+    let whole = |i: usize| u32::try_from(i).ok();
+    delaunator::triangulate(&pts)
+        .triangles
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|&[a, b, c]| Some([whole(a)?, whole(b)?, whole(c)?]))
+        .collect()
+}
+
+/// Triangles sorted into rows of cells, to ask quickly whether a point lies in one of them.
+struct Cover<'a> {
+    tris: &'a [[Vec2; 3]],
+    /// The top of the first row, a row's height and the triangles reaching into each.
+    top: f32,
+    step: f32,
+    rows: Vec<Vec<usize>>,
+}
+
+impl<'a> Cover<'a> {
+    fn new(tris: &'a [[Vec2; 3]]) -> Cover<'a> {
+        let ys = || tris.iter().flatten().map(|p| p.y).filter(|y| y.is_finite());
+        let (top, bottom) = ys().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), y| (a.min(y), b.max(y)));
+        let count = tris.len().clamp(1, 256);
+        let step = if bottom > top { (bottom - top) / count as f32 } else { 1.0 };
+        let mut out = Cover { tris, top, step, rows: vec![Vec::new(); count] };
+        for (k, t) in tris.iter().enumerate() {
+            let [a, b, c] = t.map(|p| out.row(p.y));
+            for row in out.rows.iter_mut().take(a.max(b).max(c) + 1).skip(a.min(b).min(c)) {
+                row.push(k);
+            }
+        }
+        out
+    }
+
+    /// The row `y` is in (the nearest when it is past them).
+    fn row(&self, y: f32) -> usize {
+        (((y - self.top) / self.step).max(0.0) as usize).min(self.rows.len().saturating_sub(1))
+    }
+
+    fn holds(&self, p: Vec2) -> bool {
+        let near = self.rows.get(self.row(p.y)).map_or(&[][..], Vec::as_slice);
+        near.iter().filter_map(|&k| self.tris.get(k)).any(|t| inside(p, *t))
+    }
+}
+
+/// Whether `p` lies in triangle `t` (its edges too).
+fn inside(p: Vec2, t: [Vec2; 3]) -> bool {
+    let [a, b, c] = t;
+    let (d0, d1, d2) = ((b - a).cross(p - a), (c - b).cross(p - b), (a - c).cross(p - c));
+    (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0)
 }
 
 /// Three points' places in a set order.

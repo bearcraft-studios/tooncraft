@@ -559,6 +559,11 @@ pub const LIQUIFY_MODE_RADIUS: f32 = 8.0;
 pub const LIQUIFY_MODE_ICON: f32 = 50.0;
 pub const LIQUIFY_MODE_LABEL: f32 = 16.0;
 
+/// The mesh tool's add popover: its width, the room under its rows; its corners, its bar and the
+/// title on it as Liquify's popover has them.
+pub const MESH_POPOVER_WIDTH: f32 = 260.0;
+pub const MESH_POPOVER_FOOT: f32 = 20.0;
+
 /// The Liquify popover's height on a screen `screen_height` tall: the screen less its margin, at
 /// most its greatest, never shorter than its bar.
 pub fn liquify_height(screen_height: f32) -> f32 {
@@ -883,7 +888,7 @@ pub fn beside_source(
 
 /// The margin a tool's popover keeps from the screen's sides: a side bar and the usual 10.
 pub const TOOL_POPOVER_MARGIN: f32 = SIDE_BAR + POPOVER_MARGIN;
-/// The gap from the tool bar to the tip of the brush library's and Liquify's arrows.
+/// The gap from the tool bar to the tip of the brush library's, Liquify's and Add Mesh's arrows.
 pub const TOOL_POPOVER_TIP_GAP: f32 = 11.5;
 
 /// The popovers opened from a tool on the tool bar.
@@ -892,6 +897,7 @@ pub enum ToolPopover {
     BrushLibrary,
     Liquify,
     AddShape,
+    AddMesh,
 }
 
 /// Where `popover` goes on a screen `screen_width` wide: beside the tool bar on the side it shows
@@ -903,6 +909,7 @@ pub fn tool_popover_place(popover: ToolPopover, screen_width: f32, left_handed: 
     let (width, gap, depth) = match popover {
         ToolPopover::BrushLibrary => (library.library_width, TOOL_POPOVER_TIP_GAP, library.library_arrow_depth),
         ToolPopover::Liquify => (LIQUIFY_WIDTH, TOOL_POPOVER_TIP_GAP, library.library_arrow_depth),
+        ToolPopover::AddMesh => (MESH_POPOVER_WIDTH, TOOL_POPOVER_TIP_GAP, library.library_arrow_depth),
         ToolPopover::AddShape => {
             let l = crate::path_api::shape_popover_looks();
             (l.width, l.arrow_gap, l.arrow_depth)
@@ -3051,6 +3058,7 @@ mod tests {
         let popovers = [
             (ToolPopover::BrushLibrary, library.library_width, TOOL_POPOVER_TIP_GAP),
             (ToolPopover::Liquify, LIQUIFY_WIDTH, TOOL_POPOVER_TIP_GAP),
+            (ToolPopover::AddMesh, MESH_POPOVER_WIDTH, TOOL_POPOVER_TIP_GAP),
             (ToolPopover::AddShape, shapes.width, shapes.arrow_gap),
         ];
         assert_eq!((library.library_arrow_depth, shapes.arrow_depth), (12.5, 12.5));

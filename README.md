@@ -82,7 +82,8 @@ your device.
 - Pixel layers, vector layers and editable paths and shapes, text layers (right-to-left scripts and
   colour emoji too), groups, blend modes, masks and locked transparency.
 - Fill with gap closing, smudge and liquify, select (freehand, rectangle, ellipse, soft edges),
-  transform, bend with perspective, warp and mesh, and use drawing guides, a ruler and symmetry.
+  transform, bend with perspective, warp and mesh (laid over a drawing by itself, pushed with a
+  brush), and use drawing guides, a ruler and symmetry.
 
 <br>
 
