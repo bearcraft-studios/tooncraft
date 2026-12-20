@@ -280,6 +280,11 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, sheet: egui::L
     crate::ui::keep_over(ui.ctx(), sheet, area.layer());
     let free = st.offer.is_none() && st.told.is_none() && st.removing.is_none() && !st.asking_off;
     area.show(ui.ctx(), |ui| {
+        // (an area gives what is in it 400 units in height at most, or what it took the frame before: the
+        // cards' room said here, whatever the window's size)
+        ui.allocate_rect(content, Sense::hover());
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(content));
+        let ui = &mut ui;
         ui.set_clip_rect(content);
         ui.set_width(content.width());
         if !free {

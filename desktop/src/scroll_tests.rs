@@ -445,6 +445,26 @@ fn follows_a_finger(list: ScrollList) {
     s.finger(TouchPhase::End, mid);
 }
 
+/// Settings › Plugins scrolls over the whole height of its sheet, in a small window and one made larger
+/// while it shows (it stopped 400 units down, the rest of the sheet empty).
+#[test]
+fn the_plugins_page_fills_its_sheet_in_a_window_of_any_size() {
+    let session = Session::new();
+    session.use_plugins(tooncraft_core::plugins::Plugins::new(folder("fill").to_string_lossy().into_owned()));
+    let mut state = UiState::default();
+    state.settings.open(SettingsTab::Plugins, false);
+    state.popover = Some(Popover::Settings);
+    let mut s = Stage::editor((900.0, 480.0), session, state);
+    for screen in [(900.0, 480.0), (1920.0, 1032.0), (900.0, 480.0)] {
+        s.screen = screen;
+        s.rest(4);
+        let place = tooncraft_core::settings_sheet_place(screen.0, screen.1);
+        let view = s.list(ScrollList::Plugins).view;
+        let bottom = place.y + place.height;
+        assert!((view.bottom() - bottom).abs() < 14.0, "{screen:?}: down to {} of {bottom}", view.bottom());
+    }
+}
+
 #[test]
 fn every_list_still_turns_under_the_wheel_and_goes_no_further() {
     on_every_list(turns_under_the_wheel);
