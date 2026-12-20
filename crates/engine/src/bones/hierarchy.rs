@@ -140,7 +140,7 @@ impl Bones {
 
     /// Bone `i` put under `parent` (or none), indices as they are: its rest values, and its
     /// position and rotation keys, made over against the new parent so it stays where it was.
-    fn reparent(&mut self, keys: &mut Keyframes, i: usize, parent: Option<usize>) {
+    pub(super) fn reparent(&mut self, keys: &mut Keyframes, i: usize, parent: Option<usize>) {
         let Some(b) = self.bones.get(i) else { return };
         let was = b.parent_index(i);
         let independent = b.constraints.independent_rotation;

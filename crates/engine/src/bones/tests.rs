@@ -793,6 +793,7 @@ fn deleting_a_bone_frees_its_children_where_they_rest_and_moves_the_others_down(
     key(&mut k, X, 2, 0, 3.0);
     key(&mut k, Y, 3, 0, 7.0);
     let before = Pose::rest(&rig).rest;
+    let keyed = pose::keyed(&rig, &k, 0)[2];
     rig.delete(&mut k, 1);
     let names: Vec<&str> = rig.bones.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, ["B1", "B3", "B4"]);
@@ -807,13 +808,36 @@ fn deleting_a_bone_frees_its_children_where_they_rest_and_moves_the_others_down(
     // the deleted bone's keys go, those after it move down one
     let ids: Vec<&str> = k.channels.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["brot,0", "bx,1", "by,2"]);
-    assert_eq!(k.float_at("bx,1", 0), Some(3.0));
+    // B3's own key made over with it: where it put the bone, not three pixels in from the corner
+    assert!((k.float_at("bx,1", 0).unwrap() - keyed.head.x).abs() < 1e-3, "{k:?} {keyed:?}");
     // a bone some other reaches for: the target cleared
     rig.delete(&mut k, 1);
     assert_eq!((rig.bones[0].constraints.ik_target, rig.bones[1].constraints.ik_target), (1, NONE));
     // past the end: nothing
     rig.delete(&mut k, 9);
     assert_eq!(rig.bones.len(), 2);
+}
+
+/// A bone deleted under others that were posed by their heads and turned: each stays where its keys
+/// put it at their frames. (Their keys, kept in the deleted bone's lengths, were read as pixels: the
+/// bones, and the art with them, jumped to the layer's corner and out of sight.)
+#[test]
+fn a_bone_deleted_leaves_the_bones_keyed_under_it_where_they_were() {
+    let mut rig = chain();
+    let mut k = Keyframes::default();
+    for (f, turn, (x, y)) in [(0, 0.5, (1.0, 0.0)), (6, 1.1, (0.8, 14.0))] {
+        key(&mut k, ROTATION, 0, f, turn / 2.0);
+        key(&mut k, ROTATION, 1, f, turn);
+        key(&mut k, X, 2, f, x);
+        key(&mut k, Y, 2, f, y);
+        key(&mut k, ROTATION, 2, f, -turn);
+    }
+    let was = [pose::keyed(&rig, &k, 0)[2], pose::keyed(&rig, &k, 6)[2]];
+    rig.delete(&mut k, 1);
+    for (f, want) in [(0, was[0]), (6, was[1])] {
+        let got = pose::keyed(&rig, &k, f)[1];
+        assert!(near(got.head, want.head) && near(got.tail(), want.tail()), "frame {f}: {got:?} {want:?}");
+    }
 }
 
 #[test]

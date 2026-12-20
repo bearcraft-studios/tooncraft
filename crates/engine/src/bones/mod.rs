@@ -368,11 +368,18 @@ pub fn channel_bone(id: &str) -> Option<(&str, usize)> {
 
 impl Bones {
     /// Deletes bone `i` and its keys (from `keys`, the rig's): its children become bones of their
-    /// own where they rest, IK targets on it are cleared, and the bones after it (their parents,
+    /// own where they rest, their keys made over so each keeps where it put the bone at its frame
+    /// (kept in their parent's lengths and turn, they would throw the bone, and the art it pulls, to
+    /// the layer's corner), IK targets on it are cleared, and the bones after it (their parents,
     /// targets and keys) move down one.
     pub fn delete(&mut self, keys: &mut Keyframes, i: usize) {
         if i >= self.bones.len() {
             return;
+        }
+        let under: Vec<usize> =
+            self.bones.iter().enumerate().filter(|(j, b)| b.parent_index(*j) == Some(i)).map(|(j, _)| j).collect();
+        for j in under {
+            self.reparent(keys, j, None);
         }
         let rest = pose::Pose::rest(self).rest;
         let gone = i as i64;
