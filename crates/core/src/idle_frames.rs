@@ -98,6 +98,10 @@ pub(crate) fn idle(st: &mut State, painting: bool) -> Idle {
         }
         return Idle::Look(COMING);
     }
+    // playing: the next frame looked for (the hatching and the rest drawn with those)
+    if st.editor.playing() && !st.sharp.busy() {
+        return Idle::Look(crate::playback_steps::LOOK);
+    }
     // the selection's hatching drifts (none while nothing hatches: an area still being drawn, or
     // the hatching hidden)
     if st.editor.hatching_shows() {

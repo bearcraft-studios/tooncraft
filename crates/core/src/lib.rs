@@ -69,6 +69,7 @@ pub mod page_flip;
 pub mod palettes;
 mod path_api;
 pub mod pictures;
+mod playback_steps;
 pub mod plugins;
 pub mod projects;
 mod projects_import;
@@ -1341,6 +1342,8 @@ pub(crate) struct State {
     pub(crate) export: export_api::ExportState,
     /// What the speakers play, kept in step with playback.
     pub(crate) sound: sound::SoundSync,
+    /// What the interface was last told of as playback stepped (see [`Session::tick`]).
+    pub(crate) follow: playback_steps::Follow,
     /// The movie decoder and what it keeps coming.
     pub(crate) media: video_api::Media,
     /// The import under way (or over, until what it did is told).
@@ -2512,6 +2515,7 @@ impl Session {
             export_prefs: export::ExportPrefs::default(),
             export: export_api::ExportState::default(),
             sound: sound::SoundSync::on_clock(started),
+            follow: playback_steps::Follow::default(),
             media: video_api::Media::default(),
             import: None,
             backup: backup::Reminder::default(),
@@ -3766,19 +3770,23 @@ impl Session {
         self.edit(|e| e.play_pause(now));
     }
 
-    /// Steps playback to now; true when the frame changed. Called every display frame while
-    /// playing. While sound plays, the frame is the one the sound heard now belongs to.
+    /// Steps playback to now; true when what is shown changed since the interface was last told so
+    /// here (the canvas's own thread steps playback too, on Android: see `playback_steps`). Called
+    /// every display frame while playing; an interface slow to draw a change is told of fewer. While
+    /// sound plays, the frame is the one the sound heard now belongs to.
     pub fn tick(&self) -> bool {
         let now = self.shared.now();
-        let stepped = self.with(|st| {
-            let heard = st.sound.out.heard(now);
-            let before = st.editor.playback_place();
-            let stepped = st.editor.tick_heard(now, heard);
-            st.sound.watch.tick(before, st.editor.playback_place(), heard);
-            stepped
-        });
-        // (vector layers' sharp pictures being drawn or sent)
-        stepped | self.with(|st| st.sharp.busy())
+        // (vector layers' sharp pictures being drawn or sent change nothing but the canvas, which
+        // draws on for them: see [`Session::wants_frames`] and `idle_frames`)
+        self.with(|st| {
+            let stepped = playback_steps::step(&self.shared, st);
+            let run = st.editor.playing().then(|| st.editor.playback_place().0);
+            let told = st.follow.asks(now, st.editor.revision(), run, stepped);
+            if told {
+                st.sound.watch.told();
+            }
+            told
+        })
     }
 
     pub fn is_playing(&self) -> bool {

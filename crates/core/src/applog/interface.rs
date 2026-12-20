@@ -179,6 +179,12 @@ pub(crate) struct CanvasAbout {
 }
 
 impl CanvasAbout {
+    /// The frame shown.
+    #[cfg(test)]
+    pub(crate) fn frame(&self) -> u32 {
+        self.frame
+    }
+
     pub(crate) fn of(e: &crate::editor::Editor) -> CanvasAbout {
         CanvasAbout {
             frame: e.frame(),

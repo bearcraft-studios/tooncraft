@@ -311,6 +311,9 @@ fn draw_until_lost(
         }
         let (size, budgets, trim) = {
             let mut st = shared.state.lock();
+            // (playing: stepped here, so the canvas plays on however long the interface takes to
+            // follow: see `playback_steps`)
+            crate::playback_steps::canvas_steps(shared, &mut st);
             // (pointer moves waiting to be taken in: a frame takes them)
             while !turn_over(&st, turn)
                 && !st.reconfigure
@@ -340,6 +343,7 @@ fn draw_until_lost(
                         }
                     }
                 }
+                crate::playback_steps::canvas_steps(shared, &mut st);
             }
             if turn_over(&st, turn) {
                 return Ended::Stopped(renderer.map(|r| Box::new((r, checked))), drew);

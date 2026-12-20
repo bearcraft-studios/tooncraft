@@ -659,6 +659,10 @@ struct Watched {
     by_sound: u64,
     left_out: u64,
     held: u64,
+    /// The frames playback came to, and how often the interface was told of one (see
+    /// `playback_steps`).
+    came: u64,
+    told: u64,
     /// After each step on the sound's clock: how far the sound heard was past the start of the
     /// frame shown (seconds; below 0 the picture was ahead), least and most.
     least: f64,
@@ -678,6 +682,8 @@ impl PlayWatch {
             by_sound: 0,
             left_out: 0,
             held: 0,
+            came: 0,
+            told: 0,
             least: f64::INFINITY,
             most: f64::NEG_INFINITY,
         });
@@ -693,6 +699,7 @@ impl PlayWatch {
     pub(crate) fn tick(&mut self, before: (u64, u64), after: (u64, u64), heard: Option<Heard>) {
         let Some(w) = &mut self.on else { return };
         w.ticks += 1;
+        w.came += u64::from(before != after);
         let Some(h) = heard.filter(|h| h.run == after.0) else { return };
         w.by_sound += 1;
         if before.0 == after.0 {
@@ -704,6 +711,13 @@ impl PlayWatch {
         }
         w.least = w.least.min(past);
         w.most = w.most.max(past);
+    }
+
+    /// The interface was told of a frame playback came to.
+    pub(crate) fn told(&mut self) {
+        if let Some(w) = &mut self.on {
+            w.told += 1;
+        }
     }
 
     /// The play ends at time `now`: its line told.
@@ -751,9 +765,12 @@ impl Watched {
             )
         };
         format!(
-            "played {:.1} s from frame {} at {fps} fps{moves}; {output}; {kept}",
+            "played {:.1} s from frame {} at {fps} fps{moves}; {output}; {kept}; {} frames come to, the interface \
+             told of {}",
             (now - self.began).max(0.0),
-            self.from
+            self.from,
+            self.came,
+            self.told
         )
     }
 }
