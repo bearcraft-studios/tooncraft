@@ -28,7 +28,7 @@ use crate::blending::{self, Blend};
 use crate::colour::Rgba;
 use crate::effects::Effect;
 use crate::folders::FolderItem;
-use crate::geom::{Affine, Vec2};
+use crate::geom::{Affine, IRect, Vec2};
 use crate::groups::{self, Nested};
 use crate::keyframes::Keyframes;
 use crate::mask::{GUIDE, Masking};
@@ -3460,41 +3460,95 @@ pub(super) fn render_frame_on(
         })
         .collect();
     let mut next = ready.iter();
-    let stack: Vec<crate::layered::Layered<crate::layered::Placed<'_>>> = laid
+    // each picture with where it has anything, in its own pixels: it isn't looked up past that
+    let stack: Vec<crate::layered::Layered<(crate::layered::Placed<'_>, IRect)>> = laid
         .iter()
         .map(|l| {
-            l.map(&mut |&(pixels, strength, back, mode, nested)| match next.next() {
-                Some((was, copy, ready)) if std::ptr::eq(*was, pixels) => (copy, strength, back, mode, ready.as_ref()),
-                _ => (pixels, strength, back, mode, nested),
+            l.map(&mut |&(pixels, strength, back, mode, nested)| {
+                let placed = match next.next() {
+                    Some((was, copy, ready)) if std::ptr::eq(*was, pixels) => {
+                        (copy, strength, back, mode, ready.as_ref())
+                    }
+                    _ => (pixels, strength, back, mode, nested),
+                };
+                let laid_out = placed.4.filter(|n| placed.0.is_undrawn() && n.effects.is_empty());
+                (placed, laid_out.map_or_else(|| placed.0.known_bounds(), |n| n.area))
             })
         })
         .collect();
+    // the box on the canvas past which none of them shows anything (none told: anywhere, as a shown
+    // base whose run is kept where it doesn't cover lays its black there)
+    fn everywhere<T>(list: &[crate::layered::Layered<T>]) -> bool {
+        use crate::layered::Layered as L;
+        list.iter().any(|l| match l {
+            L::One(_) => false,
+            L::Masked { show_base: true, inverted: true, .. } => true,
+            L::Masked { base, members, .. } => everywhere(base) || everywhere(members),
+            L::Group { items, .. } => everywhere(items),
+        })
+    }
+    let shown = stack
+        .iter()
+        .flat_map(crate::layered::Layered::leaves)
+        .try_fold(IRect::EMPTY, |all, ((_, _, back, _, _), own)| {
+            let there = back.map_or(Some(Affine::IDENTITY), |m| m.inverse())?;
+            let b = crate::transform::mapped_bounds(there, *own);
+            Some(if b.is_empty() { all } else { all.union(IRect::new(b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1)) })
+        })
+        .filter(|_| !everywhere(&stack))
+        .map(|b| [b.x0, b.y0, b.x1, b.y1].map(|v| v as f32));
+    let colour_at =
+        |under: [f32; 4], at: Vec2, stack: &[crate::layered::Layered<(crate::layered::Placed<'_>, IRect)>]| {
+            crate::layered::colour_over(under, stack, &|&((pixels, strength, back, mode, nested), own)| {
+                let q = back.map_or(at, |m| m.apply(at));
+                let inside = q.x >= own.x0 as f32 && q.y >= own.y0 as f32 && q.x < own.x1 as f32 && q.y < own.y1 as f32;
+                if !inside {
+                    return ([0.0; 4], mode);
+                }
+                (crate::nested::colour_under(pixels, nested, back, at.x, at.y).map(|v| v * strength), mode)
+            })
+        };
     let paper = clip.background_visible.then(|| clip.paper_colour_at(frame).clamped());
     let (w, h) = (out_w as usize, out_h as usize);
-    let pixel = |x: usize, y: usize| -> [u8; 4] {
-        let (x, y) = (x as f32, y as f32);
-        let mut sum = [0.0f32; 4];
-        for j in 0..n {
-            for k in 0..n {
-                let at = to_canvas.apply(Vec2::new(x + (k as f32 + 0.5) / n as f32, y + (j as f32 + 0.5) / n as f32));
-                let under = paper.map_or([0.0; 4], |p| [p.r, p.g, p.b, 1.0]);
-                let c = crate::layered::colour_at(&stack, under, at.x, at.y);
-                for (a, c) in sum.iter_mut().zip(c) {
-                    *a += c;
+    let pixel_of =
+        |x: usize, y: usize, stack: &[crate::layered::Layered<(crate::layered::Placed<'_>, IRect)>]| -> [u8; 4] {
+            let (x, y) = (x as f32, y as f32);
+            let mut sum = [0.0f32; 4];
+            for j in 0..n {
+                for k in 0..n {
+                    let at =
+                        to_canvas.apply(Vec2::new(x + (k as f32 + 0.5) / n as f32, y + (j as f32 + 0.5) / n as f32));
+                    let under = paper.map_or([0.0; 4], |p| [p.r, p.g, p.b, 1.0]);
+                    let c = colour_at(under, at, stack);
+                    for (a, c) in sum.iter_mut().zip(c) {
+                        *a += c;
+                    }
                 }
             }
+            let count = (n * n) as f32;
+            let a = sum[3] / count;
+            // straight alpha, as PNG keeps it
+            let mut px = [0u8; 4];
+            for (p, v) in px.iter_mut().zip(sum) {
+                let v = v / count;
+                let straight = if a > 0.0 { v / a } else { 0.0 };
+                *p = (straight * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            px[3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            px
+        };
+    // what a pixel past everything shows: the paper, or nothing
+    let bare = pixel_of(0, 0, &[]);
+    let pixel = |x: usize, y: usize| -> [u8; 4] {
+        if let Some([x0, y0, x1, y1]) = shown {
+            let corner = |dx: usize, dy: usize| to_canvas.apply(Vec2::new((x + dx) as f32, (y + dy) as f32));
+            let c = [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)];
+            let past = |f: &dyn Fn(&Vec2) -> bool| c.iter().all(f);
+            if past(&|p| p.x < x0) || past(&|p| p.y < y0) || past(&|p| p.x > x1) || past(&|p| p.y > y1) {
+                return bare;
+            }
         }
-        let count = (n * n) as f32;
-        let a = sum[3] / count;
-        // straight alpha, as PNG keeps it
-        let mut px = [0u8; 4];
-        for (p, v) in px.iter_mut().zip(sum) {
-            let v = v / count;
-            let straight = if a > 0.0 { v / a } else { 0.0 };
-            *p = (straight * 255.0).round().clamp(0.0, 255.0) as u8;
-        }
-        px[3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
-        px
+        pixel_of(x, y, &stack)
     };
     // the rows side by side: this thread and up to seven more each take the next row not taken
     let next_row = std::sync::atomic::AtomicUsize::new(0);

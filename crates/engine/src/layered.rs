@@ -294,7 +294,8 @@ pub fn colour_over<T>(under: [f32; 4], items: &[Layered<T>], leaf: &impl Fn(&T) 
     items.iter().fold(under, |c, item| match item {
         Layered::One(t) => {
             let (s, mode) = leaf(t);
-            blend_pixel(c, s, mode)
+            // (nothing there: whatever the mode, what is under it stays)
+            if s == [0.0; 4] { c } else { blend_pixel(c, s, mode) }
         }
         Layered::Masked { base, show_base, inverted, members, blend } => {
             let b = colour_over([0.0; 4], base, leaf);
