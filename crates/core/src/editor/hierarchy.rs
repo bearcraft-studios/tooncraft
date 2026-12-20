@@ -148,6 +148,14 @@ pub struct HierarchyDragView {
 /// A transform row's cell menu's one item.
 pub const EDIT_HIERARCHY: &str = "Edit Transform Hierarchy";
 
+/// Whether a press on a row that moved by (`dx`, `dy`) from where it went down, past the hold's slop
+/// before the hold was up, takes the row along at once instead of scrolling its list: a mouse's
+/// always (its wheel scrolls), a finger's when it is pulled sideways, toward the other list or a row
+/// there (the lists scroll up and down only). Held first, a row goes along whichever way it is moved.
+pub fn pulls(dx: f32, dy: f32, mouse: bool) -> bool {
+    mouse || dx.abs() > dy.abs()
+}
+
 impl Editor {
     /// Add Layer › Transform Layer: a new transform layer above the selected row (inside it when
     /// it is an open group), selected; not put in the hierarchy. One undo step.

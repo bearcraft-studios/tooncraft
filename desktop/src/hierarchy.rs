@@ -10,7 +10,7 @@ use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, CornerRadius, FontId, LayerId, Order, Painter, Pos2, Rect, Ui, pos2, vec2};
 use tooncraft_core::{
     HierarchyDragView, HierarchyHover, HierarchyList, HierarchyRow, HierarchySizes, Session, chrome, hierarchy_hint,
-    hierarchy_sizes,
+    hierarchy_pulls, hierarchy_sizes,
 };
 
 use crate::icons::{self, Icon};
@@ -28,13 +28,14 @@ pub struct HierarchyUi {
     view: Option<HierarchyDragView>,
 }
 
-/// A press on a row: the row, its list (0 the first, 1 the tree), where and when it began, and
-/// what it has become.
+/// A press on a row: the row, its list (0 the first, 1 the tree), where and when it began, whether
+/// it is a finger's, and what it has become.
 struct Press {
     id: u64,
     list: usize,
     start: Pos2,
     since: f64,
+    finger: bool,
     phase: Phase,
 }
 
@@ -42,7 +43,7 @@ struct Press {
 enum Phase {
     /// Down, not yet held long enough to lift.
     Holding,
-    /// Moved before the lift: its list scrolls with it.
+    /// Moved before the lift, up or down by a finger: its list scrolls with it.
     Scrolling,
     /// Lifted at time `at`, the pointer then at `from`.
     Lifted { at: f64, from: Pos2 },
@@ -147,7 +148,8 @@ fn row_rect(area: Rect, top: f32, height: f32, scroll: f32) -> Rect {
 }
 
 /// The lists' presses: the wheel scrolls the list under the pointer; a press on a row held
-/// [`HierarchySizes::hold`] lifts it, moved first it scrolls its list; a lifted row moved follows
+/// [`HierarchySizes::hold`] lifts it, moved first it scrolls its list (a mouse's, or a finger's pulled
+/// sideways, takes the row along at once: see [`hierarchy_pulls`]); a lifted row moved follows
 /// the pointer, the core saying where the rows show and where it would land, and let go it lands
 /// there (over the tree in it, over the first list from the tree out of the hierarchy; anywhere
 /// else nothing happens).
@@ -179,14 +181,20 @@ fn input(
             }
             let i = (p.y - area.top() + scroll.get(k).copied().unwrap_or(0.0)) / z.row;
             if let Some(row) = list.get(i.max(0.0) as usize).filter(|_| i >= 0.0) {
-                *press = Some(Press { id: row.id, list: k, start: p, since: now, phase: Phase::Holding });
+                let finger = ui.input(|i| crate::reorder::finger_in(&i.events));
+                *press = Some(Press { id: row.id, list: k, start: p, since: now, finger, phase: Phase::Holding });
             }
         }
     }
     if let Some(q) = press.as_mut() {
         let p = at.unwrap_or(q.start);
         match q.phase {
-            Phase::Holding if (p - q.start).length() > z.hold_slop => q.phase = Phase::Scrolling,
+            // moved before the hold: a mouse's press takes the row along (its wheel scrolls), a finger's
+            // when it is pulled sideways, else it scrolls the list
+            Phase::Holding if (p - q.start).length() > z.hold_slop => {
+                let d = p - q.start;
+                q.phase = if hierarchy_pulls(d.x, d.y, !q.finger) { Phase::Dragging } else { Phase::Scrolling };
+            }
             Phase::Holding if now - q.since >= f64::from(z.hold) => q.phase = Phase::Lifted { at: now, from: p },
             Phase::Lifted { from, .. } if (p - from).length() > z.drag_start => q.phase = Phase::Dragging,
             _ => {}

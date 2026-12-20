@@ -46,6 +46,7 @@ import io.github.artcraftandroid.tooncraft.core.HierarchySizes
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.hierarchyHint
+import io.github.artcraftandroid.tooncraft.core.hierarchyPulls
 import io.github.artcraftandroid.tooncraft.core.hierarchySizes
 import kotlin.math.floor
 
@@ -56,8 +57,8 @@ private data class HeldRow(val id: ULong, val list: Int, val pointer: Offset, va
  * The Transform Hierarchy popover above ([anchorX], [anchorY]) (the hierarchy button's top
  * middle): the title, the two lists' labels, every row not in the scene's transform hierarchy and
  * the hierarchy's tree on its own ground (when empty its icon and hint). A row held a moment lifts
- * and can be dragged from one list to the other or within the tree, the rows sliding to make room
- * where it would land; where they show, where it lands and what that does are the core's.
+ * (one pulled sideways goes along at once) and can be dragged from one list to the other or within
+ * the tree, the rows sliding to make room where it would land; where they show, where it lands and what that does are the core's.
  */
 @Composable
 fun HierarchyPopover(s: Session, vm: CanvasViewModel, screenW: Float, screenH: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
@@ -104,7 +105,8 @@ fun HierarchyPopover(s: Session, vm: CanvasViewModel, screenW: Float, screenH: F
                     val i = floor((start.y - z.listsTop + first) / z.row).toInt()
                     val row = rows.getOrNull(i)
                     down.consume()
-                    // before the hold: moved past the slop it scrolls its list; let go, nothing
+                    // before the hold: moved past the slop it scrolls its list (1), or pulled sideways
+                    // it takes the row along (3); let go, nothing (2)
                     var outcome = 0
                     var last = start
                     withTimeoutOrNull((z.hold * 1000f).toLong()) {
@@ -115,7 +117,8 @@ fun HierarchyPopover(s: Session, vm: CanvasViewModel, screenW: Float, screenH: F
                             } else {
                                 change.consume()
                                 last = units(change.position)
-                                if ((last - start).getDistance() > z.holdSlop) outcome = 1
+                                val moved = last - start
+                                if (moved.getDistance() > z.holdSlop) outcome = if (hierarchyPulls(moved.x, moved.y, false)) 3 else 1
                             }
                         }
                     }
@@ -134,7 +137,7 @@ fun HierarchyPopover(s: Session, vm: CanvasViewModel, screenW: Float, screenH: F
                     // show and where it would land; let go it lands there (over the tree in it, over
                     // the first list from the tree out of the hierarchy; elsewhere nothing happens)
                     val from = last
-                    held = HeldRow(row.id, k, from, dragging = false)
+                    held = HeldRow(row.id, k, from, dragging = outcome == 3)
                     fun list(n: Int) = if (n == 1) HierarchyList.TREE else HierarchyList.ALL
                     try {
                         while (true) {

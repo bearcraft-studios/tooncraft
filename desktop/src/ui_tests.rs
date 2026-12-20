@@ -4635,3 +4635,59 @@ fn a_row_dragged_in_the_hierarchy_popover_makes_room_where_it_lands() {
     frames(&ctx, screen, 2, &mut run);
     assert_eq!(tree(&session), [("Transform".to_owned(), 0), ("Layer 1".to_owned(), 1)]);
 }
+
+/// In the Transform Hierarchy popover a row dragged straight away, not held still first, goes
+/// along: by the mouse whichever way, by a finger when it is pulled sideways into the tree; a
+/// finger's press moved up or down only scrolls the list.
+#[test]
+fn a_row_pulled_into_the_hierarchys_tree_goes_along_without_being_held_first() {
+    use tooncraft_core::hierarchy_sizes;
+    // what the tree holds after "Layer 1" was dragged at once by the mouse or a finger from the first
+    // list to (`x`, `y`) points from the lists' top left
+    let dragged = |finger: bool, x: f32, y: f32| {
+        let ctx = context();
+        let session = Session::new();
+        session.set_timeline_expanded(true);
+        let mut state = UiState::default();
+        state.popover = Some(Popover::Hierarchy);
+        let screen = (1440.0, 900.0);
+        let mut run = |ui: &mut egui::Ui| ui::editor(ui, &session, &mut state);
+        frames(&ctx, screen, 3, &mut run);
+        let z = hierarchy_sizes();
+        let texts = texts_drawn(&ctx, screen, &mut run);
+        let label = texts.iter().find(|(t, _)| t == "All Layers").map(|(_, r)| *r).expect("the popover shows");
+        let card = egui::pos2(label.left() - z.title_left, label.center().y - z.labels_top - z.label_height / 2.0);
+        let from = card + egui::vec2(z.all_width / 2.0, z.lists_top + z.row / 2.0);
+        let to = card + egui::vec2(x, z.lists_top + y);
+        if finger {
+            // (a touch and the pointer it moves come in one frame)
+            for events in finger_drag(from, to) {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen.into())),
+                    time: Some(tick()),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(raw, |ui| run(ui)).textures_delta.clear();
+            }
+        } else {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            feed_at(&ctx, screen, vec![egui::Event::PointerMoved(from), button(from, true)], &mut run);
+            feed_at(&ctx, screen, vec![egui::Event::PointerMoved(from + (to - from) / 2.0)], &mut run);
+            feed_at(&ctx, screen, vec![egui::Event::PointerMoved(to)], &mut run);
+            feed_at(&ctx, screen, vec![button(to, false)], &mut run);
+        }
+        frames(&ctx, screen, 2, &mut run);
+        session.hierarchy_lists().tree.iter().map(|r| r.name.clone()).collect::<Vec<_>>()
+    };
+    let z = hierarchy_sizes();
+    let tree_x = (z.all_width + z.width) / 2.0;
+    assert_eq!(dragged(false, tree_x, 40.0), ["Layer 1"], "by the mouse");
+    assert_eq!(dragged(true, tree_x, 40.0), ["Layer 1"], "by a finger, sideways");
+    assert!(dragged(true, z.all_width / 2.0, 150.0).is_empty(), "by a finger, down its own list");
+}

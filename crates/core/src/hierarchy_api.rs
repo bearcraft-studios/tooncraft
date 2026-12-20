@@ -42,7 +42,8 @@ pub struct HierarchySizes {
     pub label_alpha: f32,
     pub hint_alpha: f32,
     /// A held row lifts `lift_scale` times its size over `lift_seconds`; a press moved `hold_slop`
-    /// before the hold scrolls its list instead; a lifted row follows the pointer once it moved
+    /// before the hold scrolls its list instead, or takes the row along (see [`hierarchy_pulls`]); a
+    /// lifted row follows the pointer once it moved
     /// `drag_start`; while it is dragged the other rows slide to their places over
     /// `slide_seconds`.
     pub lift_scale: f32,
@@ -105,6 +106,14 @@ pub fn hierarchy_sizes() -> HierarchySizes {
 #[uniffi::export]
 pub fn hierarchy_hint() -> String {
     "Drag rows here to make them follow one another".to_owned()
+}
+
+/// Whether a press on a row that moved by (`dx`, `dy`) points past [`HierarchySizes::hold_slop`]
+/// before the hold was up takes the row along at once (pulled sideways, or by a mouse) instead of
+/// scrolling its list.
+#[uniffi::export]
+pub fn hierarchy_pulls(dx: f32, dy: f32, mouse: bool) -> bool {
+    h::pulls(dx, dy, mouse)
 }
 
 #[uniffi::export]
