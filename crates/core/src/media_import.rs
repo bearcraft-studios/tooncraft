@@ -257,7 +257,21 @@ fn take(
         }
         job.set_progress(base + share);
         return match pcm.filter(|p| p.frames() > 0) {
-            Some(pcm) => Ok(Taken::Sound(stem(&f.name), pcm)),
+            Some(pcm) => {
+                let channels = if pcm.channels == 1 { "mono" } else { "stereo" };
+                crate::applog::work::told(
+                    "import",
+                    false,
+                    &format!(
+                        "the sound of a {} ({} KB) read: {:.2} s at {} Hz, {channels}",
+                        crate::applog::work::kind_of(&f.name),
+                        bytes.len() / 1024,
+                        pcm.seconds(),
+                        pcm.rate
+                    ),
+                );
+                Ok(Taken::Sound(stem(&f.name), pcm))
+            }
             None if movie_named => Err("the movie has no sound".to_owned()),
             None => Err("the sound couldn't be read".to_owned()),
         };
