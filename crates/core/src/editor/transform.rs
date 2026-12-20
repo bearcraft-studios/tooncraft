@@ -494,7 +494,21 @@ fn content_bounds(cache: &mut HashMap<Id, (u64, IRect)>, l: &DrawingLayer) -> IR
     {
         return *r;
     }
-    let r = l.pixels.painted_bounds();
+    // (a symbol's frame laid out for the GPU: told from the pictures it lays, each one's own box kept
+    // under its number, never drawn on the processor for it)
+    let page = IRect::from_size(l.pixels.width(), l.pixels.height());
+    let laid = tooncraft_engine::nested::of(l).filter(|_| l.pixels.is_undrawn());
+    let told = laid.and_then(|n| {
+        n.painted_on(page, &mut |part| match cache.get(&part.id) {
+            Some((_, r)) => *r,
+            None => {
+                let r = part.pixels.content_bounds();
+                cache.insert(part.id, (0, r));
+                r
+            }
+        })
+    });
+    let r = told.unwrap_or_else(|| l.pixels.painted_bounds());
     // (cleared past a frame's worth of layers and more: a frame of more layers than it kept had
     // every one read again at every move of a drag, snapping to their boxes)
     if cache.len() >= BOUNDS_KEPT {

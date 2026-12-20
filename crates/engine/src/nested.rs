@@ -25,7 +25,7 @@ use crate::geom::{Affine, IRect, Vec2};
 use crate::layered::{Layered, colour_over};
 use crate::project::DrawingLayer;
 use crate::raster::{Packed, Raster};
-use crate::transform::{back_map, mapped_bounds, pixel_under};
+use crate::transform::{back_map, mapped_bounds, pixel_under, place, whole_move};
 
 /// A symbol's frame laid out (see the module).
 #[derive(Clone, Debug)]
@@ -395,6 +395,54 @@ impl Nested {
         })
     }
 
+    /// The box round what the processor's picture of it paints on its holder's canvas `page`, told
+    /// from the pictures it lays without drawing it: `ink` gives the box round what a part's own
+    /// picture paints (asked again for each frame a picture shows on: worth keeping by its id). A
+    /// part turned or scaled is placed alone, and only when it may reach past the others. None where
+    /// only the picture drawn tells: something see-through or erased, a run masked by a base that
+    /// hides itself, or a picture reaching past the page. (The transform tool's box round a symbol
+    /// layer had its whole frame drawn on the processor at each frame scrubbed to and each marker
+    /// picked, the interface held meanwhile.)
+    pub fn painted_on(&self, page: IRect, ink: &mut dyn FnMut(&NestedPart) -> IRect) -> Option<IRect> {
+        // (adjustments change colours alone; worked on at another size, the edges change too)
+        let colours_alone = self.effects.iter().all(|k| matches!(k, EffectKind::Adjustments { .. }));
+        if self.paper.is_some() || !colours_alone || self.full.is_some() || self.smaller.is_some() {
+            return None;
+        }
+        let mut known = IRect::EMPTY;
+        // those turned or scaled, with the box they can't reach past
+        let mut turned: Vec<(IRect, &NestedPart)> = Vec::new();
+        let inside = IRect::from_size(self.size.0, self.size.1);
+        for part in painting(&self.items)? {
+            let inner = part.nested.as_ref().and_then(|n| n.painted_on(inside, ink));
+            let own = inner.unwrap_or_else(|| ink(part));
+            if own.is_empty() {
+                continue;
+            }
+            let reach = match whole_move(part.matrix) {
+                Some((x, y)) => IRect::new(own.x0 + x, own.y0 + y, own.x1 + x, own.y1 + y),
+                None => mapped_bounds(part.matrix, own),
+            };
+            if reach.intersect(page) != reach {
+                return None;
+            }
+            if whole_move(part.matrix).is_some() {
+                known = known.union(reach);
+            } else {
+                turned.push((reach, part));
+            }
+        }
+        // (the farthest reaching first: the others then mostly lie within it)
+        turned.sort_by_key(|(r, _)| std::cmp::Reverse(u64::from(r.width()) * u64::from(r.height())));
+        for (reach, part) in turned {
+            if known.union(reach) != known {
+                known =
+                    known.union(place(&part.pixels, part.matrix, page.width(), page.height(), false).painted_bounds());
+            }
+        }
+        Some(known)
+    }
+
     /// A copy to look up many points in (see [`Nested::colour_at`]): each picture a lookup reads
     /// with its tiles taken once (see [`Raster::for_reading`]), each frame in it the same way (one
     /// copy for each frame however often it is laid).
@@ -438,6 +486,26 @@ impl Nested {
     pub fn picture_count(&self) -> usize {
         self.items.iter().flat_map(Layered::leaves).map(|p| p.nested.as_ref().map_or(1, |n| n.picture_count())).sum()
     }
+}
+
+/// The pictures of `items` that paint what they lay: every one at full strength, a base shown under
+/// its run the base alone (the run is kept where it covers). None when something else tells what is
+/// painted.
+fn painting(items: &[Layered<NestedPart>]) -> Option<Vec<&NestedPart>> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Layered::One(p) if p.opacity >= 1.0 && p.blend != BlendMode::Erase => out.push(p),
+            Layered::Group { items, opacity, blend, tint: None } if *opacity >= 1.0 && *blend != BlendMode::Erase => {
+                out.extend(painting(items)?);
+            }
+            Layered::Masked { base, show_base: true, inverted: false, blend, .. } if *blend != BlendMode::Erase => {
+                out.extend(painting(base)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 fn collect(n: &Arc<Nested>, out: &mut Vec<Arc<Nested>>, seen: &mut HashSet<u64>) {
@@ -516,3 +584,6 @@ pub fn of_layer(l: &DrawingLayer) -> Option<&Arc<Nested>> {
 pub fn of(l: &DrawingLayer) -> Option<&Nested> {
     l.symbol.as_ref().and_then(|u| u.nested.as_deref())
 }
+
+#[cfg(test)]
+mod painted_tests;
