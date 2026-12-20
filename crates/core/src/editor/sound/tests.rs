@@ -458,3 +458,61 @@ fn the_start_grip_trims_a_piece_of_sound_where_it_plays() {
     assert!(e.undo());
     assert_eq!(piece(&e), (5, 24, 0));
 }
+
+/// A long sound's waveform lies where the sound is heard: a click a second for a minute, its cell as
+/// wide as the timeline first shows it (80 points a frame, 115 200 in all). The bars were worked out
+/// for the first 16 384 points alone with the whole sound squeezed into them, so from 9 s on at that
+/// size (at 24 frames a second) the waveform ran ahead of the sound, seven times too quick here, and
+/// stopped: 6.9 s off at the click at 8 s.
+#[test]
+fn a_long_sounds_waveform_lies_where_it_is_heard() {
+    const POINTS: f64 = 80.0;
+    let mut e = editor();
+    let samples = (0..60 * 44_100)
+        .map(|n| {
+            if n % 44_100 >= 400 {
+                0
+            } else if n % 2 == 0 {
+                30_000
+            } else {
+                -30_000
+            }
+        })
+        .collect();
+    assert!(e.import_sound("Clicks", &Pcm::new(44_100, 1, samples), false));
+    let d = &e.clip().unwrap().layers[0].drawings[0];
+    let (id, columns) = (d.id, d.length as usize * 80);
+    assert_eq!(columns, 115_200);
+    let pieces = e.sound_pieces();
+    let starts = |loud: &[bool], each: f64, from: f64| -> Vec<f64> {
+        let begin = |i: &usize| loud[*i] && (*i == 0 || !loud[*i - 1]);
+        (0..loud.len()).filter(begin).map(|i| from + i as f64 * each).collect()
+    };
+    let near = |drawn: &[f64], from: usize| {
+        for (k, t) in drawn.iter().enumerate() {
+            let second = from + k;
+            let heard: Vec<bool> = audio::mix::mix(&pieces, 44_100, 1, second as f64 - 0.5, 44_100)
+                .iter()
+                .map(|v| v.abs() > 0.1)
+                .collect();
+            let heard = starts(&heard, 1.0 / 44_100.0, second as f64 - 0.5)[0];
+            let ms = (t - heard) * 1000.0;
+            assert!(ms.abs() < 7.0, "the click at {second} s is drawn {ms:.0} ms from where it is heard");
+        }
+    };
+    // as drawn from the cell's start: a bar a point
+    let point = 1.0 / POINTS / 24.0;
+    let drawn = |bars: &[f32], first: usize| {
+        starts(&bars.iter().map(|b| *b > 0.1).collect::<Vec<_>>(), point, first as f64 * point)
+    };
+    let first = drawn(&e.cell_wave(id, columns), 0);
+    near(&first, 0);
+    assert_eq!(first.len(), 9);
+    // and a screen's width anywhere along it: each has the clicks of its second and a bit
+    for second in [10, 31, 59] {
+        let from = second * 24 * 80 - 500;
+        let bars = drawn(&e.cell_wave_in(id, columns, from..from + 1500), from);
+        assert_eq!(bars.len(), 1);
+        near(&bars, second);
+    }
+}
