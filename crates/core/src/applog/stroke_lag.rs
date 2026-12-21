@@ -118,6 +118,8 @@ pub(crate) struct StrokeLag {
     pointer: Option<u64>,
     kind: &'static str,
     brush: Option<(String, f32)>,
+    /// What the brush lays: its mode and the shape it stamps.
+    lays: Option<String>,
     /// When the samples taken into the stroke and not yet shown came (the session's clock,
     /// seconds) and how long before that their events came (ms; not a number where it isn't
     /// known), what the frame being gathered showed of them as its pictures' making began, and
@@ -166,6 +168,11 @@ impl StrokeLag {
         if let Some((_, age)) = self.coming.filter(|&(p, age)| p == pointer && age.is_finite()) {
             self.to_app.add(age);
         }
+    }
+
+    /// What the brush of the stroke just begun lays.
+    pub(crate) fn lays(&mut self, words: String) {
+        self.lays = Some(words);
     }
 
     /// An event of pointer `pointer` that came `age` ms after the system timed it (see
@@ -298,7 +305,8 @@ impl StrokeLag {
     fn words(&mut self, stamps: (Duration, Duration), lift: Option<&Lift>) -> String {
         let mut parts = Vec::with_capacity(9);
         if let Some((name, size)) = &self.brush {
-            parts.push(format!("“{name}” at {} px", short(*size)));
+            let lays = self.lays.as_deref().map_or_else(String::new, |w| format!(", {w}"));
+            parts.push(format!("“{name}” at {} px{lays}", short(*size)));
         }
         if self.delays.count > 0 {
             parts.push(format!("{} to paint {}", self.kind, self.delays.said()));
@@ -372,6 +380,7 @@ impl StrokeLag {
     fn forget(&mut self) {
         self.pointer = None;
         self.brush = None;
+        self.lays = None;
         self.waiting.clear();
         self.gathering = None;
         self.gathered = None;

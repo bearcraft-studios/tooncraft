@@ -302,7 +302,8 @@ fn a_pen_stroke_s_line_tells_its_lag() {
     let line = strokes[0];
     println!("{line}");
     let short = crate::applog::input::short;
-    assert!(line.contains(&format!(", lifted; “{name}” at {} px; pen to paint ", short(size))), "{line}");
+    let lays = s.edit(|e| crate::brushes::tip_words(e.brush()));
+    assert!(line.contains(&format!(", lifted; “{name}” at {} px, {lays}; pen to paint ", short(size))), "{line}");
     assert!(line.contains(" ms at most; 3 frames, "), "{line}");
     assert!(line.contains("; at most 8 samples waiting at once, 8.3 a frame; stamps "), "{line}");
     // no sample waited longer than the whole stroke took

@@ -727,6 +727,9 @@ impl Touches {
             let paints = matches!(tool, Tool::Brush | Tool::Eraser | Tool::Smudge);
             let brush = paints.then(|| (e.brush().name.as_str(), e.brush_size_px()));
             self.log.began(ev, tool, brush, e.view().screen_to_canvas(at), e.viewport().density);
+            if paints {
+                self.log.lays(crate::brushes::tip_words(e.brush()));
+            }
         } else {
             self.log.not_taken(ev, tool);
         }

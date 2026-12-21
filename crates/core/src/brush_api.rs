@@ -844,6 +844,7 @@ impl Session {
         if earlier && let Err(e) = library.save(&dir) {
             log::warn!("keeping the brushes brought up to the stock sets in {}: {e}", dir.display());
         }
+        crate::brushes::tell_missing_pictures(&library);
         let held: Vec<String> = std::fs::read(dir.join("held.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())

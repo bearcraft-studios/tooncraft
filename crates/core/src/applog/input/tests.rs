@@ -287,9 +287,10 @@ fn the_session_tells_the_strokes_it_is_handed() {
     });
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert!(lines[0].starts_with("stroke: pen stroke with the brush: 3 samples in 0.20 s, "), "{}", lines[0]);
-    let (name, size) = s.edit(|e| (e.brush().name.clone(), e.brush_size_px()));
+    let (name, size, lays) =
+        s.edit(|e| (e.brush().name.clone(), e.brush_size_px(), crate::brushes::tip_words(e.brush())));
     let lag = format!(
-        ", pressure 0.30–0.60, lifted; “{name}” at {} px; pen to paint: no sample shown while it was laid; no \
+        ", pressure 0.30–0.60, lifted; “{name}” at {} px, {lays}; pen to paint: no sample shown while it was laid; no \
          frame drawn while it was laid; at most 0 samples waiting at once; stamps ",
         short(size)
     );

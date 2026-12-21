@@ -216,6 +216,13 @@ impl InputLog {
         self.lag = Some((lag, clock));
     }
 
+    /// What the brush of the stroke just begun lays (see [`crate::brushes::tip_words`]).
+    pub(crate) fn lays(&mut self, words: String) {
+        if let Some((lag, _)) = &self.lag {
+            lag.lock().lays(words);
+        }
+    }
+
     /// How many strokes began so far.
     pub(crate) fn begun(&self) -> u64 {
         self.begun

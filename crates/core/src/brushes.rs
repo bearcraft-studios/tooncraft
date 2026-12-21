@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use tooncraft_engine::brush::{BrushSettings, file, pack};
+use tooncraft_engine::brush::textures::{self, TextureKind};
+use tooncraft_engine::brush::{BrushMode, BrushSettings, file, pack};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::raster::Raster;
@@ -451,6 +452,52 @@ pub(crate) fn preview_by(
     let r = paint.add_dabs(&builder.finish());
     paint.apply(&mut raster, r);
     raster.read_rect(raster.bounds())
+}
+
+/// Whether the picture of `kind` that `id` names is there to draw with.
+fn has_picture(id: &str, kind: TextureKind) -> bool {
+    textures::find(id).is_some_and(|t| t.kind == kind)
+}
+
+/// What `brush` lays, for a stroke's line in the log: its mode, the shape it stamps (a stock one by
+/// its name, an imported one never by its own) or that a hard round stands in for one that is
+/// missing, and the engine that made it.
+pub(crate) fn tip_words(brush: &BrushSettings) -> String {
+    let mut words = match brush.mode {
+        BrushMode::VectorShape => "vector shapes".to_owned(),
+        BrushMode::VectorStroke => "vector strokes".to_owned(),
+        BrushMode::Pixel => match textures::find(&brush.shape).filter(|t| t.kind == TextureKind::Shape) {
+            Some(t) if t.id.starts_with("tooncraft.") => format!("the shape “{}”", t.name),
+            Some(_) => "an imported shape".to_owned(),
+            None => "a hard round, as its shape's picture is missing".to_owned(),
+        },
+    };
+    if brush.mode == BrushMode::Pixel && !has_picture(&brush.grain, TextureKind::Grain) {
+        words.push_str(", plain, as its grain's picture is missing");
+    }
+    if let Some(engine) = crate::plugins::engines::Binding::of(brush) {
+        words.push_str(&format!(", made by {}", engine.key));
+    }
+    words
+}
+
+/// Tells the log which brushes of `library` name a picture that isn't there (a hard round or a plain
+/// grain stands in for it), the first few by name.
+pub(crate) fn tell_missing_pictures(library: &BrushLibrary) {
+    let missing: Vec<&str> = library
+        .collections
+        .iter()
+        .flat_map(|c| &c.brushes)
+        .filter(|b| b.mode == BrushMode::Pixel)
+        .filter(|b| !has_picture(&b.shape, TextureKind::Shape) || !has_picture(&b.grain, TextureKind::Grain))
+        .map(|b| b.name.as_str())
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let named = missing.iter().take(8).map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", ");
+    let text = format!("brushes whose picture is missing, a plain one in its place: {} ({named})", missing.len());
+    crate::applog::work::told("brushes", true, &text);
 }
 
 /// Our collections as an earlier version shipped them (for tests).

@@ -285,3 +285,45 @@ fn previews_show_a_stroke() {
         }
     }
 }
+
+/// The log says what a brush lays: a stock shape by its name, a missing one as the hard round that
+/// stands in for it, and a vector brush as one (#116: every brush "like hard round").
+#[test]
+fn a_brush_s_words_tell_the_shape_it_really_lays() {
+    let lib = BrushLibrary::defaults();
+    let stamped = lib.collections.iter().flat_map(|c| &c.brushes).find(|b| b.mode == BrushMode::Pixel).unwrap();
+    let shape = textures::find(&stamped.shape).unwrap().name;
+    assert_eq!(tip_words(stamped), format!("the shape “{shape}”"));
+    let lost = BrushSettings { shape: "someone.else".into(), grain: "nobody".into(), ..stamped.clone() };
+    assert_eq!(
+        tip_words(&lost),
+        "a hard round, as its shape's picture is missing, plain, as its grain's picture is missing"
+    );
+    // a grain's picture is no shape's
+    let mixed = BrushSettings { shape: stamped.grain.clone(), ..stamped.clone() };
+    assert_eq!(tip_words(&mixed), "a hard round, as its shape's picture is missing");
+    let vector = BrushSettings { mode: BrushMode::VectorStroke, ..lost };
+    assert_eq!(tip_words(&vector), "vector strokes");
+}
+
+/// A library naming pictures that aren't there says so in the log as it is read, once, with the
+/// brushes' names; the one we ship says nothing.
+#[test]
+fn a_library_with_missing_pictures_tells_the_log_which_brushes() {
+    use crate::applog::notes::capture::captured;
+    let mut lib = BrushLibrary::defaults();
+    let ((), lines) = captured(|| tell_missing_pictures(&lib));
+    assert!(lines.is_empty(), "{lines:?}");
+    let place =
+        lib.collections.iter().position(|c| c.brushes.iter().filter(|b| b.mode == BrushMode::Pixel).count() >= 2);
+    let brushes = &mut lib.collections[place.unwrap()].brushes;
+    let mut names = Vec::new();
+    for b in brushes.iter_mut().filter(|b| b.mode == BrushMode::Pixel).take(2) {
+        b.shape = "gone".into();
+        names.push(format!("“{}”", b.name));
+    }
+    let ((), lines) = captured(|| tell_missing_pictures(&lib));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let said = format!("brushes whose picture is missing, a plain one in its place: 2 ({})", names.join(", "));
+    assert!(lines[0].contains(&said), "{}", lines[0]);
+}
