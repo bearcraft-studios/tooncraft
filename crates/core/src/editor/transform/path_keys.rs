@@ -7,6 +7,8 @@
 //! dragged moves its handle, the other one following as the two went together when the drag
 //! began (mirrored, kept on one line, or not at all; not at all while a second finger is down).
 //! Nothing is keyed but the key itself, and the last key can't be taken while the frame is past it.
+//! Keys that lie over one another (a layer keyed twice before it was moved, or that comes back to
+//! where it was) are told apart by the frame: a press there is the current frame's.
 
 use crate::editor::Step;
 use tooncraft_engine::geom::{Affine, Vec2};
@@ -133,6 +135,10 @@ pub(super) struct PathPoints {
     pub screen: Vec<Vec2>,
     /// How many of the keys take touches: all but the last while the frame is past it.
     pub touchable: usize,
+    /// The key on the current frame.
+    pub current: Option<usize>,
+    /// Where the target itself is at the frame, on the screen.
+    pub here: Vec2,
     /// The map from the target's parent to the screen.
     pub parent: Affine,
 }
@@ -149,6 +155,19 @@ impl PathPoints {
             .map(|(out, d)| (out, self.parent.apply(key.at + d)))
             .collect()
     }
+
+    /// The key a press nearest key `k` takes, keys no further than `apart` from it lying over it:
+    /// the current frame's where that is one of them. With no key on the frame, and the target
+    /// itself where two keys or more lie, none: the press moves the target, on its own frame.
+    fn taken(&self, k: usize, apart: f32) -> Option<usize> {
+        let at = *self.screen.get(k)?;
+        let over = |p: Vec2| p.distance(at) <= apart;
+        match self.current.and_then(|c| Some((c, *self.screen.get(c)?))) {
+            Some((c, p)) => Some(if over(p) { c } else { k }),
+            None if over(self.here) && self.screen.iter().filter(|p| over(**p)).count() > 1 => None,
+            None => Some(k),
+        }
+    }
 }
 
 impl Editor {
@@ -158,7 +177,8 @@ impl Editor {
         if !self.xf.motion_path {
             return None;
         }
-        let (_, _, keys, local) = self.target_parts(t)?;
+        let (_, plain, keys, local) = self.target_parts(t)?;
+        let now = plain.tweened(keys, local).position;
         let c = keys.channel(keyframes::POSITION).filter(|c| c.keys.len() >= 2)?;
         let keys: Vec<PathKey> = c
             .keys
@@ -175,11 +195,13 @@ impl Editor {
         let screen = keys.iter().map(|k| parent.apply(k.at)).collect();
         let last = keys.last()?.frame;
         let touchable = if local > last { keys.len() - 1 } else { keys.len() };
-        Some(PathPoints { keys, screen, touchable, parent })
+        let current = keys.iter().position(|k| k.frame == local);
+        Some(PathPoints { keys, screen, touchable, current, here: parent.apply(now), parent })
     }
 
     /// What a press at screen point `at` takes on target `t`'s motion path: the key or knob nearest
-    /// it among those whose touch square holds it.
+    /// it among those whose touch square holds it (of keys lying over one another the current
+    /// frame's, see [`PathPoints::taken`]).
     pub(super) fn path_grab(&self, t: Target, at: Vec2) -> Option<Grab> {
         let pp = self.path_points(t)?;
         let reach = (PATH_POINT_BOX / 2.0 + HIT_PADDING) * self.reach_density();
@@ -203,7 +225,10 @@ impl Editor {
                 consider(p, Grab::PathKnob { key: k, out, joint });
             }
         }
-        best.map(|b| b.1)
+        match best?.1 {
+            Grab::PathKey(k) => pp.taken(k, PATH_POINT_BOX / 2.0 * self.reach_density()).map(Grab::PathKey),
+            knob => Some(knob),
+        }
     }
 
     /// A press on the motion path goes on to screen point `at`: the key, or its handle, follows.
@@ -413,6 +438,11 @@ mod tests {
     /// (40..60, 40..60) on a drawing ten frames long, its position keyed on frames 0, 4 and 8 at
     /// (50, 50), (100, 50) and (100, 80); the transform tool picked, snapping off.
     fn keyed() -> Editor {
+        keyed_on(&[(0, 50.0, 50.0), (4, 100.0, 50.0), (8, 100.0, 80.0)])
+    }
+
+    /// The same with its position keyed at the frames and places of `at`.
+    fn keyed_on(at: &[(i64, f32, f32)]) -> Editor {
         let mut e = Editor::new(Project::new("t", 200, 100, 24));
         e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
         e.view = View::from_affine(Affine::IDENTITY);
@@ -421,7 +451,7 @@ mod tests {
         l.pixels.paste(40, 40, 20, 20, &black);
         l.settle_pivot();
         let mut c = Channel::new(keyframes::POSITION, keyframes::POINT);
-        for (frame, x, y) in [(0, 50.0, 50.0), (4, 100.0, 50.0), (8, 100.0, 80.0)] {
+        for &(frame, x, y) in at {
             c.keys.push(Key { frame, value: point((x, y), (0.0, 0.0), (0.0, 0.0)), easing: Easing::default() });
         }
         l.keyframes.channels.push(c);
@@ -529,6 +559,71 @@ mod tests {
         drag(&mut e, (100.0, 80.0), (100.0, 90.0));
         assert_eq!(value(&e, 2), point((100.0, 90.0), (0.0, 0.0), (0.0, 0.0)));
         assert_eq!(keys(&e, keyframes::POSITION).len(), 3);
+    }
+
+    /// The position keys: frame, across and down.
+    fn placed(e: &Editor) -> Vec<(i64, f32, f32)> {
+        let of = |k: &Key| match k.value {
+            KeyValue::Point { at, .. } => (k.frame, at.x, at.y),
+            _ => (k.frame, f32::NAN, f32::NAN),
+        };
+        keys(e, keyframes::POSITION).iter().map(of).collect()
+    }
+
+    #[test]
+    fn of_keys_over_one_another_a_press_takes_the_current_frames() {
+        // away and back: the first and the last key in one place, the middle one apart
+        let mut e = keyed_on(&[(0, 50.0, 50.0), (4, 120.0, 50.0), (8, 50.0, 50.0)]);
+        e.go_to_frame(9);
+        drag(&mut e, (50.0, 50.0), (60.0, 80.0));
+        assert_eq!(placed(&e), [(0, 50.0, 50.0), (4, 120.0, 50.0), (8, 60.0, 80.0)]);
+        assert!(e.undo());
+        // on the first frame the first key; the middle one, apart, by itself from any frame
+        e.go_to_frame(1);
+        drag(&mut e, (50.0, 50.0), (60.0, 20.0));
+        drag(&mut e, (120.0, 50.0), (120.0, 70.0));
+        assert_eq!(placed(&e), [(0, 60.0, 20.0), (4, 120.0, 70.0), (8, 50.0, 50.0)]);
+        assert!(e.undo() && e.undo());
+        // the layer elsewhere, on a frame with a key of its own: the nearest, the first of the two
+        e.go_to_frame(5);
+        drag(&mut e, (50.0, 50.0), (60.0, 20.0));
+        assert_eq!(placed(&e), [(0, 60.0, 20.0), (4, 120.0, 50.0), (8, 50.0, 50.0)]);
+        // a finger can't tell keys a few pixels apart either; further apart the nearest is meant
+        for (last, moved) in [(55.0, 1), (62.0, 0)] {
+            let mut e = keyed_on(&[(0, 50.0, 50.0), (8, last, 50.0)]);
+            e.go_to_frame(9);
+            drag(&mut e, (49.0, 50.0), (60.0, 80.0));
+            let mut want = [(0, 50.0, 50.0), (8, last, 50.0)];
+            (want[moved].1, want[moved].2) = (60.0, 80.0);
+            assert_eq!(placed(&e), want, "the last key at {last}");
+        }
+    }
+
+    #[test]
+    fn a_layer_on_keys_over_one_another_is_keyed_on_a_frame_between_or_past_them() {
+        for frame in [5, 10] {
+            for held in [(50.0, 50.0), (51.0, 51.0)] {
+                let mut e = keyed_on(&[(0, 50.0, 50.0), (7, 50.0, 50.0)]);
+                e.go_to_frame(frame);
+                drag(&mut e, held, (held.0 + 50.0, held.1));
+                let mut want = vec![(0, 50.0, 50.0), (7, 50.0, 50.0), (i64::from(frame) - 1, 100.0, 50.0)];
+                want.sort_by_key(|k| k.0);
+                assert_eq!(placed(&e), want, "on frame {frame} held at {held:?}");
+                assert!(e.undo());
+                assert_eq!(placed(&e), [(0, 50.0, 50.0), (7, 50.0, 50.0)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_deleted_from_the_menu_of_keys_over_one_another_is_the_current_frames() {
+        let mut e = keyed_on(&[(0, 50.0, 50.0), (8, 50.0, 50.0)]);
+        e.go_to_frame(9);
+        tap(&mut e, (50.0, 50.0));
+        assert_eq!(e.transform_gizmo().unwrap().path_key_picked, Some(1));
+        tap(&mut e, (50.0, 50.0));
+        assert!(e.transform_action(TransformAction::PathDelete));
+        assert_eq!(placed(&e), [(0, 50.0, 50.0)]);
     }
 
     #[test]

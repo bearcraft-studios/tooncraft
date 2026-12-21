@@ -4129,6 +4129,8 @@ mod frame_tests;
 #[cfg(test)]
 mod fx_paused_tests;
 #[cfg(test)]
+mod key_drag_tests;
+#[cfg(test)]
 mod layers_timing_tests;
 #[cfg(test)]
 mod leave_and_return_tests;
