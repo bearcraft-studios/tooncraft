@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 mod app_api;
 
 fn main() {
-    let properties = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../android/gradle.properties");
+    // (the folder it runs for, not the one it was compiled in: a build cache may hand it on from another
+    // checkout, gone since, and the version was then the crates' own)
+    let crate_dir = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_default();
+    let properties = crate_dir.join("../../android/gradle.properties");
     println!("cargo:rerun-if-changed={}", properties.display());
     // a nightly's version (<version>-nightly.<date>.<n>), which the release workflow and the
     // Android build give as TOONCRAFT_APP_VERSION, else gradle.properties'
