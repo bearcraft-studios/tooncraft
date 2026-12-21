@@ -245,7 +245,8 @@ struct Queue {
     lined: HashSet<usize>,
     /// Those asked for last for the frames coming next while playing (see [`unpack_next`]).
     next: HashSet<usize>,
-    busy: usize,
+    /// The pictures being unpacked now, by where they are in memory.
+    taken: HashSet<usize>,
     workers: usize,
 }
 
@@ -255,13 +256,15 @@ fn spot(p: &Arc<Packed>) -> usize {
 }
 
 impl Queue {
-    /// Nothing waits any more: each is lined up again when next asked for. (Those waiting when the
-    /// app went out of sight were left marked as in line: asked for again, no worker ever got them,
-    /// and a clear picture stood in their place from then on.)
+    /// Nothing waits any more: each is lined up again when next asked for. Only those being
+    /// unpacked now stay marked as in line, whatever else was: one marked so that no worker has
+    /// would never be unpacked, a clear picture in its place for good, and so would another picture
+    /// made later where it was in memory (a project opened again). (Those waiting when the app went
+    /// out of sight were left marked so, and its canvas went white until it was started again.)
     fn forget_waiting(&mut self) {
-        for x in self.waiting.drain(..) {
-            self.lined.remove(&spot(&x));
-        }
+        self.waiting.clear();
+        let Queue { lined, taken, .. } = self;
+        lined.retain(|at| taken.contains(at));
     }
 
     /// `pictures` lined up before all others as [`unpack_next`] says: those it lined up before and
@@ -309,14 +312,14 @@ impl Queue {
     /// The next picture to unpack, counted as being unpacked.
     fn take(&mut self) -> Option<Arc<Packed>> {
         let x = self.waiting.pop_front()?;
-        self.busy += 1;
+        self.taken.insert(spot(&x));
         Some(x)
     }
 
     /// Picture `x` (taken) unpacked or left: out of line.
     fn done(&mut self, x: &Arc<Packed>) {
         self.lined.remove(&spot(x));
-        self.busy = self.busy.saturating_sub(1);
+        self.taken.remove(&spot(x));
     }
 }
 
@@ -379,8 +382,10 @@ fn work() {
         };
         // (one nothing holds but the queue any more isn't wanted: a symbol's picture of a frame
         // since left, a project closed)
+        // (one whose unpacking panics is out of line all the same, and the worker goes on: else it
+        // stayed marked as in line, clear for good, and the workers were one fewer)
         if Arc::strong_count(&next) > 1 {
-            Packed::unpack(&next);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Packed::unpack(&next)));
         }
         if let Ok(mut q) = p.queue.lock() {
             q.done(&next);
@@ -392,7 +397,7 @@ fn work() {
 /// Whether pictures wait to be unpacked or are being unpacked now (the screen is drawn again as
 /// they come).
 pub fn unpacking() -> bool {
-    pool().queue.lock().is_ok_and(|q| !q.waiting.is_empty() || q.busy > 0)
+    pool().queue.lock().is_ok_and(|q| !q.waiting.is_empty() || !q.taken.is_empty())
 }
 
 /// `pixels` when its pixels are there (kept until another frame is drawn); else a clear picture
@@ -550,12 +555,12 @@ mod tests {
         assert_eq!(order(&q), [2, 1, 0]);
         // one being unpacked isn't lined up again; asked for once it is done, it is
         let taken = q.take().unwrap();
-        assert!(Arc::ptr_eq(&taken, &c) && q.busy == 1);
+        assert!(Arc::ptr_eq(&taken, &c) && q.taken.len() == 1);
         q.line_up(vec![c.clone()], true);
         assert_eq!(order(&q), [1, 0]);
         q.done(&taken);
         drop(taken);
-        assert_eq!(q.busy, 0);
+        assert!(q.taken.is_empty());
         q.line_up(vec![c.clone()], false);
         assert_eq!(order(&q), [1, 0, 2]);
         // out of sight: none waits, and each is in line again once asked for
@@ -563,6 +568,16 @@ mod tests {
         assert!(q.waiting.is_empty());
         q.line_up(vec![a.clone(), c.clone()], false);
         assert_eq!(order(&q), [0, 2], "lined up again");
+        // one marked as in line that no worker has (whatever left it so) is lined up again once the
+        // app comes back; one being unpacked stays in line
+        let held = q.take().unwrap();
+        q.lined.insert(spot(&b));
+        q.line_up(vec![b.clone()], false);
+        assert_eq!(order(&q), [2], "b kept out of line");
+        q.forget_waiting();
+        q.line_up(vec![a.clone(), b.clone(), c.clone()], false);
+        assert_eq!(order(&q), [1, 2], "a being unpacked, b and c lined up again");
+        q.done(&held);
         // playing: the next frames' before the others, those played past gone from the line
         let mut q = Queue::default();
         q.line_up(vec![c.clone()], false);
