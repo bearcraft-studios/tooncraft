@@ -393,6 +393,33 @@ fn checked() -> Editor {
     e
 }
 
+#[test]
+fn a_point_held_while_the_frame_changes_is_keyed_on_the_frame_it_was_dragged_on() {
+    let mut e = laid();
+    for _ in 0..9 {
+        e.extend_drawing();
+    }
+    e.pick_mesh_mode(MeshMode::Transform);
+    e.go_to_frame(10);
+    let id = mesh_id(&e);
+    e.select_effect(Some(id));
+    drag(&mut e, (150.0, 150.0), (160.0, 150.0));
+    let ends = |e: &Editor| {
+        let keys = mesh(e).1;
+        [0, 9].map(|f| keys.float_at("cx,4", f).map(f32::round))
+    };
+    assert_eq!(ends(&e), [Some(150.0), Some(160.0)]);
+    let (from, to) = (screen(&e, 160.0, 150.0), screen(&e, 180.0, 150.0));
+    assert!(e.stroke_begin(from, 1.0));
+    e.stroke_to(to, 1.0);
+    e.go_to_frame(1);
+    e.stroke_to(to + Vec2::new(2.0, 0.0), 1.0);
+    e.stroke_end();
+    assert_eq!(ends(&e), [Some(150.0), Some(180.0)]);
+    assert!(e.undo());
+    assert_eq!(ends(&e), [Some(150.0), Some(160.0)]);
+}
+
 /// Every point of the mesh dragged by (`dx`, `dy`) from where it shows at `frame` (by `from` past
 /// where it rests), keyed there.
 fn drag_all(e: &mut Editor, frame: u32, from: (f32, f32), (dx, dy): (f32, f32)) {

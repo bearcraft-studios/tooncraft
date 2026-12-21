@@ -1875,6 +1875,16 @@ mod tests {
         assert_eq!(opacity_keys(&e), vec![0, 5, 9]);
         assert!(e.undo());
         assert_eq!(opacity_keys(&e), vec![0, 5]);
+        // the frame reached by the jump buttons too
+        e.fast_forward();
+        assert_eq!(e.frame(), 10);
+        assert!(e.set_drawing_layer_opacity(0.7));
+        e.fast_reverse();
+        assert!(e.set_drawing_layer_opacity(0.3));
+        assert!(e.undo());
+        assert_eq!(opacity_keys(&e), vec![0, 5, 9]);
+        assert!(e.undo());
+        assert_eq!(opacity_keys(&e), vec![0, 5]);
         assert!(e.undo());
         assert!(opacity_keys(&e).is_empty());
     }

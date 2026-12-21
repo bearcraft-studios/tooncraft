@@ -4102,6 +4102,7 @@ impl Editor {
             || self.selection_drawing()
             || self.path_pressing()
             || self.bone_pressing()
+            || self.mesh_pressing()
             || self.text_pressing()
             || self.crop_pressing()
         {
@@ -5915,16 +5916,18 @@ impl Editor {
     }
 
     pub fn fast_reverse(&mut self) {
-        self.player.pause();
-        self.clear_secondary();
-        self.frame = self.looping.reverse_target(self.frame);
-        self.changed();
+        self.jump_to(self.looping.reverse_target(self.frame));
     }
 
     pub fn fast_forward(&mut self) {
+        self.jump_to(self.looping.forward_target(self.frame, self.length()));
+    }
+
+    /// Playback stops and the frame goes to `frame`, as by any other way there: a drag still held
+    /// ends first, on the frame it was made on.
+    fn jump_to(&mut self, frame: u32) {
         self.player.pause();
-        self.clear_secondary();
-        self.frame = self.looping.forward_target(self.frame, self.length());
+        self.go_to_frame(frame);
         self.changed();
     }
 

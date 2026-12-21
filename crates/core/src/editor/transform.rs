@@ -1419,6 +1419,10 @@ impl Editor {
     }
 
     pub(super) fn transform_begin(&mut self, at: Vec2) -> bool {
+        // nothing of the tool's shows while the frames play: a drag would key whichever is reached
+        if self.playing() {
+            return false;
+        }
         // a neighbour out of its pegs with nothing painted has no box: a drag anywhere moves it
         let pegged = self.peg_edited().is_some();
         if pegged && self.peg_framed().is_none() {
@@ -2972,6 +2976,73 @@ mod tests {
         assert!(e.set_transform_field(TransformField::ScaleX, 2.0));
         assert!(layer(&e).keyframes.channel(SCALE_X).is_none());
         assert_eq!(layer(&e).transform.scale.x, 2.0);
+    }
+
+    /// Position, turn and scale as the keys have them `local` frames into the drawing.
+    fn keyed_at(e: &Editor, local: i64) -> Vec<Option<KeyValue>> {
+        let k = &layer(e).keyframes;
+        [POSITION, ROTATION, SCALE_X]
+            .iter()
+            .map(|c| k.channel(c)?.keys.iter().find(|k| k.frame == local).map(|k| k.value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_drag_held_while_the_frame_jumps_keys_the_frame_it_was_made_on() {
+        type Jump = fn(&mut Editor);
+        let jumps: [(Jump, &str); 2] =
+            [(Editor::fast_reverse, "fast reverse"), (|e| e.go_to_frame(1), "a frame picked")];
+        for (jump, name) in jumps {
+            for part in 0..3 {
+                let mut e = editor();
+                e.set_transform_snapping(false);
+                e.set_keyframe_mode(true);
+                // position, turn and scale keyed on the first and the last frame
+                e.go_to_frame(10);
+                assert!(e.set_transform_field(TransformField::X, 130.0));
+                assert!(e.set_transform_field(TransformField::Rotation, 1.0));
+                assert!(e.set_transform_field(TransformField::ScaleX, 3.0));
+                let (first, last) = (keyed_at(&e, 0), keyed_at(&e, 9));
+                assert!(first.iter().chain(&last).all(Option::is_some));
+                let g = e.transform_gizmo().unwrap();
+                let from = match part {
+                    0 => Vec2::new(143.0, 51.0),
+                    1 => Vec2::new(g.rotation.x, g.rotation.y),
+                    _ => Vec2::new(g.handles[0].x, g.handles[0].y),
+                };
+                assert!(e.stroke_begin(from, 1.0));
+                e.stroke_to(from + Vec2::new(-10.0, 20.0), 1.0);
+                e.stroke_to(from + Vec2::new(-20.0, 30.0), 1.0);
+                let there = keyed_at(&e, 9);
+                assert_ne!(there, last, "part {part} dragged");
+                // the frame jumps with the finger still down and moving
+                jump(&mut e);
+                assert_eq!(e.frame(), 1);
+                e.stroke_to(from + Vec2::new(-21.0, 31.0), 1.0);
+                e.stroke_end();
+                assert_eq!(keyed_at(&e, 0), first, "part {part}, {name}: the first frame's keys");
+                assert_eq!(keyed_at(&e, 9), there, "part {part}, {name}: the last frame's keys");
+                assert!(e.undo());
+                assert_eq!((keyed_at(&e, 0), keyed_at(&e, 9)), (first, last), "part {part}, {name}: one step");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_while_the_frames_play_moves_and_keys_nothing() {
+        let mut e = editor();
+        e.set_keyframe_mode(true);
+        e.go_to_frame(10);
+        assert!(e.set_transform_field(TransformField::X, 90.0));
+        let before = layer(&e).keyframes.clone();
+        e.play_pause(0.0);
+        assert!(e.playing() && e.transform_gizmo().is_none());
+        assert!(!e.stroke_begin(Vec2::new(50.0, 50.0), 1.0));
+        e.stroke_to(Vec2::new(70.0, 80.0), 1.0);
+        e.tick(3.0 / 24.0);
+        e.stroke_to(Vec2::new(90.0, 80.0), 1.0);
+        e.stroke_end();
+        assert_eq!(layer(&e).keyframes, before);
     }
 
     #[test]
