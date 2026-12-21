@@ -4123,6 +4123,8 @@ mod drag_timing_tests;
 #[cfg(test)]
 mod every_build_tests;
 #[cfg(test)]
+mod fill_cut_tests;
+#[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
 mod fx_paused_tests;
@@ -4144,8 +4146,6 @@ mod playback_tests;
 mod pointer_tests;
 #[cfg(test)]
 mod rig_frames_tests;
-#[cfg(test)]
-mod fill_cut_tests;
 #[cfg(test)]
 mod sharp_tests;
 #[cfg(test)]
