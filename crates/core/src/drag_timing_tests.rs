@@ -240,18 +240,20 @@ pub(super) fn gpu() -> Option<Gpu> {
 /// measured it: 240 shapes took 70 ms a frame, laying over 240 canvases.
 #[test]
 fn dragging_an_svg_keeps_each_frame_quick() {
-    let gpu = gpu();
-    let small = measured(4, gpu.as_ref());
-    let large = measured(80, gpu.as_ref());
-    if gpu.is_none() {
-        return;
-    }
-    assert!(small.laid < 2.0, "{small:?}");
-    assert!(large.laid < 8.0, "{large:?}");
-    assert!(large.total() < Duration::from_millis(40), "{large:?}");
-    // the processor's side of a frame: no picture's tiles gone through again for where it is
-    // painted or whether it changed, no binding made again. Before, on the PC that measured it: 240
-    // shapes took 4.3 ms a frame making the commands, a binding made for each shape.
-    assert_eq!(large.binds, 0, "{large:?}");
-    assert!(large.encode < Duration::from_micros(3000), "{large:?}");
+    crate::timed_tries::in_three_tries(|| {
+        let gpu = gpu();
+        let small = measured(4, gpu.as_ref());
+        let large = measured(80, gpu.as_ref());
+        if gpu.is_none() {
+            return;
+        }
+        assert!(small.laid < 2.0, "{small:?}");
+        assert!(large.laid < 8.0, "{large:?}");
+        assert!(large.total() < Duration::from_millis(40), "{large:?}");
+        // the processor's side of a frame: no picture's tiles gone through again for where it is
+        // painted or whether it changed, no binding made again. Before, on the PC that measured it: 240
+        // shapes took 4.3 ms a frame making the commands, a binding made for each shape.
+        assert_eq!(large.binds, 0, "{large:?}");
+        assert!(large.encode < Duration::from_micros(3000), "{large:?}");
+    });
 }

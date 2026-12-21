@@ -4153,6 +4153,8 @@ mod sharp_tests;
 #[cfg(test)]
 mod symbol_context_tests;
 #[cfg(test)]
+mod timed_tries;
+#[cfg(test)]
 mod undo_frames_tests;
 #[cfg(test)]
 mod vendored_tests;

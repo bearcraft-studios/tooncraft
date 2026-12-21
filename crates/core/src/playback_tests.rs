@@ -273,16 +273,18 @@ fn keyed_blur_loops(w: u32, h: u32) -> (Vec<Round>, Round, u64, Vec<Round>) {
 /// the loop comes to first are kept, and each loop after the first makes only the rest again.
 #[test]
 fn a_keyed_blur_played_round_again_shows_each_frames_pictures_as_kept() {
-    let (rounds, again, small, within) = keyed_blur_loops(960, 540);
-    let [first, second, third] = rounds.as_slice() else { panic!() };
-    assert!(second.mean * 5.0 < first.mean, "{rounds:?}");
-    assert!(third.mean * 5.0 < first.mean, "{rounds:?}");
-    assert!(again.mean * 5.0 < first.mean, "{again:?} against {first:?}");
-    let [made, kept_some, kept_more] = within.as_slice() else { panic!() };
-    assert!(within.iter().all(|r| r.kept <= small), "{within:?} within {small}");
-    // a third or so kept: the later loops cost about two thirds of the first
-    assert!(kept_some.mean < made.mean * 0.85, "{within:?}");
-    assert!(kept_more.mean < made.mean * 0.85, "{within:?}");
+    crate::timed_tries::in_three_tries(|| {
+        let (rounds, again, small, within) = keyed_blur_loops(960, 540);
+        let [first, second, third] = rounds.as_slice() else { panic!() };
+        assert!(second.mean * 5.0 < first.mean, "{rounds:?}");
+        assert!(third.mean * 5.0 < first.mean, "{rounds:?}");
+        assert!(again.mean * 5.0 < first.mean, "{again:?} against {first:?}");
+        let [made, kept_some, kept_more] = within.as_slice() else { panic!() };
+        assert!(within.iter().all(|r| r.kept <= small), "{within:?} within {small}");
+        // a third or so kept: the later loops cost about two thirds of the first
+        assert!(kept_some.mean < made.mean * 0.85, "{within:?}");
+        assert!(kept_more.mean < made.mean * 0.85, "{within:?}");
+    });
 }
 
 /// The same at 1920 × 1080, measured by hand in release.

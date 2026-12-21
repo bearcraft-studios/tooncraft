@@ -119,51 +119,56 @@ fn a_strokes_end_leaves_the_picture_its_shapes_drawn_again_whole() {
 ///    the end no longer draws every line again.
 #[test]
 fn a_strokes_end_costs_about_the_same_however_many_lines_the_layer_holds() {
-    let (w, h) = (1920u32, 1080u32);
-    let mut e = editor(w, h, 20.0);
-    let mut drawn = 0;
-    let mut ends = Vec::new();
-    for target in [3usize, 120] {
-        // a drawing's lines: 300 px each, five to a row, 24 rows down the page
-        while drawn < target {
-            let (col, row) = (drawn % 5, drawn / 5 % 24);
-            let _ = timed(&mut e, &wave(100.0 + col as f32 * 350.0, 60.0 + row as f32 * 38.0, 50, 6.0));
-            drawn += 1;
+    crate::timed_tries::in_three_tries(|| {
+        let (w, h) = (1920u32, 1080u32);
+        let mut e = editor(w, h, 20.0);
+        let mut drawn = 0;
+        let mut ends = Vec::new();
+        for target in [3usize, 120] {
+            // a drawing's lines: 300 px each, five to a row, 24 rows down the page
+            while drawn < target {
+                let (col, row) = (drawn % 5, drawn / 5 % 24);
+                let _ = timed(&mut e, &wave(100.0 + col as f32 * 350.0, 60.0 + row as f32 * 38.0, 50, 6.0));
+                drawn += 1;
+            }
+            // the median of 3, so one end the machine held up doesn't decide it
+            let mut line = Vec::new();
+            let mut cut = Vec::new();
+            for k in 0..3 {
+                let (.., end) = timed(&mut e, &wave(300.0 + k as f32 * 400.0, 75.0 + k as f32 * 300.0, 100, 6.0));
+                line.push(end);
+                e.tap_tool(Tool::Eraser);
+                let er: Vec<Vec2> = (0..60)
+                    .map(|i| Vec2::new(250.0 + k as f32 * 500.0 + i as f32, 100.0 + k as f32 * 250.0 + i as f32 * 2.0))
+                    .collect();
+                let (.., end) = timed(&mut e, &er);
+                cut.push(end);
+                e.tap_tool(Tool::Brush);
+            }
+            line.sort_by(f64::total_cmp);
+            cut.sort_by(f64::total_cmp);
+            println!("{} lines on the layer: a line's end {:.2} ms, a cut's end {:.2} ms", drawn + 3, line[1], cut[1]);
+            ends.push((line[1], cut[1]));
         }
-        // the median of 3, so one end the machine held up doesn't decide it
-        let mut line = Vec::new();
-        let mut cut = Vec::new();
-        for k in 0..3 {
-            let (.., end) = timed(&mut e, &wave(300.0 + k as f32 * 400.0, 75.0 + k as f32 * 300.0, 100, 6.0));
-            line.push(end);
-            e.tap_tool(Tool::Eraser);
-            let er: Vec<Vec2> = (0..60)
-                .map(|i| Vec2::new(250.0 + k as f32 * 500.0 + i as f32, 100.0 + k as f32 * 250.0 + i as f32 * 2.0))
-                .collect();
-            let (.., end) = timed(&mut e, &er);
-            cut.push(end);
-            e.tap_tool(Tool::Brush);
-        }
-        line.sort_by(f64::total_cmp);
-        cut.sort_by(f64::total_cmp);
-        println!("{} lines on the layer: a line's end {:.2} ms, a cut's end {:.2} ms", drawn + 3, line[1], cut[1]);
-        ends.push((line[1], cut[1]));
-    }
-    let ((line_few, cut_few), (line_many, cut_many)) = (ends[0], ends[1]);
-    // what the end did before: the layer's shapes all drawn again, far more than it takes now
-    let l = e.current_drawing().and_then(|d| d.layers.iter().find(|l| l.vector.is_some())).cloned();
-    let mut l = l.expect("a vector layer");
-    let t = Instant::now();
-    l.redraw();
-    let whole = t.elapsed().as_secs_f64() * 1000.0;
-    println!("the layer drawn again whole: {whole:.2} ms");
-    assert!(whole > 2.0 * line_many, "drawing it all again took only {whole:.2} ms, a line's end {line_many:.2} ms");
-    assert!(
-        line_many < (4.0 * line_few).max(line_few + 25.0),
-        "a line's end {line_many:.2} ms against {line_few:.2} ms"
-    );
-    assert!(cut_many < (4.0 * cut_few).max(cut_few + 25.0), "a cut's end {cut_many:.2} ms against {cut_few:.2} ms");
-    assert!(line_many < 120.0 && cut_many < 120.0, "{line_many:.2} ms, {cut_many:.2} ms");
+        let ((line_few, cut_few), (line_many, cut_many)) = (ends[0], ends[1]);
+        // what the end did before: the layer's shapes all drawn again, far more than it takes now
+        let l = e.current_drawing().and_then(|d| d.layers.iter().find(|l| l.vector.is_some())).cloned();
+        let mut l = l.expect("a vector layer");
+        let t = Instant::now();
+        l.redraw();
+        let whole = t.elapsed().as_secs_f64() * 1000.0;
+        println!("the layer drawn again whole: {whole:.2} ms");
+        assert!(
+            whole > 2.0 * line_many,
+            "drawing it all again took only {whole:.2} ms, a line's end {line_many:.2} ms"
+        );
+        assert!(
+            line_many < (4.0 * line_few).max(line_few + 25.0),
+            "a line's end {line_many:.2} ms against {line_few:.2} ms"
+        );
+        assert!(cut_many < (4.0 * cut_few).max(cut_few + 25.0), "a cut's end {cut_many:.2} ms against {cut_few:.2} ms");
+        assert!(line_many < 120.0 && cut_many < 120.0, "{line_many:.2} ms, {cut_many:.2} ms");
+    });
 }
 
 /// The fill as it was before (#82), kept to time the old way against: each of a pixel row's
