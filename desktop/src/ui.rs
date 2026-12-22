@@ -533,6 +533,10 @@ const TOOL_ICONS: [(Tool, Icon); 9] = [
 
 /// The whole editor, over the canvas the renderer has drawn.
 pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
+    // a slider let go and dragged again: another undo step
+    if ui.input(|i| i.pointer.primary_pressed()) {
+        session.press_begins();
+    }
     follow_theme(session);
     state.checker_thumbnails = session.appearance().checker_thumbnails;
     // pictures being unpacked: drawn again as they come

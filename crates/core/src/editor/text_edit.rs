@@ -38,6 +38,8 @@ const MULTI_TAP_TIME: f64 = 0.4;
 const MULTI_TAP_REACH: f32 = 20.0;
 /// A press moving this far (interface units) is a drag, not a tap.
 const TAP_SLOP: f32 = 10.0;
+/// What typing's changes in a row merge by into one undo step.
+pub(super) const TYPING: &str = "text edit";
 
 /// The notice when a trimmed text is typed into.
 pub const TRIMMED: &str = "Text can be edited only where its End Trim is 100%";
@@ -614,7 +616,7 @@ impl Editor {
             return false;
         }
         let id = edit.layer;
-        self.step_merging(Step::TextEdit, ("text edit", id), |e| {
+        self.step_merging(Step::TextEdit, (TYPING, id), |e| {
             let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
             let Some(t) = l.text.as_mut() else { return false };
             let width = t.laid.width;

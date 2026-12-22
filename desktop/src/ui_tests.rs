@@ -4968,3 +4968,37 @@ fn a_plugin_that_comes_with_the_app_is_removed_and_restored_on_the_page() {
     assert!(back[0].bundled && !back[0].on, "{:?}", back[0]);
     assert_eq!(s.plugins.removed_core().len(), all.len() - 1);
 }
+
+#[test]
+fn a_slider_dragged_twice_is_undone_drag_by_drag() {
+    let ctx = context();
+    let session = Session::new();
+    let screen = (1440.0, 600.0);
+    let mut state = UiState::default();
+    state.properties_open = true;
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    for _ in 0..8 {
+        if session.quick_guide(screen.0, screen.1).is_none() {
+            break;
+        }
+        session.quick_guide_skip();
+    }
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+    let track = rects_in(&shapes, ui::c(ui::theme().card_track))
+        .into_iter()
+        .map(|(_, r)| r)
+        .find(|r| r.left() > 1000.0 && r.top() > 60.0)
+        .expect("the opacity slider");
+    let at = |t: f32| egui::pos2(track.left() + track.width() * t, track.center().y);
+    let opacity = || session.drawing_layer_opacity().unwrap_or(-1.0);
+    feed_at(&ctx, screen, drag_events(at(0.8), at(0.6)), |ui| ui::editor(ui, &session, &mut state));
+    let first = opacity();
+    feed_at(&ctx, screen, drag_events(at(0.2), at(0.4)), |ui| ui::editor(ui, &session, &mut state));
+    let second = opacity();
+    assert!(first < 0.95 && (first - second).abs() > 0.05, "{first} then {second}");
+    assert!(session.undo());
+    assert_eq!(opacity(), first);
+    assert!(session.undo());
+    assert_eq!(opacity(), 1.0);
+}

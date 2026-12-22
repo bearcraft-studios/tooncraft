@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -129,6 +130,12 @@ class MainActivity : ComponentActivity() {
         } else {
             logLine(LogLevel.INFO, "memory", "trim level $level, $left")
         }
+    }
+
+    /** A press anywhere begins an undo step of its own: a slider let go and dragged again makes two. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && !vm.showingProjects) vm.session.pressBegins()
+        return super.dispatchTouchEvent(event)
     }
 
     /** A pen's side button sent as a key, let go (see [onKeyDown]). */

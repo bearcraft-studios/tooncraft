@@ -1547,7 +1547,17 @@ impl Editor {
             .collect();
         let boxes = boxes_in(plan.iter().map(|p| p.0));
         let Some(id) = self.clip().and_then(|c| c.layers.get(self.layer)).map(|r| r.id) else { return false };
-        self.step_merging(Step::Easing, ("easing", id), |e| {
+        // other rows or keys eased make a step of their own
+        let part = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for (_, channels, frames, local) in &plan {
+                (channels, frames, local.filter(|_| frames.is_empty())).hash(&mut h);
+            }
+            self.key_pick.rows.hash(&mut h);
+            h.finish()
+        };
+        self.step_merging(Step::Easing, super::MergeKey { what: "easing", id, part }, |e| {
             let mut changed = false;
             for &b in &boxes {
                 changed |= e.change_keys_of(b, &mut |keys, _| {

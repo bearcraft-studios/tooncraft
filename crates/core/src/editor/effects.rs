@@ -831,8 +831,30 @@ impl Editor {
         key: &'static str,
         f: impl FnOnce(&mut Effect, i64) -> bool,
     ) -> bool {
+        self.change_effect_part(row, id, (key, 0), f)
+    }
+
+    /// [`Editor::change_effect`] of one `control`: its moves merge with its own only.
+    fn change_control(
+        &mut self,
+        row: bool,
+        id: Id,
+        key: &'static str,
+        control: EffectControl,
+        f: impl FnOnce(&mut Effect, i64) -> bool,
+    ) -> bool {
+        self.change_effect_part(row, id, (key, control as u64 + 1), f)
+    }
+
+    fn change_effect_part(
+        &mut self,
+        row: bool,
+        id: Id,
+        (what, part): (&'static str, u64),
+        f: impl FnOnce(&mut Effect, i64) -> bool,
+    ) -> bool {
         let local = self.effect_frame(row);
-        self.step_merging(Step::EffectSetting, (key, id), |e| {
+        self.step_merging(Step::EffectSetting, super::MergeKey { what, id, part }, |e| {
             let Some(list) = e.effect_list_mut(row) else { return false };
             let Some(effect) = list.iter_mut().find(|x| x.id == id) else { return false };
             f(effect, local)
@@ -971,7 +993,7 @@ impl Editor {
         if super::text::is_text_control(control) {
             return self.set_text_number(control, value);
         }
-        self.change_effect(row, id, "effect number", |e, local| {
+        self.change_control(row, id, "effect number", control, |e, local| {
             let mut now = e.at(local);
             if !set_number(&mut now, control, value) {
                 return false;
@@ -997,7 +1019,7 @@ impl Editor {
         if super::paper::is_paper_control(control) {
             return self.set_paper_flag(control, on);
         }
-        self.change_effect(row, id, "effect flag", |e, _| {
+        self.change_control(row, id, "effect flag", control, |e, _| {
             let flag = match (&mut e.kind, control) {
                 (EffectKind::GaussianBlur { clip_to_bounds, .. }, C::ClipToBounds) => clip_to_bounds,
                 (EffectKind::DropShadow { global, .. }, C::GlobalSpace) => global,
@@ -1095,7 +1117,7 @@ impl Editor {
             return self.set_paper_colour(c);
         }
         let c = c.clamped();
-        self.change_effect(row, id, "effect colour", |e, local| {
+        self.change_control(row, id, "effect colour", control, |e, local| {
             if control != EffectControl::Colour {
                 return false;
             }

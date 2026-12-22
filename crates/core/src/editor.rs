@@ -897,7 +897,7 @@ pub struct Editor {
     filling: Option<FillPress>,
     retime: Option<Retime>,
     /// The last undo step's key while a slider keeps changing the same thing.
-    merging: Option<(&'static str, Id)>,
+    merging: Option<MergeKey>,
     /// The canvas is shown mirrored across (x) or up and down (y).
     flip: (bool, bool),
     /// The pointer drawing is a finger (its speed read in coarser time steps).
@@ -1207,6 +1207,21 @@ fn retime_start_of(row: &mut AnimationLayer, i: usize, frames: i32, magnet: bool
     d.start = new;
     d.length = end - new + 1;
     Some(new)
+}
+
+/// What changes in a row must share to make one undo step: what they change, on which layer, row or
+/// effect, and which part of it (a control of an effect's, the keys eased; 0: no parts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MergeKey {
+    what: &'static str,
+    id: Id,
+    part: u64,
+}
+
+impl From<(&'static str, Id)> for MergeKey {
+    fn from((what, id): (&'static str, Id)) -> MergeKey {
+        MergeKey { what, id, part: 0 }
+    }
 }
 
 /// Rows duplicated in `clip` (`(original, copy)` in `pairs`) linked into its transform hierarchy:
@@ -1795,10 +1810,11 @@ impl Editor {
 
     /// As [`Editor::step`], but changes of the same `key` in a row (a slider dragged) make one
     /// undo step.
-    fn step_merging(&mut self, name: Step, key: (&'static str, Id), f: impl FnOnce(&mut Editor) -> bool) -> bool {
+    fn step_merging(&mut self, name: Step, key: impl Into<MergeKey>, f: impl FnOnce(&mut Editor) -> bool) -> bool {
         if self.rasterizing {
             return false;
         }
+        let key = key.into();
         if self.merging != Some(key) || !self.history.can_undo() {
             let done = self.step(name, f);
             if done {
@@ -1823,6 +1839,15 @@ impl Editor {
             self.changed();
         }
         changed
+    }
+
+    /// A press goes down somewhere in the interface: what it changes makes an undo step of its own,
+    /// not one with what the press before it changed (a slider let go and dragged again). Typing in
+    /// a text goes on in its step.
+    pub(crate) fn press_begins(&mut self) {
+        if self.merging.is_some_and(|k| k.what != text_edit::TYPING) {
+            self.merging = None;
+        }
     }
 
     // ---- undo ----

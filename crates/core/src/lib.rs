@@ -3030,6 +3030,12 @@ impl Session {
         })
     }
 
+    /// A press goes down anywhere in the interface: a slider or a colour dragged from here on makes
+    /// an undo step of its own, not one with the drag before it.
+    pub fn press_begins(&self) {
+        self.edit(Editor::press_begins);
+    }
+
     /// The plugins this session works with (`docs/plugins.md`): they read and change its project,
     /// are told what changes in it and are offered the keys the app's own don't use.
     pub fn use_plugins(&self, plugins: Arc<plugins::Plugins>) {
