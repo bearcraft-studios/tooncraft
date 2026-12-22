@@ -136,6 +136,36 @@ fn vector_layer(p: &mut Project) -> DrawingLayer {
 }
 
 #[test]
+fn a_drawing_cleared_from_its_menu_stays_clear_when_it_is_drawn_again() {
+    let w = Work::of("clear", |p| {
+        let v = vector_layer(p);
+        let path = p.new_path_layer("Path", PathArt { shape: line(30.0), ..PathArt::default() });
+        let text = p.new_text_layer("Text", TextArt { text: "Hi".into(), size: 40.0, ..TextArt::default() });
+        p.scenes[0].layers[0].drawings[0].layers = vec![v, path, text];
+    });
+    assert!(w.s.drawing_action(DrawingAction::Clear));
+    // each layer drawn from what it holds, as the next stroke on it and an open of the file do
+    let left = |s: &Session| {
+        s.with(|st| {
+            let mut layers = st.editor.project.scenes[0].layers[0].drawings[0].layers.clone();
+            layers
+                .iter_mut()
+                .map(|l| {
+                    l.redraw();
+                    l.pixels.is_clear()
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(left(&w.s), vec![true; 3]);
+    assert!(w.s.save().unwrap());
+    assert_eq!(left(&w.again()), vec![true; 3]);
+    // one undo step brings all three back
+    assert!(w.s.undo());
+    assert_eq!(left(&w.s), vec![false; 3]);
+}
+
+#[test]
 fn moved_pixels_land_in_their_clip_when_it_is_left_by_the_breadcrumb() {
     let w = Work::new("clip");
     let s = &w.s;

@@ -1581,8 +1581,7 @@ impl Editor {
             let Some(clip) = e.clip_mut() else { return false };
             for d in clip.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()).filter(|d| chosen.contains(&d.id)) {
                 for l in &mut d.layers {
-                    had |= !l.pixels.is_clear();
-                    l.pixels.clear();
+                    had |= super::clear_drawn(l);
                 }
             }
             had

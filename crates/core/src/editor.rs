@@ -5315,8 +5315,7 @@ impl Editor {
             let Some(d) = e.current_drawing_mut() else { return false };
             let mut had = false;
             for l in &mut d.layers {
-                had |= !l.pixels.is_clear();
-                l.pixels.clear();
+                had |= clear_drawn(l);
             }
             had
         })
