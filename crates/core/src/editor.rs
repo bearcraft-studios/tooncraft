@@ -119,6 +119,7 @@ pub use masks::MaskMenu;
 pub use mesh_tool::{MeshBar, MeshGizmo, MeshMode, MeshPrompt};
 pub use path_tool::{PathMode, PathStyle, PointGizmo};
 pub use reorder::{DragPreview, LayerList, ListDragView, SwipeButton, SwipeOutcome, SwipeView};
+pub(crate) use row_merge::MergeWork;
 pub use select_tool::{SelectionAction, SelectionDash, SelectionMode, SelectionOverlay};
 pub use shapes::{ICON_BOX, ShapePreset, preset_picture};
 pub use symbols::{LOOP_MODES, SymbolCard, SymbolPath};
@@ -775,7 +776,7 @@ pub struct Editor {
     gave_way: Option<Tool>,
     /// Who asks for the next undo or redo ("a two-finger tap"), for the log.
     undo_asked: Option<&'static str>,
-    /// Rows are being rasterized on a thread of their own (see `crate::rasterize_job`): nothing
+    /// Rows are being rasterized or merged on a thread of their own (see `crate::rasterize_job`): nothing
     /// else changes the project meanwhile.
     rasterizing: bool,
     /// The tool in hand before the last change of tool (the pen's button goes back to it).

@@ -462,7 +462,14 @@ impl Editor {
         })
     }
 
-    /// Rows are being rasterized away from the editor (or that is over): meanwhile nothing else
+    /// Whether the clip open is the one of scene `scene` (or symbol `open`), its rows `ids`.
+    pub(super) fn still_on(&self, scene: usize, open: Option<Id>, ids: &[Id]) -> bool {
+        self.scene == scene
+            && self.open_symbol() == open
+            && self.clip().is_some_and(|c| c.layers.iter().map(|r| r.id).eq(ids.iter().copied()))
+    }
+
+    /// Rows are being rasterized or merged away from the editor (or that is over): meanwhile nothing else
     /// changes the project, undo and redo included.
     pub(crate) fn set_rasterizing(&mut self, on: bool) {
         self.rasterizing = on;
@@ -476,10 +483,7 @@ impl Editor {
     /// What was `drawn` of `work` put in as the new row; one undo step. False (and nothing done)
     /// when the clip open now isn't the one it was drawn from, its rows as they were.
     pub(crate) fn land_rasterized(&mut self, work: &RowsWork, drawn: Vec<DrawnFrame>) -> bool {
-        let same = self.scene == work.scene
-            && self.open_symbol() == work.open
-            && self.clip().is_some_and(|c| c.layers.iter().map(|r| r.id).eq(work.ids.iter().copied()));
-        if !same {
+        if !self.still_on(work.scene, work.open, &work.ids) {
             return false;
         }
         let tops = &work.tops;

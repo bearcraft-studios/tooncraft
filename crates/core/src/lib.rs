@@ -462,7 +462,7 @@ pub enum RowAction {
     RemoveGuide,
     CreateSymbol,
     Rasterize,
-    /// The row and the one under it made one (see `Editor::merge_rows_down`).
+    /// The row and the one under it made one (see `editor::row_merge`).
     MergeDown,
     ToggleMask,
     HideMask,
@@ -1355,7 +1355,7 @@ pub(crate) struct State {
     pub(crate) media: video_api::Media,
     /// The import under way (or over, until what it did is told).
     pub(crate) import: Option<std::sync::Arc<media_import::Job>>,
-    /// The rows being rasterized on a thread of their own (see `rasterize_job`).
+    /// The rows being rasterized or merged on a thread of their own (see `rasterize_job`).
     pub(crate) rasterize: Option<std::sync::Arc<rasterize_job::Job>>,
     /// The reminder to back the open project up, and its count of minutes.
     pub(crate) backup: backup::Reminder,
@@ -3346,6 +3346,9 @@ impl Session {
         if action == RowAction::Rasterize {
             return self.rasterize_rows(i);
         }
+        if action == RowAction::MergeDown {
+            return self.merge_rows(i);
+        }
         self.edit(|e| match action {
             RowAction::Lock => e.lock_chosen(list, i, true),
             RowAction::Unlock => e.lock_chosen(list, i, false),
@@ -3363,7 +3366,6 @@ impl Session {
             RowAction::HideMask => e.set_row_mask_hidden(i, true),
             RowAction::ShowMask => e.set_row_mask_hidden(i, false),
             RowAction::InvertMask => e.invert_row_mask(i),
-            RowAction::MergeDown => e.merge_rows_down(i),
             RowAction::CreateSymbol => e.create_symbol_from_rows(i),
             RowAction::ShowAllProperties => e.show_all_key_rows_of(i),
             // renaming asks the interface for the name (rename_layer); the rest come later

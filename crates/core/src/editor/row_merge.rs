@@ -10,10 +10,14 @@
 //! the stretch's first frame (Always Rasterize, or when the upper row is masked, below full
 //! opacity or with a mode, either row follows another in the transform hierarchy, or an animated
 //! drawing was cut at its start: then a picture a frame).
+//!
+//! The pictures and the merged shapes are drawn away from the editor (see
+//! `crate::rasterize_job`): what is to be drawn is planned first ([`Editor::rows_to_merge`]), drawn
+//! from the project as it was then ([`MergeWork::draw`]), and put in ([`Editor::land_merged`]).
 
 use crate::editor::Step;
-use tooncraft_engine::project::{AnimationLayer, Drawing, DrawingLayer, Id};
-use tooncraft_engine::raster::Raster;
+use tooncraft_engine::flatten::{merged_shapes, rows_picture};
+use tooncraft_engine::project::{AnimationLayer, Drawing, DrawingLayer, Id, Project};
 
 use super::Editor;
 
@@ -21,9 +25,89 @@ use super::Editor;
 const SEPARATE: usize = 0;
 const ALWAYS_RASTERIZE: usize = 2;
 
-/// A stretch of the new row as it is made: its first and last frames, the layers it takes, its
-/// picture (a picture stretch), and whether its layers make one vector layer.
-type Planned = (u32, u32, Vec<DrawingLayer>, Option<Raster>, bool);
+/// Merge Down under way: the project as it was asked for (its pictures shared, not copied), and
+/// the new row's stretches.
+#[derive(Debug)]
+pub(crate) struct MergeWork {
+    project: Project,
+    scene: usize,
+    open: Option<Id>,
+    /// The two rows merged, and every row of the clip then.
+    upper: usize,
+    lower: usize,
+    ids: Vec<Id>,
+    stretches: Vec<Stretch>,
+    fps: u32,
+    size: (u32, u32),
+    cap: Option<u32>,
+}
+
+/// A stretch of the new row: its first and last frames, and what it holds.
+#[derive(Debug)]
+struct Stretch {
+    first: u32,
+    last: u32,
+    holds: Holds,
+}
+
+#[derive(Debug)]
+enum Holds {
+    /// These layers, copied.
+    Copies(Vec<DrawingLayer>),
+    /// One vector layer of these layers' shapes, drawn.
+    Shapes(Vec<DrawingLayer>),
+    /// One picture of both rows, drawn.
+    Picture,
+}
+
+impl MergeWork {
+    /// How many stretches are drawn.
+    pub fn drawn(&self) -> usize {
+        self.stretches.iter().filter(|s| !matches!(s.holds, Holds::Copies(_))).count()
+    }
+
+    #[cfg(test)]
+    pub fn width(&self) -> u32 {
+        self.size.0
+    }
+
+    /// The layer of each stretch that is drawn, in turn, `go_on` asked before each how far it is
+    /// (0 to 1): none once it says no.
+    pub fn draw(&self, mut go_on: impl FnMut(f32) -> bool) -> Option<Vec<DrawingLayer>> {
+        // (its own copy to make layers in: they get ids of the editor's project as they go in)
+        let mut project = self.project.clone();
+        let clip = super::open_clip_of(&self.project, self.scene, self.open)?;
+        let (upper, lower) = (clip.layers.get(self.upper)?, clip.layers.get(self.lower)?);
+        let blocks: [&[AnimationLayer]; 2] = [std::slice::from_ref(upper), std::slice::from_ref(lower)];
+        let mut out = Vec::new();
+        for s in &self.stretches {
+            if matches!(s.holds, Holds::Copies(_)) {
+                continue;
+            }
+            if !go_on(out.len() as f32 / self.drawn() as f32) {
+                return None;
+            }
+            out.push(match &s.holds {
+                Holds::Shapes(layers) => {
+                    let first = layers.iter().rev().find(|l| l.vector.is_some());
+                    let mut v = project.new_vector_layer(first.map_or("Layer 1", |l| l.name.as_str()));
+                    if let Some(f) = first {
+                        (v.visible, v.locked, v.masking) = (f.visible, f.locked, f.masking);
+                    }
+                    v.vector = Some(merged_shapes(layers, 0, self.fps));
+                    v.redraw();
+                    v
+                }
+                // both rows as they show at the stretch's first frame
+                _ => {
+                    let pixels = rows_picture(&blocks, &self.project.file, s.first, self.fps, self.size, self.cap);
+                    DrawingLayer { pixels, ..project.new_drawing_layer("Layer 1") }
+                }
+            });
+        }
+        Some(out)
+    }
+}
 
 /// What one stretch of the new row holds.
 enum Entry<'a> {
@@ -85,12 +169,25 @@ impl Editor {
 
     /// Merge Down on row `index` and the row under it: one new row in their place (see the
     /// module), selected. One undo step.
-    pub fn merge_rows_down(&mut self, index: usize) -> bool {
-        let Some(lower_at) = self.row_below(index) else { return false };
+    #[cfg(test)]
+    pub(crate) fn merge_rows_down(&mut self, index: usize) -> bool {
+        let Some(work) = self.rows_to_merge(index) else { return false };
+        let Some(drawn) = work.draw(|_| true) else { return false };
+        self.land_merged(&work, drawn)
+    }
+
+    /// What Merge Down on row `index` is to draw, to be drawn away from the editor
+    /// ([`MergeWork::draw`]) and brought back ([`Editor::land_merged`]). None when the row doesn't
+    /// merge with the one under it.
+    pub(crate) fn rows_to_merge(&mut self, index: usize) -> Option<MergeWork> {
+        self.row_below(index)?;
+        // lifted pixels land first, in a step of their own
+        self.finish_in_hand();
+        self.end_text_edit();
+        let lower_at = self.row_below(index)?;
         let behaviour = self.merge_behaviour;
-        let (size, cap, fps) = (self.canvas_size(), self.shown_cap(), self.fps());
-        let Some(clip) = self.clip() else { return false };
-        let (Some(upper), Some(lower)) = (clip.layers.get(index), clip.layers.get(lower_at)) else { return false };
+        let clip = self.clip()?;
+        let (upper, lower) = (clip.layers.get(index)?, clip.layers.get(lower_at)?);
         let followed = |r: &AnimationLayer| clip.hierarchy.parent_of(r.id).is_some();
         let row_forces = (upper.masking.clipped && !lower.masking.clipped)
             || upper.opacity < 1.0
@@ -157,52 +254,57 @@ impl Editor {
             }
         }
         entries.sort_by_key(|(a, _, _)| *a);
-        // the pictures: both rows as they show at each stretch's first frame
-        let blocks: [&[AnimationLayer]; 2] = [std::slice::from_ref(upper), std::slice::from_ref(lower)];
-        let pictures: Vec<Option<Raster>> = entries
+        let both = |u: &Drawing, l: &Drawing| u.layers.iter().chain(&l.layers).cloned().collect();
+        let stretches = entries
             .iter()
-            .map(|(a, _, e)| {
-                matches!(e, Entry::Picture)
-                    .then(|| tooncraft_engine::flatten::rows_picture(&blocks, &self.project.file, *a, fps, size, cap))
+            .map(|(first, last, e)| Stretch {
+                first: *first,
+                last: *last,
+                holds: match e {
+                    Entry::Copy(d) => Holds::Copies(d.layers.clone()),
+                    Entry::Separate(u, l) => Holds::Copies(both(u, l)),
+                    Entry::Vector(u, l) => Holds::Shapes(both(u, l)),
+                    Entry::Picture => Holds::Picture,
+                },
             })
             .collect();
-        let name = upper.name.clone();
-        let depth = upper.depth;
-        let plan: Vec<Planned> = entries
-            .iter()
-            .zip(pictures)
-            .map(|((a, b, e), pic)| {
-                let (layers, vector) = match e {
-                    Entry::Copy(d) => (d.layers.clone(), false),
-                    Entry::Separate(u, l) => (u.layers.iter().chain(&l.layers).cloned().collect(), false),
-                    Entry::Vector(u, l) => (u.layers.iter().chain(&l.layers).cloned().collect(), true),
-                    Entry::Picture => (Vec::new(), false),
-                };
-                (*a, *b, layers, pic, vector)
-            })
-            .collect();
-        let (upper_id, lower_id): (Id, Id) = (upper.id, lower.id);
+        Some(MergeWork {
+            project: self.project.clone(),
+            scene: self.scene,
+            open: self.open_symbol(),
+            upper: index,
+            lower: lower_at,
+            ids: clip.layers.iter().map(|r| r.id).collect(),
+            stretches,
+            fps: self.fps(),
+            size: self.canvas_size(),
+            cap: self.shown_cap(),
+        })
+    }
+
+    /// The new row put in, its `drawn` layers those of `work`; one undo step. False (and nothing
+    /// done) when the clip open now isn't the one it was drawn from, its rows as they were.
+    pub(crate) fn land_merged(&mut self, work: &MergeWork, drawn: Vec<DrawingLayer>) -> bool {
+        if !self.still_on(work.scene, work.open, &work.ids) {
+            return false;
+        }
+        let Some(upper) = self.clip().and_then(|c| c.layers.get(work.upper)) else { return false };
+        let (name, depth) = (upper.name.clone(), upper.depth);
+        let (Some(&upper_id), Some(&lower_id)) = (work.ids.get(work.upper), work.ids.get(work.lower)) else {
+            return false;
+        };
+        let mut drawn = drawn.into_iter();
         self.step(Step::RowsMerged, |e| {
             let mut row = e.project.new_animation_layer(&name);
             row.depth = depth;
             row.drawings = Vec::new();
-            for (a, b, layers, pic, vector) in plan {
-                let mut d = e.project.new_drawing(a, b - a + 1);
-                d.layers = if let Some(pixels) = pic {
-                    vec![DrawingLayer { pixels, ..e.project.new_drawing_layer("Layer 1") }]
-                } else if vector {
-                    let first = layers.iter().rev().find(|l| l.vector.is_some()).cloned();
-                    let shapes = tooncraft_engine::flatten::merged_shapes(&layers, 0, fps);
-                    let mut v = e.project.new_vector_layer(first.as_ref().map_or("Layer 1", |l| l.name.as_str()));
-                    if let Some(f) = first {
-                        (v.visible, v.locked, v.masking) = (f.visible, f.locked, f.masking);
-                    }
-                    v.vector = Some(shapes);
-                    v.redraw();
-                    vec![v]
+            for s in &work.stretches {
+                let mut d = e.project.new_drawing(s.first, s.last - s.first + 1);
+                d.layers = if let Holds::Copies(layers) = &s.holds {
+                    e.project.copy_drawing(&Drawing { layers: layers.clone(), ..d.clone() }).layers
                 } else {
-                    let copied = e.project.copy_drawing(&Drawing { layers, ..d.clone() });
-                    copied.layers
+                    let Some(made) = drawn.next() else { return false };
+                    vec![DrawingLayer { id: e.project.new_drawing_layer("").id, ..made }]
                 };
                 d.settle_groups();
                 row.drawings.push(d);
