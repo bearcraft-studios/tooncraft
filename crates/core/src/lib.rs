@@ -1915,7 +1915,9 @@ impl Session {
             // never a project with nothing drawn over a file with drawings, unless the user emptied it
             let counts = save_guard::Counts::of(&now.0);
             let file_counts = st.saved.as_ref().map(|(p, _)| save_guard::Counts::of(p));
-            if let Some(refused) = save_guard::refused(counts, file_counts, st.editor.can_undo()) {
+            // (undoing every step empties it by their hand too: the steps wait to be redone)
+            let worked = st.editor.can_undo() || st.editor.can_redo();
+            if let Some(refused) = save_guard::refused(counts, file_counts, worked) {
                 applog::work::told(
                     "save",
                     true,

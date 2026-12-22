@@ -49,10 +49,10 @@ impl Counts {
 
 /// Whether a save of a project holding `now` over the file last saved or opened holding `before`
 /// is refused: nothing is painted any more where the file has paintings, and nothing done in
-/// this session emptied it (no undo step behind it). Such a project never came from the user's
+/// this session emptied it (no step to undo, nor, everything undone, one to redo). Such a project never came from the user's
 /// hand, and the file keeps their work; leaving the project then closes it as last saved.
-pub(crate) fn refused(now: Counts, before: Option<Counts>, can_undo: bool) -> Option<FileError> {
-    let before = before.filter(|b| now.painted == 0 && b.painted > 0 && !can_undo)?;
+pub(crate) fn refused(now: Counts, before: Option<Counts>, worked: bool) -> Option<FileError> {
+    let before = before.filter(|b| now.painted == 0 && b.painted > 0 && !worked)?;
     Some(FileError::Io {
         reason: format!(
             "the project shows nothing drawn, where its file holds {} drawn layers: it wasn't saved over them",

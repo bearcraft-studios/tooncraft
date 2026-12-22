@@ -166,6 +166,20 @@ fn a_drawing_cleared_from_its_menu_stays_clear_when_it_is_drawn_again() {
 }
 
 #[test]
+fn a_project_undone_to_its_start_saves_and_is_left() {
+    let w = Work::of("undone", |_| {});
+    drag(&w.s, (60.0, 50.0), (120.0, 50.0));
+    // the clock's save writes the drawing, then it is undone
+    assert!(w.s.save().unwrap());
+    let clear = |s: &Session| s.with(|st| st.editor.current_drawing().is_none_or(|d| d.layers[0].pixels.is_clear()));
+    assert!(!clear(&w.again()));
+    while w.s.undo() {}
+    assert!(clear(&w.s));
+    w.s.close_project().unwrap();
+    assert!(clear(&w.again()), "what was undone stays undone");
+}
+
+#[test]
 fn moved_pixels_land_in_their_clip_when_it_is_left_by_the_breadcrumb() {
     let w = Work::new("clip");
     let s = &w.s;
