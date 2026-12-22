@@ -244,3 +244,49 @@ fn a_warp_on_a_group_spans_what_it_holds_and_bends_it_together() {
     assert_eq!(shown.pixel(101, 101)[3], 255);
     assert_eq!(shown.pixel(150, 198)[3], 255);
 }
+
+#[test]
+fn warp_and_perspective_mode_stay_through_steps_and_frames_while_there_is_something_to_bend() {
+    let mode = |e: &mut Editor| {
+        e.transform_gizmo();
+        e.scaling_mode()
+    };
+    // a selection's pixels, not lifted yet: a step elsewhere, then another frame and back
+    for bend in [ScalingMode::Warp, ScalingMode::Perspective] {
+        let mut e = editor();
+        for _ in 0..3 {
+            e.extend_drawing();
+        }
+        assert!(e.select_layer_contents());
+        e.tap_tool(Tool::Pointer);
+        assert!(e.set_scaling_mode(bend));
+        assert!(e.sel.lift.is_none());
+        assert!(e.set_drawing_layer_opacity(0.5));
+        assert_eq!(mode(&mut e), bend, "after a step");
+        e.go_to_frame(2);
+        assert_eq!(mode(&mut e), bend, "on another frame");
+        // the selection let go: nothing to bend any more
+        assert!(e.clear_selection());
+        assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
+    }
+    // a selected Warp effect's points
+    let mut e = warped();
+    e.extend_drawing();
+    e.go_to_frame(2);
+    assert_eq!(mode(&mut e), ScalingMode::Warp);
+    // pixels bent and dropped by the step after: that is over
+    let mut e = editor();
+    assert!(e.select_layer_contents());
+    e.tap_tool(Tool::Pointer);
+    assert!(e.set_scaling_mode(ScalingMode::Warp));
+    let g = e.transform_gizmo().unwrap();
+    let at = Vec2::new(g.warp_points[0].x, g.warp_points[0].y);
+    assert!(e.stroke_begin(at, 1.0));
+    e.stroke_to(at + Vec2::new(-20.0, -20.0), 1.0);
+    e.stroke_end();
+    assert!(e.lift_pending());
+    e.go_to_frame(1);
+    e.add_drawing();
+    assert!(!e.lift_pending());
+    assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
+}

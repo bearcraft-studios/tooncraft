@@ -207,6 +207,8 @@ impl Editor {
         }
         self.step(Step::Selection, |e| {
             e.set_selection(None);
+            // Perspective or Warp mode with nothing left to bend
+            e.settle_warp_mode();
             true
         })
     }
@@ -365,12 +367,15 @@ impl Editor {
     /// when nothing waited to be dropped (what was lifted is let go).
     pub(crate) fn drop_lift(&mut self) -> bool {
         self.sel.preview = None;
-        if self.xf.scaling.bends() {
-            self.xf.scaling = super::ScalingMode::Uniform;
-        }
-        let Some(lift) = self.sel.lift.take() else { return false };
+        // (Perspective and Warp mode stay while there is still something to bend: an effect
+        // selected, or the selection's pixels)
+        let Some(lift) = self.sel.lift.take() else {
+            self.settle_warp_mode();
+            return false;
+        };
         self.sel.pivot = None;
         if !lift.moved() {
+            self.settle_warp_mode();
             self.changed();
             return false;
         }
@@ -381,6 +386,7 @@ impl Editor {
             self.record_step(Step::Transform, before);
             self.merging = None;
         }
+        self.settle_warp_mode();
         self.changed();
         found
     }
