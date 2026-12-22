@@ -862,8 +862,7 @@ impl Editor {
         if self.project.symbol(id).is_none() {
             return false;
         }
-        self.end_stroke();
-        self.drop_lift();
+        self.finish_in_hand();
         self.player.pause();
         // a clip open further out: back to it
         if let Some(i) = self.entered.iter().position(|e| e.clip == id) {

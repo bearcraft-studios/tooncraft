@@ -517,6 +517,29 @@ impl Editor {
         self.changed();
     }
 
+    /// Whether a session's map moves anything of its layer.
+    pub(super) fn liquify_moves(&self) -> bool {
+        self.lq.session.as_ref().is_some_and(|s| s.intensity > 0.0 && !s.region.is_empty() && !s.map.is_identity())
+    }
+
+    /// Draws the session's layer through its map in the project, the session left as it is (for a
+    /// save while it goes on: see [`Editor::project_to_keep`]).
+    pub(super) fn land_liquify(&mut self) {
+        let filter = self.lq.filter;
+        let Some(s) = self.lq.session.as_ref() else { return };
+        let Some(layer) = target_layer_mut(&mut self.project, &s.target).filter(|l| l.is_pixel()) else { return };
+        // the picture shown is it, where it is up to date
+        if let Some(shown) = s.preview.as_ref().filter(|_| !s.stale) {
+            layer.pixels = shown.clone();
+        } else {
+            let source = layer.pixels.clone();
+            liquify::resample(&source, &s.map, s.region, s.intensity, filter, s.mask.as_ref(), &mut layer.pixels);
+        }
+        layer.settle_pivot();
+        let id = s.target.layer;
+        self.recentre_holders(id);
+    }
+
     /// The session's map as an undo step keeps it.
     pub(super) fn liquify_snapshot(&self) -> LiquifySnapshot {
         self.lq.session.as_ref().map(|s| (s.id, s.map.clone()))

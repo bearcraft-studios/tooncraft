@@ -328,6 +328,12 @@ impl Editor {
             return self.sel.lift.as_ref();
         }
         let id = l.id;
+        // another layer's pixels moved and not dropped yet land first, never thrown away for these
+        // (the selection goes with them: nothing is lifted by this press)
+        if self.lift_pending() {
+            self.drop_lift();
+            return None;
+        }
         // the selection in the layer's own coordinates (and past the canvas, where its shapes
         // take in what lies there: a picture moved partly past the page comes back whole); none:
         // the whole layer, past the canvas too (dropped as far past it as it goes, as a
@@ -368,8 +374,21 @@ impl Editor {
             self.changed();
             return false;
         }
-        let pixels = lift.dropped(self.sel.filter);
         let before = self.snapshot();
+        let found = self.land_lift(&lift);
+        if found {
+            self.set_selection(None);
+            self.record_step(Step::Transform, before);
+            self.merging = None;
+        }
+        self.changed();
+        found
+    }
+
+    /// Writes the lifted pixels into their layer where they show. False when the open clip
+    /// doesn't hold it.
+    pub(super) fn land_lift(&mut self, lift: &Lift) -> bool {
+        let pixels = lift.dropped(self.sel.filter);
         let mut found = false;
         if let Some(scene) = super::open_clip(&mut self.project, self.scene, self.entered.last().map(|x| x.clip)) {
             for row in &mut scene.layers {
@@ -383,12 +402,8 @@ impl Editor {
             }
         }
         if found {
-            self.set_selection(None);
             self.recentre_holders(lift.layer);
-            self.record_step(Step::Transform, before);
-            self.merging = None;
         }
-        self.changed();
         found
     }
 

@@ -1908,7 +1908,7 @@ impl Session {
         let (path, project, state, minutes, given, counts, file_counts) = {
             let mut st = self.shared.state.lock();
             let Some(path) = st.file.clone() else { return Ok(None) };
-            let now = (st.editor.project.clone(), st.editor.edit_state());
+            let now = (st.editor.project_to_keep(), st.editor.edit_state());
             if st.saved.as_ref() == Some(&now) {
                 return Ok(None);
             }
@@ -2002,9 +2002,9 @@ impl Session {
         self.save()?;
         let _saving = self.shared.saving.lock();
         let (path, project, state, minutes) = {
-            let st = self.shared.state.lock();
+            let mut st = self.shared.state.lock();
             let Some(path) = st.file.clone() else { return Ok(0) };
-            (path, st.editor.project.clone(), st.editor.edit_state(), st.backup.minutes)
+            (path, st.editor.project_to_keep(), st.editor.edit_state(), st.backup.minutes)
         };
         let before = settings_api::on_disk(&path);
         let written_state = projfile::EditState { minutes_open: minutes, ..state.clone() };
@@ -3823,7 +3823,7 @@ impl Session {
         let (project, state) = self.with(|st| {
             let mut state = st.editor.edit_state();
             state.minutes_open = st.backup.minutes;
-            (st.editor.project.clone(), state)
+            (st.editor.project_to_keep(), state)
         });
         Ok(projfile::write(&project, &state, unix_now())?)
     }
@@ -3975,8 +3975,8 @@ impl Session {
     /// then lets go of its file, so that nothing saves over it any more. If it can't be saved, it
     /// stays tied to its file and the reason is returned.
     pub fn close_project(&self) -> Result<(), FileError> {
-        // a Liquify session's work is kept before the project goes
-        self.edit(Editor::liquify_finish);
+        // what is in hand (moved pixels, a Liquify session) is kept before the project goes
+        self.edit(Editor::finish_all);
         if let Err(e) = self.save() {
             self.shared.state.lock().save_watch.leave_failed();
             return Err(e);

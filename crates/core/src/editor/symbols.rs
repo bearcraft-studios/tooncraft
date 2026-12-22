@@ -530,8 +530,7 @@ impl Editor {
         let at = u.frame_at(&l.keyframes, local, clip.rate(), s.clip.rate(), s.clip.length());
         let to_parent = row.world_at(l, time, local, clip.fps, self.effects_shown());
         let (target, through) = (u.clip, (l.id, to_parent));
-        self.end_stroke();
-        self.drop_lift();
+        self.finish_in_hand();
         self.player.pause();
         // a clip open further out: back to it
         if let Some(i) = self.entered.iter().position(|e| e.clip == target) {
@@ -576,9 +575,9 @@ impl Editor {
     /// mode and frame width, the timeline folded. A symbol opened alone leads back to the first
     /// scene. False when no symbol is open.
     pub fn leave_symbol(&mut self) -> bool {
+        // (while the clip is still the one open: what is in hand lands in it)
+        self.finish_in_hand();
         let Some(e) = self.entered.pop() else { return false };
-        self.end_stroke();
-        self.drop_lift();
         self.player.pause();
         if e.alone {
             self.entered.clear();

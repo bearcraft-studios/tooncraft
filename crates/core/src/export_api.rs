@@ -1082,8 +1082,8 @@ impl Session {
     /// Opens the Export sheet on the project as it is now.
     pub fn export_open(&self) {
         self.with(|st| {
-            // a Liquify session's work goes into what is exported
-            st.editor.liquify_finish();
+            // what is in hand (moved pixels, a Liquify session) goes into what is exported
+            st.editor.finish_all();
             st.export_open_on(None, &[]);
         });
     }
@@ -1093,7 +1093,7 @@ impl Session {
     pub fn open_library_export(&self) -> bool {
         self.with(|st| {
             let Some(asked) = st.editor.take_library_export() else { return false };
-            st.editor.liquify_finish();
+            st.editor.finish_all();
             st.export_open_on(asked.clip, &asked.picked);
             true
         })

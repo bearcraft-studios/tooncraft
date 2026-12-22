@@ -56,6 +56,7 @@ mod groups;
 pub mod guides;
 mod held;
 pub mod hierarchy;
+mod in_hand;
 mod keys;
 mod library_clipboard;
 pub mod liquify;
@@ -1740,9 +1741,8 @@ impl Editor {
     /// Takes a step that can be undone: `f` changes the editor; if it reports a change, the editor
     /// as it was becomes an undo step.
     fn step(&mut self, name: Step, f: impl FnOnce(&mut Editor) -> bool) -> bool {
-        self.end_stroke();
         // lifted pixels land before anything else changes
-        self.drop_lift();
+        self.finish_in_hand();
         let mut before = self.snapshot();
         let paper = self.paper_selected();
         if f(self) {
@@ -1824,6 +1824,8 @@ impl Editor {
     pub(super) fn take_back(&mut self) -> Option<Cow<'static, str>> {
         // a slider moved after this makes a step of its own (not one merged into the step before)
         self.merging = None;
+        // a grip still dragged ends here: its retiming is what is taken back
+        self.retime_end();
         self.cancel_stroke();
         self.shape_edit = None;
         // while cropping, the crop tool's steps first
@@ -1871,10 +1873,15 @@ impl Editor {
     /// What a redo does; what it did again, in the log's words (none: there was nothing to redo).
     fn take_again(&mut self) -> Option<Cow<'static, str>> {
         self.merging = None;
+        self.retime_end();
         self.cancel_stroke();
         self.shape_edit = None;
         if self.crop_redo() {
             return Some(Cow::Borrowed("a change of the crop rectangle"));
+        }
+        // moved pixels waiting to be dropped land (what was undone before them is no longer to redo)
+        if self.lift_pending() {
+            self.drop_lift();
         }
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
@@ -4094,7 +4101,10 @@ impl Editor {
     }
 
     fn end_stroke(&mut self) {
+        // a drawing's grip still dragged: its retiming is a step of its own, before what comes next
+        self.retime_end();
         if self.stroke.is_some()
+            || self.vector_smudging()
             || self.filling.is_some()
             || self.guide_pressing()
             || self.liquify_pressing()
@@ -5331,6 +5341,8 @@ impl Editor {
             e.project.scenes.push(scene);
             e.stash_view();
             e.scene_views.push(own);
+            // (the selection is the scene's left: undone, it comes back)
+            e.set_selection(None);
             e.scene = e.project.scenes.len() - 1;
             e.entered.clear();
             e.take_view();
@@ -5361,7 +5373,8 @@ impl Editor {
     /// the editor opens on any scene).
     pub fn select_scene(&mut self, index: usize) {
         if index < self.project.scenes.len() && (index != self.scene || !self.entered.is_empty()) {
-            self.end_stroke();
+            self.finish_in_hand();
+            self.set_selection(None);
             self.player.pause();
             if !self.entered.is_empty() {
                 self.entered.clear();
@@ -5427,6 +5440,7 @@ impl Editor {
             if open > index {
                 e.scene = open - 1;
             } else if open == index {
+                e.set_selection(None);
                 e.entered.clear();
                 e.scene = index.min(e.project.scenes.len() - 1);
                 e.frame = 1;
@@ -5866,7 +5880,11 @@ impl Editor {
 
     /// Plays from the current frame, or pauses, at time `now` (seconds).
     pub fn play_pause(&mut self, now: f64) {
-        self.end_stroke();
+        if self.lift_pending() {
+            self.finish_in_hand();
+        } else {
+            self.end_stroke();
+        }
         let at = self.frame;
         crate::applog::trail(
             "playback",
@@ -6406,6 +6424,8 @@ fn ghost_layers<'a>(
 mod brush_size_tests;
 #[cfg(test)]
 mod dont_loop_tests;
+#[cfg(test)]
+mod in_hand_tests;
 
 #[cfg(test)]
 mod stock_brush_timing_tests;
