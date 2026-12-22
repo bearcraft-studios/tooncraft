@@ -6499,6 +6499,8 @@ mod in_hand_tests;
 
 #[cfg(test)]
 mod stock_brush_timing_tests;
+#[cfg(test)]
+mod wrong_place_tests;
 
 #[cfg(test)]
 mod tests {
