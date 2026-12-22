@@ -37,7 +37,7 @@ use tooncraft_engine::easing::{EaseKind, Easing};
 use tooncraft_engine::effects::EffectKind;
 use tooncraft_engine::keyframes::{Key, KeyValue};
 
-use super::{Editor, HomeOf, KeySpec, KeysBox, bone_value, boxes_in, value_at, value_kind, value_of};
+use super::{Editor, HomeOf, KeySpec, KeysBox, RowPick, bone_value, boxes_in, value_at, value_kind, value_of};
 use crate::editor::clipboard::Copied;
 use crate::editor::groups::{LockedGroup, Refused};
 use crate::editor::reorder::LayerList;
@@ -64,12 +64,12 @@ pub fn key_menu_action_label(action: KeyMenuAction) -> String {
     .to_owned()
 }
 
-/// What the key menu acts on: the selected keys' rows and the scene frames from the first of them
+/// What the key menu acts on: the selected keys' rows (by what they are) and the scene frames from the first of them
 /// to the last; `tapped`, whether it opened on a key (else on a row's empty frame: no Copy or
 /// Delete).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KeyMenuOn {
-    rows: Vec<usize>,
+    rows: Vec<RowPick>,
     first: u32,
     last: u32,
     tapped: bool,
@@ -86,17 +86,49 @@ pub(crate) struct CopiedKeys {
 
 /// A press on a key that a hold may lift: its row and scene frame, what a drag moves (each key's
 /// row and frame as its row counts them, set at the lift), how many frames they move now, and
-/// whether the row refused (locked or hidden).
-#[derive(Clone, Debug, Default, PartialEq)]
+/// whether nothing moves (the row locked or hidden, or the keys gone from the timeline meanwhile).
+/// Rows are kept by what they are: a place in the list is another drawing's row once the frame
+/// changes.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KeyDrag {
-    pub row: usize,
+    pub pick: RowPick,
     pub frame: u32,
-    pub keys: Vec<(usize, i64)>,
+    pub keys: Vec<(RowPick, i64)>,
     pub shift: i64,
     pub refused: bool,
 }
 
+impl KeyDrag {
+    /// A press on the key of row `pick` on scene frame `frame`.
+    pub(crate) fn new(pick: RowPick, frame: u32) -> KeyDrag {
+        KeyDrag { pick, frame, keys: Vec::new(), shift: 0, refused: false }
+    }
+}
+
 impl Editor {
+    /// Property row `row` (its place) by what it is.
+    pub(crate) fn key_pick_at(&self, row: usize) -> Option<RowPick> {
+        self.key_specs().get(row).map(KeySpec::pick)
+    }
+
+    /// Where property row `pick` shows now.
+    pub(crate) fn key_place(&self, pick: &RowPick) -> Option<usize> {
+        self.key_specs().iter().position(|s| s.pick() == *pick)
+    }
+
+    /// The timeline row (its place) the block of property row `pick` is under, while it shows.
+    pub(crate) fn key_block_of(&self, pick: &RowPick) -> Option<usize> {
+        self.key_specs().iter().find(|s| s.pick() == *pick).map(|s| s.home.row)
+    }
+
+    /// `keys` with their rows' places now; none once a row no longer shows, or with no keys.
+    pub(crate) fn key_places(&self, keys: &[(RowPick, i64)]) -> Option<Vec<(usize, i64)>> {
+        let picks: Vec<RowPick> = self.key_specs().iter().map(KeySpec::pick).collect();
+        let places: Option<Vec<(usize, i64)>> =
+            keys.iter().map(|(p, l)| Some((picks.iter().position(|x| x == p)?, *l))).collect();
+        places.filter(|k| !k.is_empty())
+    }
+
     /// The frame (as row `row`'s keys count it) of its key on scene frame `frame`, if it has one.
     pub(crate) fn key_on(&self, row: usize, frame: u32) -> Option<i64> {
         let specs = self.key_specs();
@@ -158,8 +190,9 @@ impl Editor {
         for (r, local) in self.picked_keys() {
             let Some((_, start)) = specs.get(r).and_then(|s| self.keys_of(s.keys_box())) else { continue };
             let Ok(f) = u32::try_from(local + i64::from(start)) else { continue };
-            if !rows.contains(&r) {
-                rows.push(r);
+            let Some(pick) = specs.get(r).map(KeySpec::pick) else { continue };
+            if !rows.contains(&pick) {
+                rows.push(pick);
             }
             (first, last) = (first.min(f), last.max(f));
         }
@@ -178,7 +211,8 @@ impl Editor {
         }
         first.push(KeyMenuAction::SelectMultiple);
         let mut groups = vec![first];
-        if self.picked_keys().iter().filter(|(r, _)| on.rows.contains(r)).count() >= 2 {
+        let rows = self.menu_places(on);
+        if self.picked_keys().iter().filter(|(r, _)| rows.contains(r)).count() >= 2 {
             groups.push(vec![KeyMenuAction::Loop]);
         }
         if on.tapped {
@@ -187,12 +221,19 @@ impl Editor {
         groups
     }
 
+    /// The places of the rows key menu `on` acts on, those that show now.
+    fn menu_places(&self, on: &KeyMenuOn) -> Vec<usize> {
+        let specs = self.key_specs();
+        on.rows.iter().filter_map(|p| specs.iter().position(|s| s.pick() == *p)).collect()
+    }
+
     /// Runs the key menu's action (Paste, Loop and Delete one undo step each).
     pub fn key_menu_action(&mut self, action: KeyMenuAction) -> bool {
         let Some(on) = self.key_pick.menu.take() else { return false };
+        let rows = self.menu_places(&on);
         match action {
             KeyMenuAction::Copy => {
-                self.copy_keys(&on.rows, Some((on.first, on.last)));
+                self.copy_keys(&rows, Some((on.first, on.last)));
                 true
             }
             KeyMenuAction::Paste => self.paste_keys(Some(self.frame)),
@@ -200,8 +241,8 @@ impl Editor {
                 self.arm_select_multiple();
                 true
             }
-            KeyMenuAction::Loop => self.loop_keys(&on.rows, on.first, on.last),
-            KeyMenuAction::Delete => self.delete_keys_in(&on.rows, on.first, on.last),
+            KeyMenuAction::Loop => self.loop_keys(&rows, on.first, on.last),
+            KeyMenuAction::Delete => self.delete_keys_in(&rows, on.first, on.last),
         }
     }
 
@@ -286,15 +327,18 @@ impl Editor {
         Some(LockedGroup { list: LayerList::Rows, id: row.id, why })
     }
 
-    /// What a drag of the key of row `row` on its frame `local` takes: every selected key when it is
-    /// one of them (it first), else it alone.
-    pub(crate) fn key_drag_items(&self, row: usize, local: i64) -> Vec<(usize, i64)> {
+    /// What a drag of the key of row `pick` on scene frame `frame` takes: every selected key when it
+    /// is one of them (it first), else it alone; none when the row no longer has it.
+    pub(crate) fn key_drag_items(&self, pick: &RowPick, frame: u32) -> Vec<(RowPick, i64)> {
+        let Some(row) = self.key_place(pick) else { return Vec::new() };
+        let Some(local) = self.key_on(row, frame) else { return Vec::new() };
         let picked = self.picked_keys();
         let mut items = vec![(row, local)];
         if picked.contains(&(row, local)) {
             items.extend(picked.into_iter().filter(|k| *k != (row, local)));
         }
-        items
+        let specs = self.key_specs();
+        items.into_iter().filter_map(|(r, l)| Some((specs.get(r)?.pick(), l))).collect()
     }
 
     /// Puts the keys of rows `rows` on the clipboard (only those within scene frames `range`, when

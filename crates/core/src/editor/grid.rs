@@ -602,7 +602,7 @@ impl Editor {
         let boxing = self.grid.armed || (self.grid.double_tap && near_tap);
         let held = if boxing { None } else { self.held_at(at, fw) };
         let key = match self.key_spot(at, fw) {
-            Some((key, frame)) if !boxing => Some(KeyDrag { row: key, frame, ..KeyDrag::default() }),
+            Some((row, frame)) if !boxing => self.key_pick_at(row).map(|pick| KeyDrag::new(pick, frame)),
             _ => None,
         };
         let grip = if boxing { None } else { self.grip_at(at, fw) };
@@ -773,7 +773,7 @@ impl Editor {
             _ => None,
         });
         if let Some(k) = key {
-            let items = self.key_on(k.row, k.frame).map(|local| self.key_drag_items(k.row, local)).unwrap_or_default();
+            let items = self.key_drag_items(&k.pick, k.frame);
             if let Some(p) = self.grid.press.as_mut() {
                 if let Some(held) = p.key.as_mut() {
                     held.keys = items;
@@ -783,6 +783,7 @@ impl Editor {
             self.changed();
             return;
         }
+        self.let_go_of_keys_gone();
         let lift = self.grid.press.as_ref().and_then(|p| match (&p.phase, p.held) {
             (Phase::Pressed { boxing: false }, Some(h)) if now >= p.pressed + HOLD_SECONDS => Some(h),
             _ => None,
@@ -872,10 +873,11 @@ impl Editor {
     /// less the held key's (kept so that each stays within its bounds). The first time, a locked or
     /// hidden row says so and nothing moves.
     fn key_hover(&mut self) {
+        self.let_go_of_keys_gone();
         let Some(p) = self.grid.press.as_ref() else { return };
         if !p.checked {
             // the row of the block the held key is in
-            let row = p.key.as_ref().and_then(|k| self.key_rows().into_iter().nth(k.row)).map(|r| r.block as usize);
+            let row = p.key.as_ref().and_then(|k| self.key_block_of(&k.pick));
             let refusal = row.and_then(|r| self.key_drag_refusal(r));
             if let Some(k) = self.grid.press.as_mut().and_then(|p| {
                 p.checked = true;
@@ -892,7 +894,8 @@ impl Editor {
         let w = p.window;
         let x = p.at.x.clamp(w.left, w.left + w.width.max(0.0));
         let frame = chrome::frame_at(x, p.frame_width, 0.0);
-        let shift = self.key_shift(&k.keys, i64::from(frame) - i64::from(k.frame));
+        let Some(keys) = self.key_places(&k.keys) else { return };
+        let shift = self.key_shift(&keys, i64::from(frame) - i64::from(k.frame));
         if let Some(k) = self.grid.press.as_mut().and_then(|p| p.key.as_mut())
             && k.shift != shift
         {
@@ -901,11 +904,28 @@ impl Editor {
         }
     }
 
+    /// The keys held no longer show (another drawing reached while the frames play or by a shortcut,
+    /// their row gone): the drag is over, and stays so should they show again.
+    fn let_go_of_keys_gone(&mut self) {
+        let gone = self.grid.press.as_ref().is_some_and(|p| {
+            matches!(p.phase, Phase::Lifted { .. } | Phase::Dragging(_))
+                && p.key.as_ref().is_some_and(|k| !k.refused && self.key_places(&k.keys).is_none())
+        });
+        if gone && let Some(k) = self.grid.press.as_mut().and_then(|p| p.key.as_mut()) {
+            k.refused = true;
+            k.shift = 0;
+            self.changed();
+        }
+    }
+
     /// The keys a drag moves and how far, while it does.
     pub(super) fn key_drag_now(&self) -> Option<(Vec<(usize, i64)>, i64)> {
         let p = self.grid.press.as_ref()?;
         let k = p.key.as_ref()?;
-        matches!(p.phase, Phase::Dragging(_)).then(|| (k.keys.clone(), k.shift))
+        if !matches!(p.phase, Phase::Dragging(_)) || k.refused {
+            return None;
+        }
+        Some((self.key_places(&k.keys)?, k.shift))
     }
 
     /// The row place and frame under the dragging pointer: none above or below the grid; the row
@@ -1030,11 +1050,11 @@ impl Editor {
                 None
             }
             Phase::Dragging(_) if p.key.is_some() => {
-                let k = p.key.clone().unwrap_or_default();
+                let k = p.key.clone()?;
                 self.grid.press = None;
                 self.grid.last_tap = None;
-                if !k.refused {
-                    self.move_keys(&k.keys, k.shift);
+                if let Some(keys) = self.key_places(&k.keys).filter(|_| !k.refused) {
+                    self.move_keys(&keys, k.shift);
                 }
                 self.changed();
                 None
@@ -1140,7 +1160,8 @@ impl Editor {
             _ => return None,
         };
         let t = ease_out(progress(now, p.pressed, KEY_PRESS_SECONDS));
-        Some(KeyPress { row: k.row as u32, frame, scale: 1.0 + (KEY_PRESS_SCALE - 1.0) * t })
+        let row = self.key_place(&k.pick)? as u32;
+        Some(KeyPress { row, frame, scale: 1.0 + (KEY_PRESS_SCALE - 1.0) * t })
     }
 
     /// The key held at `now` starts springing back (the press is over).
