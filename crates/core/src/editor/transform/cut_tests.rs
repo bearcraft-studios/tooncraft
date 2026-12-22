@@ -351,3 +351,24 @@ fn warp_bends_two_or_more_selected_points_keyed_as_the_path_tool_keys() {
     assert!(near(r[0].points[3].at, 40.0, 60.0));
     assert!(r[0].points[0].outward.is_some());
 }
+
+#[test]
+fn the_arrow_keys_move_what_a_selection_cuts_as_a_drag_does() {
+    let made = |keys: bool| {
+        let mut e = editor(vec![square(20.0, 20.0, 80.0, 80.0)], true);
+        select(&mut e, (40.0, 10.0), (60.0, 90.0));
+        e.tap_tool(Tool::Pointer);
+        assert!(e.transforms_cut());
+        let steps = e.undo_steps();
+        if keys {
+            assert!(e.nudge(10.0, 0.0));
+        } else {
+            drag(&mut e, (50.0, 50.0), (60.0, 50.0));
+        }
+        assert_eq!(e.undo_steps(), steps + 1);
+        (0..layer_count(&e)).filter(|i| *i + 1 < layer_count(&e)).map(|i| runs(&e, i)).collect::<Vec<_>>()
+    };
+    let (keys, dragged) = (made(true), made(false));
+    assert!(!keys.is_empty());
+    assert_eq!(keys, dragged);
+}

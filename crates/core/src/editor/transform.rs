@@ -2238,21 +2238,61 @@ impl Editor {
         })
     }
 
-    /// The arrow keys with the transform tool in hand: what it holds (the selected layer, or group or
-    /// row) moves `dx` across and `dy` down in pixels of its parent, the way the arrow points on a
-    /// flipped canvas. One undo step (keyed as the Transform card keys).
+    /// The arrow keys with the transform tool in hand: what its box holds, as a drag of it (the
+    /// pixels lifted, everything selected, a path's points, what a selection cuts, a neighbour out
+    /// of its pegs, else the selected layer, group or row; nothing hidden or locked, nothing while
+    /// the frames play), moves `dx` across and `dy` down in pixels of the box's parent, the way the
+    /// arrow points on a flipped canvas. One undo step (keyed as a drag keys); lifted pixels wait to
+    /// be dropped, and a neighbour's pegs are no step.
     pub fn nudge(&mut self, dx: f32, dy: f32) -> bool {
         if self.tool != super::Tool::Pointer || !dx.is_finite() || !dy.is_finite() {
             return false;
         }
         let (across, upright) = self.flip;
         let d = Vec2::new(if across { -dx } else { dx }, if upright { -dy } else { dy });
-        let Some(target) = self.card_target() else { return false };
-        let Some((_, was)) = self.target_now(target) else { return false };
+        // (a drag under way starts each move again from its press: a key's move would be lost)
+        // (nor with the tool put down or the gradient tool standing in: no box shows)
+        if self.playing() || self.transform_pressing() || self.tool_resting() || self.gradient_tool_on() {
+            return false;
+        }
+        let Some(f) = self.framed() else { return false };
+        let was = f.was;
         let new = Transform { position: was.position + d, ..was };
         if new == was {
             return false;
         }
+        if f.peg {
+            self.apply_peg(&new);
+            return true;
+        }
+        if f.lift {
+            let Some(lift) = self.sel.lift.as_mut() else { return false };
+            lift.transform = Transform { position: lift.transform.position + d, ..lift.transform };
+            self.changed();
+            return true;
+        }
+        if f.multi {
+            return self.step(Step::Transform, |e| {
+                e.apply_multi(&was, &new, false);
+                e.recentre_multi();
+                e.keep_multi(new);
+                true
+            });
+        }
+        if f.points {
+            let Some(id) = self.xf.points.as_ref().map(|b| b.layer) else { return false };
+            return self.step(Step::Transform, |e| {
+                e.apply_points(&was, &new, false);
+                e.points_settled(id);
+                e.keep_points(new);
+                true
+            });
+        }
+        if f.cut {
+            let dist = self.xf.cut.as_ref().map(|c| c.distortion).unwrap_or_default();
+            return self.step(Step::Transform, |e| e.apply_cut(new, dist));
+        }
+        let Some(target) = f.target else { return false };
         self.step(Step::Transform, |e| {
             let before = e.project.clone();
             e.set_target_transform(target, &was, &new);

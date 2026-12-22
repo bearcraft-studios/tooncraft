@@ -205,3 +205,21 @@ fn moved_points_let_the_selection_go_when_the_tool_changes_and_the_file_keeps_se
     assert!(!e.has_selection());
     assert!(e.selected_on(0).is_empty());
 }
+
+#[test]
+fn the_arrow_keys_move_the_selected_points_alone_in_one_step() {
+    let mut e = editor();
+    select(&mut e, (50.0, 10.0), (70.0, 70.0));
+    e.tap_tool(Tool::Pointer);
+    assert!(e.transforms_points());
+    let (layer, steps) = (e.current_drawing().unwrap().layers[0].transform.position, e.undo_steps());
+    assert!(e.nudge(10.0, 0.0) && e.nudge(0.0, 1.0));
+    let now = points(&e);
+    assert!(near(now[0], 20.0, 20.0) && near(now[1], 70.0, 21.0) && near(now[2], 70.0, 61.0), "{now:?}");
+    assert_eq!(e.undo_steps(), steps + 2);
+    assert!(e.undo());
+    assert!(near(points(&e)[1], 70.0, 20.0));
+    assert!(e.undo());
+    assert!(near(points(&e)[1], 60.0, 20.0));
+    assert_eq!(e.current_drawing().unwrap().layers[0].transform.position, layer);
+}

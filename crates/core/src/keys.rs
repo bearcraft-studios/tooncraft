@@ -932,9 +932,10 @@ mod tests {
 
     #[test]
     fn the_arrows_move_what_the_transform_tool_holds_and_the_timeline_key_folds_it() {
-        let mut e = Editor::new(Project::new("t", 100, 100, 24));
+        let mut p = Project::new("t", 100, 100, 24);
+        p.scenes[0].layers[0].drawings[0].layers[0].pixels.paste(40, 40, 1, 1, &[0, 0, 0, 255]);
+        let mut e = Editor::new(p);
         e.set_viewport(Viewport { width: 200.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
-        assert!(run(&mut e, Shortcut::AddDrawing, 0.0));
         let at = |e: &Editor| e.transform_values().map(|v| (v.x, v.y));
         let start = at(&e).unwrap_or_default();
         // not with another tool in hand
@@ -943,7 +944,10 @@ mod tests {
         assert!(run(&mut e, Shortcut::MoveRight, 0.0));
         assert!(run(&mut e, Shortcut::MoveDownFar, 0.0));
         assert_eq!(at(&e), Some((start.0 + 1.0, start.1 + 10.0)));
-        // each press one undo step
+        // each press one undo step (nothing on an empty frame: no box shows there)
+        assert!(run(&mut e, Shortcut::AddDrawing, 0.0));
+        assert!(!run(&mut e, Shortcut::MoveRight, 0.0));
+        e.undo();
         e.undo();
         assert_eq!(at(&e), Some((start.0 + 1.0, start.1)));
         // a canvas flipped across: right on the screen is left on the page
