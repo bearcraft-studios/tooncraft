@@ -77,15 +77,43 @@ pub(crate) fn frame(s: &Session, gpu: &Gpu, r: &mut Renderer, out: &wgpu::Textur
     started.elapsed()
 }
 
-/// Frames of `s` until its sharp pictures are drawn and shown (at most `most`), a display's
-/// frame apart: each frame's time.
+/// What a frame did: its time (told, never judged by), the tiles of sharp pictures it sent, the
+/// layer textures it made, those of sharp pictures no longer shown left to let go of after it, the
+/// bytes it sent and the pixels its composites laid.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Cost {
+    took: Duration,
+    tiles: usize,
+    made: u64,
+    to_go: usize,
+    sent: u64,
+    laid: u64,
+}
+
+/// [`frame`], and what it did.
+fn costed(s: &Session, gpu: &Gpu, r: &mut Renderer, out: &wgpu::Texture, size: (u32, u32)) -> Cost {
+    let made = r.textures_made();
+    let took = frame(s, gpu, r, out, size);
+    let work = r.work();
+    Cost {
+        took,
+        tiles: r.sharp_tiles_sent(),
+        made: r.textures_made() - made,
+        to_go: r.sharp_textures_to_go(),
+        sent: work.sent,
+        laid: work.laid,
+    }
+}
+
+/// Frames of `s` until its sharp pictures are drawn and shown, a display's frame apart: what each
+/// did.
 pub(crate) fn until_settled(
     s: &Session,
     gpu: &Gpu,
     r: &mut Renderer,
     out: &wgpu::Texture,
     size: (u32, u32),
-) -> Vec<Duration> {
+) -> Vec<Cost> {
     until_settled_noted(s, gpu, r, out, size).0
 }
 
@@ -97,15 +125,14 @@ fn until_settled_noted(
     r: &mut Renderer,
     out: &wgpu::Texture,
     size: (u32, u32),
-) -> (Vec<Duration>, String) {
+) -> (Vec<Cost>, String) {
     let mut times = Vec::new();
     let mut notes = Vec::new();
     let mut one = |r: &mut Renderer| {
-        let made = r.textures_made();
-        let t = frame(s, gpu, r, out, size);
+        let t = costed(s, gpu, r, out, size);
         let sending = if r.sharp_sending() { "s" } else { "" };
-        let made = "*".repeat((r.textures_made() - made) as usize);
-        notes.push(format!("{:.1}{sending}{made}", t.as_secs_f64() * 1000.0));
+        let made = "*".repeat(t.made as usize);
+        notes.push(format!("{:.1}{sending}{made}", t.took.as_secs_f64() * 1000.0));
         times.push(t);
     };
     one(r);
@@ -154,63 +181,90 @@ fn a_vector_layer_at_400_percent_shows_sharp_through_the_apps_frames() {
     }
 }
 
+/// Judged by what each frame does, not by the clock (its times are told): none waits for the sharp
+/// pictures to be drawn, and none sends, makes or lets go of more than a share of their textures.
 #[test]
 fn twenty_vector_layers_at_400_percent_never_hold_a_frame_up() {
-    crate::timed_tries::in_three_tries(|| {
-        let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
-        let (canvas, size) = ((1920, 1080), (2560, 1600));
-        let quads: Vec<([f32; 4], u32)> = (0..20)
-            .map(|i| {
-                let (x, y) = (700.0 + 13.7 * i as f32, 400.0 + 9.3 * i as f32);
-                ([x, y, x + 300.5, y + 200.25], 0x101010 * (i % 15 + 1))
-            })
-            .collect();
-        let s = session_at(vector_project(canvas, &quads), size, 1.0);
-        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-        let out = target(&gpu, size);
-        // the canvas shown before, its pictures sent (as the app has it before a zoom)
-        until_settled(&s, &gpu, &mut r, &out, size);
-        let mid = Vec2::new(size.0 as f32 / 2.0, size.1 as f32 / 2.0);
-        s.with(|st| st.editor.gesture(mid, Vec2::ZERO, 4.0, 0.0));
-        let settle = Instant::now();
-        let (zoomed, zoomed_notes) = until_settled_noted(&s, &gpu, &mut r, &out, size);
-        let settled = settle.elapsed();
-        // a pinch of ten frames from there, then resting again
-        let mut pinch = Vec::new();
-        for _ in 0..10 {
-            s.with(|st| st.editor.gesture(mid, Vec2::new(3.0, 2.0), 1.02, 0.0));
-            pinch.push(frame(&s, &gpu, &mut r, &out, size));
-            std::thread::sleep(Duration::from_millis(8));
-        }
-        let (rested, rested_notes) = until_settled_noted(&s, &gpu, &mut r, &out, size);
-        let held: Vec<Duration> = (0..5).map(|_| frame(&s, &gpu, &mut r, &out, size)).collect();
-        // and back to 100 %, the sharp pictures let go of (a few frames' share of their textures each)
-        s.with(|st| {
-            let k = 1.0 / st.editor.view().zoom();
-            st.editor.gesture(mid, Vec2::ZERO, k, 0.0);
-        });
-        let mut back = until_settled(&s, &gpu, &mut r, &out, size);
-        back.extend((0..10).map(|_| frame(&s, &gpu, &mut r, &out, size)));
-        let most = |t: &[Duration]| t.iter().max().copied().unwrap_or_default();
-        eprintln!(
-            "20 vector layers at 400 %: sharp in {settled:?} over {} frames, the longest {:?}; pinch's longest {:?}; \
-         after it {} frames, the longest {:?}; held {:?}; back at 100 % the longest {:?}",
-            zoomed.len(),
-            most(&zoomed),
-            most(&pinch),
-            rested.len(),
-            most(&rested),
-            most(&held),
-            most(&back),
-        );
-        eprintln!("zoomed frames (ms, s still sending, * a texture made): {zoomed_notes}");
-        eprintln!("rested frames: {rested_notes}");
-        let all = [("zoomed", &zoomed), ("pinch", &pinch), ("rested", &rested), ("held", &held), ("back", &back)];
-        for (what, times) in all {
-            assert!(most(times) < Duration::from_millis(20), "{what}: a frame took {:?}", most(times));
-        }
-        assert!(settled < Duration::from_secs(5), "sharp in {settled:?}");
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let (canvas, size) = ((1920, 1080), (2560, 1600));
+    let quads: Vec<([f32; 4], u32)> = (0..20)
+        .map(|i| {
+            let (x, y) = (700.0 + 13.7 * i as f32, 400.0 + 9.3 * i as f32);
+            ([x, y, x + 300.5, y + 200.25], 0x101010 * (i % 15 + 1))
+        })
+        .collect();
+    let s = session_at(vector_project(canvas, &quads), size, 1.0);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, size);
+    // the canvas shown before, its pictures sent (as the app has it before a zoom)
+    until_settled(&s, &gpu, &mut r, &out, size);
+    let mid = Vec2::new(size.0 as f32 / 2.0, size.1 as f32 / 2.0);
+    // zoomed, the worker drawing the sharp pictures held back: the frames go on without them (one
+    // waiting for them would wait until the hold ends by itself, and then show them)
+    let hold = s.with(|st| Arc::clone(&st.sharp.hold));
+    let held_back = hold.lock();
+    s.with(|st| st.editor.gesture(mid, Vec2::ZERO, 4.0, 0.0));
+    let waiting: Vec<Cost> = (0..5).map(|_| costed(&s, &gpu, &mut r, &out, size)).collect();
+    assert!(s.wants_frames() && !r.sharp_sending(), "a frame waited for the sharp pictures");
+    assert!(waiting.iter().all(|c| c.tiles == 0 && c.made == 0 && c.sent == 0), "{waiting:?}");
+    drop(held_back);
+    let settle = Instant::now();
+    let (zoomed, zoomed_notes) = until_settled_noted(&s, &gpu, &mut r, &out, size);
+    let settled = settle.elapsed();
+    // a pinch of ten frames from there, then resting again
+    let mut pinch = Vec::new();
+    for _ in 0..10 {
+        s.with(|st| st.editor.gesture(mid, Vec2::new(3.0, 2.0), 1.02, 0.0));
+        pinch.push(costed(&s, &gpu, &mut r, &out, size));
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let (rested, rested_notes) = until_settled_noted(&s, &gpu, &mut r, &out, size);
+    let held: Vec<Cost> = (0..5).map(|_| costed(&s, &gpu, &mut r, &out, size)).collect();
+    // and back to 100 %, the sharp pictures let go of (a few frames' share of their textures each)
+    s.with(|st| {
+        let k = 1.0 / st.editor.view().zoom();
+        st.editor.gesture(mid, Vec2::ZERO, k, 0.0);
     });
+    let mut back = until_settled(&s, &gpu, &mut r, &out, size);
+    back.extend((0..10).map(|_| costed(&s, &gpu, &mut r, &out, size)));
+    let all = [
+        ("waiting", &waiting),
+        ("zoomed", &zoomed),
+        ("pinch", &pinch),
+        ("rested", &rested),
+        ("held", &held),
+        ("back", &back),
+    ];
+    eprintln!("20 vector layers at 400 %: sharp in {settled:?}");
+    for (what, frames) in all {
+        let most = |f: fn(&Cost) -> u64| frames.iter().map(f).max().unwrap_or_default();
+        eprintln!(
+            "{what}: {} frames, the most of any: {:.1} ms, {} tiles, {} KB, {} textures made, {:.2} targets laid",
+            frames.len(),
+            most(|c| c.took.as_micros() as u64) as f64 / 1e3,
+            most(|c| c.tiles as u64),
+            most(|c| c.sent) >> 10,
+            most(|c| c.made),
+            most(|c| c.laid) as f64 / f64::from(size.0 * size.1),
+        );
+    }
+    eprintln!("zoomed frames (ms, s still sending, * a texture made): {zoomed_notes}");
+    eprintln!("rested frames: {rested_notes}");
+    eprintln!("textures left to let go of, back at 100 %: {:?}", back.iter().map(|c| c.to_go).collect::<Vec<_>>());
+    for (what, frames) in all {
+        for c in frames {
+            // 6 MB of sharp tiles; back at 100 %, at most the layers' own pictures (7.4 MB) once; each layer
+            // laid where it reaches (8.7 targets at the most zoomed), not over the whole screen (20)
+            assert!(c.tiles <= 384 && c.sent <= 8 << 20, "{what}: {c:?}");
+            assert!(c.made <= 20, "{what}: {c:?}");
+            assert!(c.laid <= u64::from(size.0 * size.1) * 12, "{what}: {c:?}");
+        }
+    }
+    assert!(zoomed.iter().filter(|c| c.tiles > 0).count() > 1, "sent over frames");
+    // nothing changing, nothing is sent, made or laid again
+    assert!(held.iter().all(|c| (c.sent, c.made, c.laid) == (0, 0, 0)), "{held:?}");
+    assert!(back[0].to_go > 0 && back.last().is_some_and(|c| c.to_go == 0), "all let go of, not in one frame");
+    assert!(back.windows(2).all(|w| w[0].to_go.saturating_sub(w[1].to_go) <= 4), "a few a frame");
 }
 
 /// A zoom's sharp pictures, handed to the renderer by the frame that finds them drawn and taking
@@ -324,7 +378,7 @@ fn a_vector_layer_scaled_down_settles_smooth_at_100_percent_through_the_apps_fra
     let before = spread(&read_texture(&gpu, &out, size.0, size.1).unwrap());
     let times = until_settled(&s, &gpu, &mut r, &out, size);
     let after = spread(&read_texture(&gpu, &out, size.0, size.1).unwrap());
-    let most = times.iter().max().copied().unwrap_or_default();
+    let most = times.iter().map(|t| t.took).max().unwrap_or_default();
     eprintln!(
         "bars at a quarter, 100 %: shades spread {before} levels at first, {after} settled ({} frames, the longest {most:?})",
         times.len()
@@ -332,7 +386,7 @@ fn a_vector_layer_scaled_down_settles_smooth_at_100_percent_through_the_apps_fra
     assert!(before >= 150, "the first frame shows the squeezed picture ({before})");
     assert!(after <= 100, "settled: {after} levels of spread");
     for t in &times {
-        assert!(*t < Duration::from_millis(20), "a frame took {t:?}");
+        assert!(t.took < Duration::from_millis(20), "a frame took {t:?}");
     }
 }
 

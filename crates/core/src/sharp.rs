@@ -56,6 +56,9 @@ pub(crate) struct SharpVectors {
     /// the frame's start, and from when new ones are handed to it until the next frame's start
     /// says otherwise (those taking more than the frame to send are wanted further frames).
     sending: bool,
+    /// Held by a test to keep the workers from drawing (20 s at most).
+    #[cfg(test)]
+    pub(crate) hold: Arc<parking_lot::Mutex<()>>,
 }
 
 /// The open clip's vector and path layers (an SVG's shapes come in as path layers): their shapes
@@ -79,12 +82,19 @@ fn vector_layers(editor: &Editor) -> HashMap<u64, (&VectorArt, u64)> {
     out
 }
 
-/// `jobs` drawn in `plane` on a worker, each sent when drawn, until `stop`.
-fn draw_away(jobs: Vec<Job>, plane: [f32; 6], stop: Arc<AtomicBool>) -> Option<mpsc::Receiver<(u64, SharpLayer)>> {
+/// `jobs` drawn in `plane` on a worker (which calls `ready` first), each sent when drawn, until
+/// `stop`.
+fn draw_away(
+    jobs: Vec<Job>,
+    plane: [f32; 6],
+    stop: Arc<AtomicBool>,
+    ready: impl FnOnce() + Send + 'static,
+) -> Option<mpsc::Receiver<(u64, SharpLayer)>> {
     let (send, drawn) = mpsc::channel();
     std::thread::Builder::new()
         .name("sharp vectors".into())
         .spawn(move || {
+            ready();
             for job in jobs {
                 if stop.load(Ordering::Relaxed) {
                     return;
@@ -193,7 +203,13 @@ impl SharpVectors {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let left = jobs.len();
-        if let Some(drawn) = draw_away(jobs, plane, stop.clone()) {
+        #[cfg(test)]
+        let hold = Arc::clone(&self.hold);
+        let ready = move || {
+            #[cfg(test)]
+            drop(hold.try_lock_for(std::time::Duration::from_secs(20)));
+        };
+        if let Some(drawn) = draw_away(jobs, plane, stop.clone(), ready) {
             self.making = Some(Making { plane, holds, stop, drawn, left, done });
         }
         self.shown.clone()

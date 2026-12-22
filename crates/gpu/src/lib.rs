@@ -2523,6 +2523,11 @@ impl Renderer {
         self.sharp_tiles
     }
 
+    /// How many textures of sharp pictures no longer shown wait to be let go of, a few a frame.
+    pub fn sharp_textures_to_go(&self) -> usize {
+        self.sharp_retired.len()
+    }
+
     /// A frame's share of the next sharp pictures' textures sent; once all are, they are shown and
     /// the textures only the last ones had go: by this frame when it sent them all, else by the
     /// one after the frame sending the last tiles (that frame's tiles and the first composite of

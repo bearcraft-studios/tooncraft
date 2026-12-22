@@ -236,24 +236,22 @@ pub(super) fn gpu() -> Option<Gpu> {
 
 /// Dragging an SVG lays each of its shapes only where it reaches and the rows under it as one kept
 /// picture: a frame lays a few canvases of pixels however many shapes move (each shape laid over
-/// the whole canvas, it laid hundreds), and keeps well within a frame. Before, on the PC that
-/// measured it: 240 shapes took 70 ms a frame, laying over 240 canvases.
+/// the whole canvas, it laid hundreds), and sends no picture again. Before, on the PC that
+/// measured it: 240 shapes took 70 ms a frame, laying over 240 canvases. Judged by that work, not
+/// by the clock (the times are told).
 #[test]
 fn dragging_an_svg_keeps_each_frame_quick() {
-    crate::timed_tries::in_three_tries(|| {
-        let gpu = gpu();
-        let small = measured(4, gpu.as_ref());
-        let large = measured(80, gpu.as_ref());
-        if gpu.is_none() {
-            return;
-        }
-        assert!(small.laid < 2.0, "{small:?}");
-        assert!(large.laid < 8.0, "{large:?}");
-        assert!(large.total() < Duration::from_millis(40), "{large:?}");
-        // the processor's side of a frame: no picture's tiles gone through again for where it is
-        // painted or whether it changed, no binding made again. Before, on the PC that measured it: 240
-        // shapes took 4.3 ms a frame making the commands, a binding made for each shape.
-        assert_eq!(large.binds, 0, "{large:?}");
-        assert!(large.encode < Duration::from_micros(3000), "{large:?}");
-    });
+    let gpu = gpu();
+    let small = measured(4, gpu.as_ref());
+    let large = measured(80, gpu.as_ref());
+    if gpu.is_none() {
+        return;
+    }
+    assert!(small.laid < 2.0, "{small:?}");
+    assert!(large.laid < 8.0, "{large:?}");
+    assert_eq!((small.writes, large.writes), (0, 0), "{small:?} {large:?}");
+    // the processor's side of a frame: no binding made again (before, on the PC that measured it:
+    // 240 shapes took 4.3 ms a frame making the commands, a binding made for each shape). That no
+    // picture's tiles are gone through again for where it is painted is the engine's test.
+    assert_eq!(large.binds, 0, "{large:?}");
 }
