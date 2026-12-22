@@ -1735,6 +1735,20 @@ impl Editor {
         self.frame = self.frame.max(1);
     }
 
+    /// Rows went from the list, which held `before`: the selected row stays selected wherever it is
+    /// now (the paper too); when it went, the one now in its place.
+    fn follow_selected_row(&mut self, before: &[Id]) {
+        let Some(clip) = self.clip() else { return };
+        let now = |id: &Id| clip.layers.iter().position(|r| r.id == *id);
+        self.layer = match before.get(self.layer) {
+            None => clip.layers.len(),
+            Some(id) => now(id).unwrap_or_else(|| {
+                let above = before.iter().take(self.layer).filter(|id| now(id).is_some()).count();
+                above.min(clip.layers.len().saturating_sub(1))
+            }),
+        };
+    }
+
     /// After a step that began with a row (not the paper) selected: a selected place past the last
     /// row (the bottom row taken away) comes back to the last row.
     fn keep_off_paper(&mut self, paper: bool) {
@@ -5326,8 +5340,10 @@ impl Editor {
                 if end - index >= c.layers.len() {
                     return false;
                 }
+                let before: Vec<Id> = c.layers.iter().map(|r| r.id).collect();
                 let gone: Vec<Id> = c.layers.drain(index..end).map(|r| r.id).collect();
                 c.drop_from_hierarchy(&gone);
+                e.follow_selected_row(&before);
                 true
             }
             _ => false,

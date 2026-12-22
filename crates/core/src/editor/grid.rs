@@ -1595,6 +1595,7 @@ impl Editor {
         let chosen = self.chosen_drawings();
         let done = self.step(Step::DrawingDeleted, |e| {
             let magnet = e.magnetic;
+            let before: Vec<Id> = e.clip().map(|c| c.layers.iter().map(|r| r.id).collect()).unwrap_or_default();
             let primary = e.clip().and_then(|c| c.layers.get(e.layer)).map(|r| r.id);
             let groups: Vec<Id> = primary.into_iter().chain(e.secondary_rows.iter().copied()).collect();
             let Some(clip) = e.clip_mut() else { return false };
@@ -1611,9 +1612,13 @@ impl Editor {
                 let Some(k) = clip.layers.iter().position(|r| r.id == g && r.is_group()) else { continue };
                 let end = tooncraft_engine::groups::block_end(&clip.layers, k);
                 if end - k < clip.layers.len() {
-                    clip.layers.drain(k..end);
+                    let gone: Vec<Id> = clip.layers.drain(k..end).map(|r| r.id).collect();
+                    clip.drop_from_hierarchy(&gone);
                     done = true;
                 }
+            }
+            if done {
+                e.follow_selected_row(&before);
             }
             done && e.clear_secondary_in_step()
         });
