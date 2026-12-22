@@ -3377,11 +3377,19 @@ impl Editor {
         let chosen = self.selected_drawing_layer();
         let group = self.current_drawing().filter(|d| d.layers.get(chosen).is_some_and(|l| l.is_group()));
         let path_erase = self.tool == Tool::Eraser && group.is_some_and(|d| d.is_vector_group(chosen));
-        if group.is_some() && !path_brush && !path_erase && (mode == PaintMode::Erase || !self.add_drawing_layer()) {
+        let on_new = group.is_some() && !path_brush && !path_erase;
+        if on_new && mode == PaintMode::Erase {
             return false;
         }
         let before = self.snapshot();
         let chosen_before = self.drawing_layer;
+        // (the new layer is part of the stroke's own step: called off, it goes with it)
+        if on_new {
+            if !self.new_layer_in_step() {
+                return false;
+            }
+            self.settle_groups();
+        }
         // a vector brush draws shapes; any other brush paints pixels
         let vector_brush = self.tool == Tool::Brush && self.brush().mode != BrushMode::Pixel;
         // painting on an empty frame makes a drawing there first, as Add Drawing does (erasing
@@ -5073,22 +5081,25 @@ impl Editor {
     /// is an open group), and selects it. On an empty frame, a drawing is made there as Add Drawing
     /// makes one, and its own layer is the new one.
     pub fn add_drawing_layer(&mut self) -> bool {
-        self.step(Step::NewLayer, |e| {
-            if e.current_drawing_index().is_none() {
-                return e.drawing_here_in_step(true);
-            }
-            let Some(d) = e.current_drawing() else { return false };
-            let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
-            let at = e.selected_drawing_layer();
-            // of no kind yet: it takes the kind of what is first put on it
-            let mut layer = e.project.new_untyped_layer(&name);
-            let Some(d) = e.current_drawing_mut() else { return false };
-            let (place, depth) = groups::place_new(&d.layers, at);
-            layer.depth = depth;
-            d.layers.insert(place.min(d.layers.len()), layer);
-            e.drawing_layer = place;
-            e.clear_secondary_in_step()
-        })
+        self.step(Step::NewLayer, Editor::new_layer_in_step)
+    }
+
+    /// The Layers panel's "+", inside an undo step.
+    fn new_layer_in_step(&mut self) -> bool {
+        if self.current_drawing_index().is_none() {
+            return self.drawing_here_in_step(true);
+        }
+        let Some(d) = self.current_drawing() else { return false };
+        let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
+        let at = self.selected_drawing_layer();
+        // of no kind yet: it takes the kind of what is first put on it
+        let mut layer = self.project.new_untyped_layer(&name);
+        let Some(d) = self.current_drawing_mut() else { return false };
+        let (place, depth) = groups::place_new(&d.layers, at);
+        layer.depth = depth;
+        d.layers.insert(place.min(d.layers.len()), layer);
+        self.drawing_layer = place;
+        self.clear_secondary_in_step()
     }
 
     /// The Layers panel's "+" on an empty frame, inside its undo step: a drawing on the selected

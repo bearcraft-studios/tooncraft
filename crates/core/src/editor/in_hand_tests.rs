@@ -384,6 +384,36 @@ fn layers(s: &Session) -> usize {
 }
 
 #[test]
+fn a_brush_on_a_group_is_one_step_and_a_pinch_leaves_no_layer() {
+    let w = Work::new("group");
+    let s = &w.s;
+    s.add_layer_group();
+    assert!(s.with(|st| st.editor.group_chosen()));
+    s.tap_tool(Tool::Brush);
+    let (before, steps) = (layers(s), s.with(|st| st.editor.undo_steps()));
+    // the first finger draws already as the second comes down
+    let touch = |id, phase, at, time| point(s, id, PointerKind::Touch, phase, at, time);
+    touch(1, Phase::Down, (60.0, 50.0), 0.0);
+    for k in 1..=8 {
+        touch(1, Phase::Move, (60.0 + 5.0 * k as f32, 50.0), 0.02 * f64::from(k));
+    }
+    assert!(s.with(|st| st.editor.painting()), "the finger draws");
+    assert_eq!(layers(s), before + 1);
+    touch(2, Phase::Down, (150.0, 80.0), 0.2);
+    touch(2, Phase::Move, (160.0, 90.0), 0.22);
+    touch(2, Phase::Up, (160.0, 90.0), 0.9);
+    touch(1, Phase::Up, (100.0, 50.0), 0.92);
+    assert_eq!((layers(s), s.with(|st| st.editor.undo_steps())), (before, steps));
+    assert!(s.with(|st| st.editor.group_chosen()));
+    // a stroke kept: its layer with it, both gone by one undo
+    one_to_one(s);
+    drag(s, (60.0, 50.0), (120.0, 50.0));
+    assert_eq!((layers(s), s.with(|st| st.editor.undo_steps())), (before + 1, steps + 1));
+    assert!(s.undo());
+    assert_eq!(layers(s), before);
+}
+
+#[test]
 fn a_step_taken_during_a_vector_smudge_stroke_is_undone_alone() {
     let w = Work::of("smudge", |p| {
         let v = vector_layer(p);
