@@ -197,6 +197,12 @@ pub struct UiState {
     frame_began: Option<std::time::Instant>,
     /// The projects screen was asked for (the menu's Projects, or the wide bar's).
     pub to_projects: bool,
+    /// Closing the window failed to save the project: its alert's Leave Without Saving closes the
+    /// app (`close_now`), not only the project.
+    pub closing: bool,
+    pub close_now: bool,
+    /// Since when the project is being saved to be left, while it is (see `crate::leaving`).
+    pub leaving: Option<std::time::Instant>,
     /// The brush library and editor's own state.
     pub brushes: crate::brushes::BrushUi,
     /// Add Shape's pictures of its presets.
@@ -755,11 +761,19 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         }
         if let Some(picked) = crate::projects::top_alert(ui, screen, &t.title, &t.message, &buttons) {
             state.save_trouble = None;
+            let closing = std::mem::take(&mut state.closing);
             if picked == 1 {
                 session.leave_unsaved();
-                state.to_projects = true;
+                if closing {
+                    state.close_now = true;
+                } else {
+                    state.to_projects = true;
+                }
             }
         }
+    }
+    if let Some(since) = state.leaving {
+        crate::leaving::notice(ui, canvas, since);
     }
     if let Some(m) = state.log_trouble.clone()
         && crate::projects::top_alert(ui, screen, tooncraft_core::projects::SHARE_LOG, &m, &[("OK", false)]).is_some()

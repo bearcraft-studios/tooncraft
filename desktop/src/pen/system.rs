@@ -209,6 +209,10 @@ unsafe extern "system" fn pointer_messages(hwnd: HWND, msg: u32, wparam: WPARAM,
     if msg == WM_TABLET_QUERYSYSTEMGESTURESTATUS {
         return LRESULT(PEN_GESTURES_OFF as isize);
     }
+    // Windows shutting down or logging off: the project is saved first
+    if let Some(answer) = crate::session_end::message(hwnd, msg, wparam) {
+        return answer;
+    }
     // a pointer device plugged in or out: the list told again (the new ones)
     if msg == WM_POINTERDEVICECHANGE {
         list_devices();

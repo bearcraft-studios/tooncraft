@@ -32,6 +32,7 @@ mod hierarchy;
 mod icons;
 mod interface;
 mod layers;
+mod leaving;
 mod liquify;
 mod logfile;
 mod markers;
@@ -54,6 +55,7 @@ mod scroll;
 #[cfg(test)]
 mod scroll_tests;
 mod selection;
+mod session_end;
 mod settings;
 mod shape_edit;
 mod slider_preview;
@@ -123,6 +125,7 @@ fn main() {
         screen: None,
         ui: ui::UiState::default(),
         settled: false,
+        leaving: leaving::Leaving::default(),
         guard: pen::guard::Guard::default(),
         tap_hold: pen::guard::TapHold::default(),
         tap_notes: pen::guard::TapNotes::default(),
@@ -277,6 +280,8 @@ struct App {
     ui: ui::UiState,
     /// The open project's first frame has been drawn and the library told.
     settled: bool,
+    /// The project being saved to be left, on a thread of its own.
+    leaving: leaving::Leaving,
     /// A tablet's touches and the mouse's presses kept whole (see `pen::guard`), on a clock from
     /// the app's start; where the mouse pointer is (points) and the devices last heard from.
     guard: pen::guard::Guard,
@@ -324,7 +329,7 @@ impl App {
     /// Pen Button says, the colour picker shown when it says so.
     fn pen_button(&mut self) {
         let Some(session) = &self.session else { return };
-        if self.showing_projects {
+        if self.showing_projects || self.ui.leaving.is_some() {
             return;
         }
         if session.press_pen_button() == tooncraft_core::editor::PenButtonOutcome::ShowColourPicker {
@@ -336,15 +341,62 @@ impl App {
         }
     }
 
-    /// Back to the projects screen: the project is saved and let go of first.
-    fn show_projects(&mut self) {
-        if let Some(session) = &self.session
-            && let Err(e) = session.close_project()
-        {
-            // never left with changes that couldn't be saved: the editor stays
-            log::error!("saving the project: {e}");
-            return;
+    /// Leaves the project for the projects screen, or to close the app: it is saved and let go of
+    /// first on a thread of its own, the window going on meanwhile (see [`App::left`]).
+    fn leave(&mut self, to: leaving::To) {
+        let Some(session) = self.session.clone() else { return };
+        let wake = self.wake.clone();
+        self.leaving.start(
+            to,
+            move || match session.close_project() {
+                Ok(()) => true,
+                Err(e) => {
+                    log::error!("saving the project: {e}");
+                    false
+                }
+            },
+            move || {
+                let _ = wake.send_event(());
+            },
+        );
+        self.show_leaving();
+    }
+
+    /// The window as the project being left has it: no input taken but letting go, and drawn again.
+    fn show_leaving(&mut self) {
+        self.ui.leaving = self.leaving.since();
+        if let Some(screen) = self.screen.as_mut() {
+            screen.quiet = self.ui.leaving.is_some();
+            screen.window.request_redraw();
         }
+    }
+
+    /// Once the project left is saved: the projects screen, or the app closed. Never left with
+    /// changes that couldn't be saved: the editor stays, and its alert offers to leave without
+    /// saving.
+    fn left(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((to, saved)) = self.leaving.over() else { return };
+        self.show_leaving();
+        match (to, saved) {
+            (leaving::To::Close, true) => event_loop.exit(),
+            (leaving::To::Projects, true) => self.show_projects(),
+            (_, false) => {
+                if let Some(session) = &self.session {
+                    leaving::failed(&mut self.ui, session, to);
+                }
+                // (closed from the taskbar while minimised: its alert is to be seen)
+                if to == leaving::To::Close
+                    && let Some(screen) = self.screen.as_ref()
+                {
+                    screen.window.set_minimized(false);
+                    screen.window.focus_window();
+                }
+            }
+        }
+    }
+
+    /// The projects screen, its project let go of.
+    fn show_projects(&mut self) {
         if let Some(library) = &self.library {
             library.closed();
         }
@@ -559,6 +611,12 @@ impl ApplicationHandler for App {
     /// The loop ends: the pens stop being read before winit closes their connection.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         pen::stop();
+        // (macOS ends the app from its menu, or as the user logs out, with no window closed first)
+        if let Some(session) = &self.session
+            && let Err(e) = session.save()
+        {
+            log::error!("saving the project as the app ends: {e}");
+        }
         // the plugins stopped, as the app closes as it should (safe mode's note cleared)
         if let Some(plugins) = self.session.as_ref().and_then(|s| s.plugins()) {
             plugins.stop_all();
@@ -655,6 +713,7 @@ impl ApplicationHandler for App {
             video_cache_folder().to_string_lossy().into_owned(),
         );
         start_autosave(Arc::clone(&session), Arc::clone(&self.in_front));
+        session_end::watch(&session);
         self.session = Some(Arc::clone(&session));
         // a project named on the command line (or a PSD, opened with the app: taken in as a new
         // project), else the one open when the app last closed, else the projects screen
@@ -706,6 +765,7 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.left(event_loop);
         // a tablet pen's barrel button pressed (read through WinTab): the Pen Button setting
         for _ in 0..pen::take_button_presses() {
             self.pen_button();
@@ -753,13 +813,12 @@ impl App {
         }
         match event {
             WindowEvent::CloseRequested => {
-                // the project open is saved, to open again next time
-                if let Some(session) = &self.session
-                    && let Err(e) = session.save()
-                {
-                    log::error!("saving the project: {e}");
+                // the project open is saved, to open again next time; closed once it is
+                if self.session.is_some() {
+                    self.leave(leaving::To::Close);
+                } else {
+                    event_loop.exit();
                 }
-                event_loop.exit();
             }
             WindowEvent::Focused(front) => {
                 self.in_front.store(front, Ordering::Relaxed);
@@ -869,10 +928,11 @@ impl App {
                     }
                 }
                 if std::mem::take(&mut self.ui.to_projects) {
-                    self.show_projects();
-                    if let Some(screen) = self.screen.as_ref() {
-                        screen.window.request_redraw();
-                    }
+                    self.leave(leaving::To::Projects);
+                }
+                // Leave Without Saving, as the window was closed
+                if std::mem::take(&mut self.ui.close_now) {
+                    event_loop.exit();
                 }
             }
             _ => {

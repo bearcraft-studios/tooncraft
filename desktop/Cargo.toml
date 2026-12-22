@@ -42,9 +42,10 @@ arboard = { version = "3.7", default-features = false, features = ["image-data"]
 
 # movies through the system's own H.264 encoder (Media Foundation); the user's locale; the memory and free space, for
 # the log; a crash in native code written to the log with the file it happened in; a pen's pointer messages (which
-# pointers are pens, their pressure, lean and lifts) and the system's pen gestures turned off
+# pointers are pens, their pressure, lean and lifts) and the system's pen gestures turned off; the project saved as
+# Windows shuts down
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
 
 # a crash in native code written to the log (its signal's handlers)
 [target.'cfg(unix)'.dependencies]

@@ -23,6 +23,8 @@ pub struct Screen {
     losses: u32,
     /// The device has drawn a frame (the GPU start record says so once).
     drew: bool,
+    /// The project is being left: only what lets go of what is held is taken in.
+    pub quiet: bool,
     /// Its backend, as an index of the start's order (see `gpu_start`).
     backend: usize,
     pub egui: egui_winit::State,
@@ -125,6 +127,7 @@ impl Screen {
             gpu,
             losses: 0,
             drew: false,
+            quiet: false,
             backend: index,
             egui,
             interface,
@@ -193,6 +196,9 @@ impl Screen {
         crate::ui::clipboard_events(&mut raw.events, || self.egui.clipboard_text());
         #[cfg(feature = "drive")]
         crate::drive::feed(&mut raw);
+        if self.quiet {
+            crate::leaving::only_letting_go(&mut raw);
+        }
         let mut run = run;
         let ctx = self.egui.egui_ctx().clone();
         // faces read since for characters the interface font lacks draw from this frame
