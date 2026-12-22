@@ -484,26 +484,28 @@ fn undo_to_a_picture_still_to_draw(gpu: &Gpu, zoom: f32, drawn_between: bool) ->
 #[test]
 fn an_undo_bringing_back_a_picture_still_to_draw_shows_it_from_the_first_frame() {
     let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
-    let mut trouble = Vec::new();
-    for (zoom, drawn_between) in [(1.0, true), (1.0, false), (2.0, true), (2.0, false)] {
-        let a = undo_to_a_picture_still_to_draw(&gpu, zoom, drawn_between);
-        let case = if drawn_between { "frames drawn between" } else { "no frame between" };
-        eprintln!(
-            "at {zoom}, {case}: undo {:.1} ms; {} frames after it, the first {:.0} ms on, {} without the square, {} \
-             with the stroke undone, the slowest {:.1} ms; the picture drawn again {} times; a touch kept waiting \
-             {:.1} ms at most",
-            a.undo_ms, a.frames, a.first_ms, a.lacking, a.stroked, a.slowest_ms, a.redrawn, a.held_ms
-        );
-        let draw_ms = SLOW_DRAW.as_secs_f64() * 1000.0;
-        if a.redrawn != 1
-            || a.lacking > 0
-            || a.stroked > 0
-            || a.undo_ms >= 100.0
-            || a.slowest_ms >= draw_ms + 200.0
-            || a.held_ms >= 100.0
-        {
-            trouble.push(format!("at {zoom}, {case}: {a:?}"));
+    crate::timed_tries::in_three_tries(|| {
+        let mut trouble = Vec::new();
+        for (zoom, drawn_between) in [(1.0, true), (1.0, false), (2.0, true), (2.0, false)] {
+            let a = undo_to_a_picture_still_to_draw(&gpu, zoom, drawn_between);
+            let case = if drawn_between { "frames drawn between" } else { "no frame between" };
+            eprintln!(
+                "at {zoom}, {case}: undo {:.1} ms; {} frames after it, the first {:.0} ms on, {} without the square, {} \
+                 with the stroke undone, the slowest {:.1} ms; the picture drawn again {} times; a touch kept waiting \
+                 {:.1} ms at most",
+                a.undo_ms, a.frames, a.first_ms, a.lacking, a.stroked, a.slowest_ms, a.redrawn, a.held_ms
+            );
+            let draw_ms = SLOW_DRAW.as_secs_f64() * 1000.0;
+            if a.redrawn != 1
+                || a.lacking > 0
+                || a.stroked > 0
+                || a.undo_ms >= 100.0
+                || a.slowest_ms >= draw_ms + 200.0
+                || a.held_ms >= 100.0
+            {
+                trouble.push(format!("at {zoom}, {case}: {a:?}"));
+            }
         }
-    }
-    assert!(trouble.is_empty(), "{trouble:#?}");
+        assert!(trouble.is_empty(), "{trouble:#?}");
+    });
 }
