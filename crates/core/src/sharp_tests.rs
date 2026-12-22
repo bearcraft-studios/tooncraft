@@ -43,7 +43,7 @@ fn vector_project(canvas: (u32, u32), quads: &[([f32; 4], u32)]) -> Project {
 }
 
 /// A session on `p` in a window `size` pixels, zoomed to `zoom` about its middle.
-fn session_at(p: Project, size: (u32, u32), zoom: f32) -> Arc<Session> {
+pub(crate) fn session_at(p: Project, size: (u32, u32), zoom: f32) -> Arc<Session> {
     let s = Session::new();
     s.with(|st| st.editor.open(p, &EditState::default()));
     s.set_viewport(size.0 as f32, size.1 as f32, 1.0, 0.0, 0.0, 0.0, 0.0);
@@ -54,7 +54,7 @@ fn session_at(p: Project, size: (u32, u32), zoom: f32) -> Arc<Session> {
     s
 }
 
-fn target(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
+pub(crate) fn target(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test target"),
         size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
@@ -68,7 +68,7 @@ fn target(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
 }
 
 /// One frame of `s` drawn into `out` as the app draws it, the GPU waited for: how long it took.
-fn frame(s: &Session, gpu: &Gpu, r: &mut Renderer, out: &wgpu::Texture, size: (u32, u32)) -> Duration {
+pub(crate) fn frame(s: &Session, gpu: &Gpu, r: &mut Renderer, out: &wgpu::Texture, size: (u32, u32)) -> Duration {
     let view = out.create_view(&wgpu::TextureViewDescriptor::default());
     let started = Instant::now();
     let commands = s.render(r, &gpu.device, &gpu.queue, &view, size);
@@ -79,7 +79,13 @@ fn frame(s: &Session, gpu: &Gpu, r: &mut Renderer, out: &wgpu::Texture, size: (u
 
 /// Frames of `s` until its sharp pictures are drawn and shown (at most `most`), a display's
 /// frame apart: each frame's time.
-fn until_settled(s: &Session, gpu: &Gpu, r: &mut Renderer, out: &wgpu::Texture, size: (u32, u32)) -> Vec<Duration> {
+pub(crate) fn until_settled(
+    s: &Session,
+    gpu: &Gpu,
+    r: &mut Renderer,
+    out: &wgpu::Texture,
+    size: (u32, u32),
+) -> Vec<Duration> {
     until_settled_noted(s, gpu, r, out, size).0
 }
 

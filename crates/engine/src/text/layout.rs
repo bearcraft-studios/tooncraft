@@ -1069,27 +1069,43 @@ pub fn shows(c: Rgba) -> bool {
 
 /// Draws a laid-out text into `target`: each glyph filled with `fill` (none when it is clear) and
 /// then stroked with `stroke` along its outline, `layout.pad` × 2 wide, centred on it. A glyph in
-/// colours of its own (an emoji) is drawn in them at the fill's opacity, without a stroke.
+/// colours of its own (an emoji) is drawn in them at the fill's opacity, without a stroke. Drawn
+/// whole, past the target's canvas too: a box wider or taller than the page, or a stroke out of its
+/// box, shows wherever the layer's transform puts it. The target's reach grows to hold the text
+/// within its caps (see [`Raster::reach_over`]).
 pub fn draw(target: &mut Raster, layout: &TextLayout, fill: Rgba, stroke: Rgba) {
-    draw_mapped(target, layout, (fill, stroke), Affine::IDENTITY);
+    if layout.lines.iter().all(|l| l.glyphs.is_empty()) {
+        return;
+    }
+    // (glyphs may stick out of their box: a slant, a tall accent)
+    let out = layout.size.max(0.0).ceil() as i32;
+    let b = layout.bounds();
+    target.reach_over(IRect::new(b.x0 - out, b.y0 - out, b.x1 + out, b.y1 + out));
+    let clip = target.reach();
+    draw_in(target, layout, (fill, stroke), Affine::IDENTITY, &parsed_faces(layout), clip);
+}
+
+/// The layout's faces parsed, in its order.
+fn parsed_faces(layout: &TextLayout) -> Vec<Option<Face<'static>>> {
+    layout.faces.iter().map(|f| f.entry.face()).collect()
 }
 
 /// As [`draw`], the text moved, turned or scaled by `m` on its way into `target` (its stroke's
-/// width scaled with it).
+/// width scaled with it), within the target's canvas.
 pub fn draw_mapped(target: &mut Raster, layout: &TextLayout, colours: (Rgba, Rgba), m: Affine) {
-    let parsed: Vec<Option<Face<'static>>> = layout.faces.iter().map(|f| f.entry.face()).collect();
-    draw_in(target, layout, colours, m, &parsed);
+    let clip = target.bounds();
+    draw_in(target, layout, colours, m, &parsed_faces(layout), clip);
 }
 
-/// As [`draw_mapped`], the layout's faces given parsed (in its order).
+/// As [`draw_mapped`], the layout's faces given parsed (in its order), within `clip`.
 fn draw_in(
     target: &mut Raster,
     layout: &TextLayout,
     (fill, stroke): (Rgba, Rgba),
     m: Affine,
     parsed: &[Option<Face<'_>>],
+    clip: IRect,
 ) {
-    let clip = IRect::from_size(target.width(), target.height());
     let width = layout.pad * 2.0 * m.scale_factor();
     let stroked = width > 0.0 && shows(stroke);
     let identity = m == Affine::IDENTITY;
@@ -1102,7 +1118,8 @@ fn draw_in(
             if laid.entry.colour && colour::colour_kind(face, GlyphId(g.id)).is_some() {
                 if shows(fill) {
                     let place = Affine { a: scale, b: 0.0, c: laid.slant * scale, d: -scale, e: origin.x, f: origin.y };
-                    colour::draw(target, face, GlyphId(g.id), place.then(m), layout.size * m.scale_factor(), fill);
+                    let ppem = layout.size * m.scale_factor();
+                    colour::draw(target, face, GlyphId(g.id), (place.then(m), ppem), fill, clip);
                 }
                 continue;
             }
@@ -1164,7 +1181,8 @@ fn name_picture(entry: &'static FaceEntry, bytes: &[u8], text: &str, size: f32) 
     let mut r = Raster::new(width, height);
     let parsed: Vec<Option<Face<'_>>> =
         laid.faces.iter().enumerate().map(|(i, f)| if i == 0 { Some(face.clone()) } else { f.entry.face() }).collect();
-    draw_in(&mut r, &laid, (Rgba::WHITE, Rgba::TRANSPARENT), Affine::IDENTITY, &parsed);
+    let clip = r.bounds();
+    draw_in(&mut r, &laid, (Rgba::WHITE, Rgba::TRANSPARENT), Affine::IDENTITY, &parsed, clip);
     Some((width, height, r.read_rect(IRect::from_size(width, height))))
 }
 

@@ -10,7 +10,7 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder, RasterImageFormat, RgbaColor, Tr
 
 use crate::colour::Rgba;
 use crate::geom::{Affine, IRect, Vec2};
-use crate::raster::{Raster, TILE};
+use crate::raster::{Raster, TILE, tiles_over};
 use crate::vector::scan::{Coverage, FillRule, coverage};
 
 /// How a glyph is drawn in colour.
@@ -39,15 +39,23 @@ const MOST_PIXELS: usize = 1 << 22;
 
 /// Draws colour glyph `id` of `face` into `target`: `place` maps its font units (y up) onto the
 /// target's pixels, `ppem` is how many pixels its em is there; `fill` (the text's colour) gives the
-/// opacity and the colour of the layers left to the text. Whether it was a colour glyph.
-pub fn draw(target: &mut Raster, face: &Face, id: GlyphId, place: Affine, ppem: f32, fill: Rgba) -> bool {
+/// opacity and the colour of the layers left to the text. Drawn within `clip` (past the target's
+/// canvas too, as far as it reaches). Whether it was a colour glyph.
+pub fn draw(
+    target: &mut Raster,
+    face: &Face,
+    id: GlyphId,
+    (place, ppem): (Affine, f32),
+    fill: Rgba,
+    clip: IRect,
+) -> bool {
     match colour_kind(face, id) {
         Some(ColourKind::Layers) => {
-            draw_layers(target, face, id, place, fill);
+            draw_layers(target, face, id, place, fill, clip);
             true
         }
         Some(ColourKind::Picture) => {
-            draw_picture(target, face, id, place, ppem, fill.clamped().a);
+            draw_picture(target, face, id, (place, ppem), fill.clamped().a, clip);
             true
         }
         None => false,
@@ -80,20 +88,23 @@ fn affine(t: Transform) -> Affine {
     Affine { a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f }
 }
 
-/// Lays premultiplied pixels over `target` within `rect` at `opacity`: `at(x, y)` gives each.
+/// Lays premultiplied pixels over `target` within `rect` (past its canvas too, as far as it
+/// reaches) at `opacity`: `at(x, y)` gives each.
 fn lay_over(target: &mut Raster, rect: IRect, opacity: f32, mut at: impl FnMut(i32, i32) -> Px) {
-    let rect = rect.intersect(IRect::from_size(target.width(), target.height()));
+    let rect = rect.intersect(target.reach());
     if rect.is_empty() || opacity <= 0.0 {
         return;
     }
-    let tiles: Vec<(u32, u32)> = target.tiles_in(rect).collect();
-    for (tx, ty) in tiles {
-        let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+    if rect.intersect(target.bounds()) != rect {
+        target.mark_past_edge();
+    }
+    for (tx, ty) in tiles_over(rect) {
+        let (ox, oy) = (tx * TILE as i32, ty * TILE as i32);
         let area = rect.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
         if area.is_empty() {
             continue;
         }
-        let Some(tile) = target.tile_mut(tx, ty) else { continue };
+        let Some(tile) = target.tile_mut_at(tx, ty) else { continue };
         for y in area.y0..area.y1 {
             for x in area.x0..area.x1 {
                 let s = at(x, y).map(|v| v * opacity);
@@ -612,15 +623,15 @@ fn foreground(fill: Rgba) -> RgbaColor {
     RgbaColor::new(byte(c.r), byte(c.g), byte(c.b), byte(c.a))
 }
 
-/// Draws a glyph of colour layers.
-fn draw_layers(target: &mut Raster, face: &Face, id: GlyphId, place: Affine, fill: Rgba) {
+/// Draws a glyph of colour layers within `clip`.
+fn draw_layers(target: &mut Raster, face: &Face, id: GlyphId, place: Affine, fill: Rgba, clip: IRect) {
     // the text's colour stands in for the layers left to it; the glyph is drawn at its opacity
     let fg = foreground(Rgba { a: 1.0, ..fill });
     let mut reach = Reach { face, maps: vec![place], bounds: IRect::EMPTY };
     if face.paint_color_glyph(id, 0, fg, &mut reach).is_none() {
         return;
     }
-    let area = reach.bounds.intersect(IRect::from_size(target.width(), target.height()));
+    let area = reach.bounds.intersect(clip);
     let n = (area.width() as usize).saturating_mul(area.height() as usize);
     if area.is_empty() || n > MOST_PIXELS {
         return;
@@ -718,8 +729,15 @@ fn decode(format: RasterImageFormat, data: &[u8], (width, height): (u16, u16)) -
 }
 
 /// Draws a glyph picture: the strike nearest `ppem` (the next larger where there is one), placed by
-/// its offsets, scaled and turned with `place`.
-fn draw_picture(target: &mut Raster, face: &Face, id: GlyphId, place: Affine, ppem: f32, opacity: f32) {
+/// its offsets, scaled and turned with `place`; within `clip`.
+fn draw_picture(
+    target: &mut Raster,
+    face: &Face,
+    id: GlyphId,
+    (place, ppem): (Affine, f32),
+    opacity: f32,
+    clip: IRect,
+) {
     let want = ppem.ceil().clamp(1.0, f32::from(u16::MAX)) as u16;
     let Some(img) = face.glyph_raster_image(id, want) else { return };
     let Some(mut pic) = decode(img.format, img.data, (img.width, img.height)) else { return };
@@ -743,7 +761,7 @@ fn draw_picture(target: &mut Raster, face: &Face, id: GlyphId, place: Affine, pp
     if n > MOST_PIXELS {
         return;
     }
-    lay_over(target, rect, opacity, |x, y| {
+    lay_over(target, rect.intersect(clip), opacity, |x, y| {
         let p = back.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
         pic.sample(p.x, p.y)
     });

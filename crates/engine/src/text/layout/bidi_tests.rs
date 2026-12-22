@@ -895,3 +895,28 @@ fn typeface_names_are_shaped_and_put_in_order_as_text_layers_are() {
     println!("a name from a face's file: {each:?} at best");
     assert!(each.as_millis() < 100, "{each:?}");
 }
+
+#[test]
+fn letters_and_emoji_past_a_pictures_canvas_are_drawn_whole() {
+    colour_face();
+    let text = format!("Wide {LAYERED}{GRADIENT}{PICTURE} j\nand {LAYERED}{PICTURE} tall");
+    let l = lay_out(&text, &resolve("Inter-Regular").unwrap(), &Setting { stroke: 6.0, ..setting(60.0) });
+    let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+    // on a sheet larger than it, 64 pixels in from its corner
+    let (w, h) = (l.width as u32 + 128, l.height as u32 + 128);
+    let mut sheet = Raster::new(w, h);
+    draw_mapped(&mut sheet, &l, (Rgba::BLACK, red), Affine::translate(Vec2::new(64.0, 64.0)));
+    // on a picture smaller than one letter
+    let mut small = Raster::new(20, 20);
+    draw(&mut small, &l, Rgba::BLACK, red);
+    let got = small.read_rect_any(IRect::new(-64, -64, w as i32 - 64, h as i32 - 64));
+    let unlike = got.iter().zip(sheet.read_rect(sheet.bounds())).filter(|(a, b)| a.abs_diff(*b) > 8).count();
+    assert_eq!(unlike, 0, "of {}", got.len());
+    // a line longer than any picture may reach is drawn as far as one may
+    let l = lay_out(&"mmmmmmmmm ".repeat(60), &resolve("Inter-Regular").unwrap(), &setting(60.0));
+    let most = crate::raster::MOST_REACH_SIDE as i32;
+    assert!(l.width > most as f32 * 2.0);
+    let mut long = Raster::new(1920, 1080);
+    draw(&mut long, &l, Rgba::BLACK, Rgba::TRANSPARENT);
+    assert!(long.content_bounds().x1 > most - 512, "{:?}", long.content_bounds());
+}
