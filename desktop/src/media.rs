@@ -96,7 +96,7 @@ pub fn frame(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect) 
             st.image_alert = false;
             // the desktop has no photo library: both take a picture file
             if i < 2 {
-                import_image(session, st);
+                import_image(session);
             }
         }
     }
@@ -118,14 +118,15 @@ fn import_video(session: &Session) {
     session.start_import(ImportFor::Video, vec![import_path(&path)]);
 }
 
-fn import_image(session: &Session, st: &mut MediaUi) {
+/// Add Layer › Image: the picture picked taken in under the progress sheet.
+fn import_image(session: &Session) {
     let endings = tooncraft_core::image_import_endings();
     let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &endings).pick_file() else { return };
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let ok = std::fs::read(&path).is_ok_and(|bytes| session.import_image(name, bytes));
-    if !ok {
-        st.message = Some(("Import Failed".to_owned(), "The picture couldn't be read.".to_owned()));
-    }
+    take_image(session, &path);
+}
+
+fn take_image(session: &Session, path: &Path) {
+    session.start_import(ImportFor::Image, vec![import_path(path)]);
 }
 
 /// Add Layer › Image Sequence: the pictures picked taken in under the progress sheet.
@@ -147,5 +148,39 @@ pub fn video_cell(p: &egui::Painter, x0: f32, x1: f32, y: f32) {
             p.rect_filled(Rect::from_min_size(pos2(x, top), vec2(4.0, 4.0)), 1.0, hole);
         }
         x += 10.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::{Duration, Instant};
+
+    use tooncraft_core::Session;
+
+    use super::{imported, take_image};
+    use crate::ui::UiState;
+
+    /// Import Image leaves the file to the import's thread (the window goes on under the progress
+    /// sheet), and one that can't be read is told.
+    #[test]
+    fn a_picture_picked_is_read_aside_and_one_that_cant_be_read_is_told() {
+        let s = Session::with_canvas(64, 64, 24);
+        let mut state = UiState::default();
+        take_image(&s, &std::env::temp_dir().join("tooncraft-no-such-picture.png"));
+        assert!(s.importing(), "read on the window's thread");
+        let until = Instant::now() + Duration::from_secs(60);
+        let report = loop {
+            if let Some(r) = s.import_done() {
+                break r;
+            }
+            assert!(Instant::now() < until, "the import didn't end");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        imported(&mut state, report);
+        let (title, message) = state.media.message.unwrap();
+        assert_eq!(title, "Import Failed");
+        assert!(message.starts_with("tooncraft-no-such-picture.png: "), "{message}");
     }
 }

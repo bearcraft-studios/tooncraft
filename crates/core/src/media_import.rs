@@ -1,6 +1,6 @@
 //! Imports run on a thread of their own while the progress sheet shows: the Library's Import from
 //! Files and from Photos (pictures, movies, sounds, brushes, palettes), Add Layer › Video, Add
-//! Audio's imports and Add Layer › Image Sequence. Each file is read and decoded in turn off the
+//! Audio's imports and Add Layer › Image and Image Sequence. Each file is read and decoded in turn off the
 //! interface's thread (movies, and the sounds the engine doesn't read, by the system's decoder);
 //! what they gave goes into the project on the interface's next call once they all are read.
 //!
@@ -48,6 +48,10 @@ pub enum ImportFor {
     Library,
     /// Add Layer › Video: one movie, put into the open clip.
     Video,
+    /// Add Layer › Image: one picture put into the open clip as Settings' Import Images as Symbols
+    /// says; an SVG file's shapes as path layers in the selected row's drawing; a PSD as the Library
+    /// takes one.
+    Image,
     /// Add Audio's Import from Files or from Photos: one sound (or a movie's), on a new sound row.
     Audio,
     /// Add Layer › Image Sequence: pictures, one a frame on a new row.
@@ -87,6 +91,7 @@ fn import_title(target: ImportFor) -> &'static str {
     match target {
         ImportFor::Library => IMPORTING,
         ImportFor::Video => IMPORTING_VIDEO,
+        ImportFor::Image => IMPORTING_IMAGE,
         ImportFor::Audio => IMPORTING_AUDIO,
         ImportFor::ImageSequence => IMPORTING_SEQUENCE,
     }
@@ -321,7 +326,10 @@ fn take(
     }
     nested(if end == "gif" { IMPORTING_GIF } else { IMPORTING_IMAGE });
     let bytes = read_file(job, &f.path, base, share)?;
-    if target == ImportFor::Library && crate::psd_import::is_psd(&f.name, &bytes) {
+    if target == ImportFor::Image && crate::editor::svg_import::is_svg(&f.name, &bytes) {
+        return Ok(Taken::Svg(f.name.clone(), bytes));
+    }
+    if matches!(target, ImportFor::Library | ImportFor::Image) && crate::psd_import::is_psd(&f.name, &bytes) {
         return Ok(Taken::Psd(f.name.clone(), bytes));
     }
     match decode_picture(&bytes) {
@@ -460,6 +468,15 @@ impl Session {
                     }
                 }
             }
+            ImportFor::Image => {
+                for (name, picture) in pictures {
+                    if self.edit(|e| e.import_image(&name, &picture, as_symbols)) {
+                        report.clips += 1;
+                    } else {
+                        report.failed.push(format!("{name}: the picture couldn't be put in"));
+                    }
+                }
+            }
             ImportFor::Audio => {
                 for (name, pcm) in sounds {
                     if self.edit(|e| e.import_sound(&name, &pcm, false)) {
@@ -521,7 +538,7 @@ impl Session {
         true
     }
 
-    /// The progress sheet while an import's files are read, or rows are rasterized.
+    /// The progress sheet while an import's files are read, or rows are rasterized or merged.
     pub fn progress_sheet(&self) -> Option<ProgressSheet> {
         let Some(job) = self.with(|st| st.import.clone()) else { return self.rasterize_sheet() };
         if job.gathered.lock().is_some() {

@@ -685,3 +685,42 @@ fn the_log_says_what_the_system_read_of_a_movie_and_what_it_is_taken_as() {
     assert!(lost, "{line}");
     assert!(line.ends_with("; no length known, from the system or the movie: not taken in"), "{line}");
 }
+
+/// Add Layer › Image as an import of its own: read and decoded away from the interface's thread,
+/// put in as `import_image` puts it, one undo step; a file that can't be read is told.
+#[test]
+fn add_layer_image_is_read_aside_and_one_that_cant_be_read_is_told() {
+    let s = session(Arc::new(Fake::default()));
+    let dir = folder("add-image");
+    let before = row_names(&s);
+    assert!(s.start_import(ImportFor::Image, vec![file(&dir, "Rock.png", &png())]));
+    // nothing of it is in until the interface's next look, the sheet up meanwhile
+    assert!(s.importing() && row_names(&s) == before);
+    let report = done(&s);
+    assert_eq!((report.clips, report.failed.len(), report.close_library), (1, 0, false));
+    let put = row_names(&s);
+    assert_eq!(put.len(), before.len() + 1);
+    assert!(s.undo());
+    assert_eq!(row_names(&s), before);
+    // as `import_image` puts it
+    assert!(s.import_image("Rock.png".into(), png()));
+    assert_eq!(row_names(&s), put);
+    assert!(s.undo());
+    // an SVG and a PSD without their endings, as their kinds
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="4" height="4"/></svg>"#;
+    assert!(s.start_import(ImportFor::Image, vec![file(&dir, "drawing", svg)]));
+    assert_eq!((done(&s).clips, row_names(&s)), (1, before.clone()));
+    assert!(s.start_import(ImportFor::Image, vec![file(&dir, "Poster", &psd_file())]));
+    assert_eq!((done(&s).clips, row_names(&s).len()), (1, before.len() + 1));
+    // not a picture, and not there at all: told, nothing put in
+    let was = row_names(&s);
+    let missing = ImportPath { name: "Gone.png".into(), path: dir.join("Gone.png").to_string_lossy().into_owned() };
+    for f in [file(&dir, "Bad.png", b"words"), missing] {
+        let name = f.name.clone();
+        assert!(s.start_import(ImportFor::Image, vec![f]));
+        let report = done(&s);
+        assert_eq!((report.clips, report.failed.len()), (0, 1));
+        assert!(report.failed[0].starts_with(&name), "{:?}", report.failed);
+    }
+    assert_eq!(row_names(&s), was);
+}
