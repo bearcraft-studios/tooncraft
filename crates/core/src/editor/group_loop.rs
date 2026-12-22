@@ -246,6 +246,7 @@ impl Editor {
         group.depth = clip.layers.get(top).map_or(0, |r| r.depth);
         // the rows going in: whole, or a copy holding only the selected drawings
         let mut going = Vec::with_capacity(plan.rows.len());
+        let mut copied: Vec<(Id, Id)> = Vec::new();
         for &id in &plan.rows {
             let copy_id = self.project.new_id();
             let Some(clip) = self.clip_mut() else { return false };
@@ -263,10 +264,13 @@ impl Editor {
             row.drawings = kept;
             self.project.renew_effects(&mut copy.effects);
             going.push(copy_id);
+            copied.push((id, copy_id));
             let Some(clip) = self.clip_mut() else { return false };
             clip.layers.insert(at, copy);
         }
         let Some(clip) = self.clip_mut() else { return false };
+        // a copy follows in the transform hierarchy what its row follows
+        super::link_duplicates(clip, &copied);
         let top = plan
             .rows
             .iter()
