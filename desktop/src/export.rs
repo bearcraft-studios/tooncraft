@@ -50,6 +50,9 @@ struct Job {
     done: AtomicU32,
     steps: AtomicU32,
     cancelled: AtomicBool,
+    /// A test's hold on its thread.
+    #[cfg(test)]
+    gate: Option<Arc<tests::Gate>>,
 }
 
 impl Job {
@@ -58,7 +61,12 @@ impl Job {
         self.done.load(Ordering::Acquire) as f32 / self.steps.load(Ordering::Acquire).max(1) as f32
     }
 
+    /// Its thread's look before each step.
     fn called_off(&self) -> bool {
+        #[cfg(test)]
+        if let Some(gate) = &self.gate {
+            gate.pass(self.done.load(Ordering::Acquire));
+        }
         self.cancelled.load(Ordering::Acquire)
     }
 }
@@ -81,6 +89,9 @@ pub struct ExportUi {
     alert: Option<Alert>,
     /// For snapshots: the progress overlay shown at this fraction.
     pub shown_progress: Option<f32>,
+    /// The hold a test puts on the jobs started.
+    #[cfg(test)]
+    gate: Option<Arc<tests::Gate>>,
 }
 
 impl ExportUi {
@@ -153,13 +164,11 @@ fn work_folder() -> PathBuf {
     dir
 }
 
-/// Asks where to save what was made and copies it there whole (a sequence's folder zipped, as one
-/// file; a copy that fails leaves nothing half-made there); false when the dialog was closed.
+/// Asks where to save what was made and copies it there whole (a sequence's folder as the zip
+/// the job made of it; a copy that fails leaves nothing half-made there); false when the dialog was closed.
 fn save(made: &ExportResult) -> Result<bool, String> {
     let (from, name) = if made.folder {
-        let zip = format!("{}.zip", made.path);
-        tooncraft_core::zip_folder(made.path.clone(), zip.clone()).map_err(|e| e.to_string())?;
-        (zip, format!("{}.zip", made.file_name))
+        (zip_of(made), format!("{}.zip", made.file_name))
     } else {
         (made.path.clone(), made.file_name.clone())
     };
@@ -267,7 +276,11 @@ pub fn page(ui: &mut Ui, session: &Arc<Session>, st: &mut ExportUi) -> bool {
 /// Starts the job with the sheet's settings, on a thread of its own (after the one called off
 /// before, if it is still stopping).
 fn start(session: &Arc<Session>, st: &mut ExportUi) {
-    let job = Arc::new(Job::default());
+    let job = Arc::new(Job {
+        #[cfg(test)]
+        gate: st.gate.clone(),
+        ..Job::default()
+    });
     let (tell, outcome) = mpsc::channel();
     let before = st.stopping.take();
     let (s, j) = (Arc::clone(session), Arc::clone(&job));
@@ -305,7 +318,16 @@ fn export(session: &Session, job: &Job) -> Result<ExportResult, String> {
     let made = steps(session, job, &info, &temp);
     let _ = std::fs::remove_file(&temp);
     made?;
-    session.export_finish().map_err(|e| e.to_string())
+    let made = session.export_finish().map_err(|e| e.to_string())?;
+    if made.folder {
+        tooncraft_core::zip_folder(made.path.clone(), zip_of(&made)).map_err(|e| e.to_string())?;
+    }
+    Ok(made)
+}
+
+/// The one file a sequence's folder is saved as, made beside it by the job.
+fn zip_of(made: &ExportResult) -> String {
+    format!("{}.zip", made.path)
 }
 
 /// The movie's sound, when it has some, as 16-bit samples.
@@ -954,86 +976,108 @@ fn preview(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     use tooncraft_core::{ExportTab, Session};
 
-    use super::{ExportUi, run, start};
+    use super::{ExportUi, Job, Ordering, run, start};
 
-    /// One frame of the window: the page's look at the job.
-    fn frame(ctx: &egui::Context, st: &mut ExportUi) -> Duration {
-        let started = Instant::now();
-        ctx.run_ui(egui::RawInput::default(), |ui| run(ui, st)).textures_delta.clear();
-        started.elapsed()
+    /// The jobs write in one folder: a test of them at a time.
+    static FOLDER: Mutex<()> = Mutex::new(());
+
+    /// Lets a job's thread do so many steps, and holds it at its look before the next.
+    #[derive(Debug, Default)]
+    pub(super) struct Gate {
+        steps: Mutex<u32>,
+        moved: Condvar,
     }
 
-    /// A sequence of 4096² pictures takes a while a picture. Done on the window's thread a whole
-    /// step at a time, as it was, the window waited for each; now the job has a thread of its own:
-    /// the window's frames only look at it, Cancel closes the overlay at once, and the thread
-    /// stops at its next look (the next export waiting for it).
+    impl Gate {
+        /// The thread's look, `done` steps done: past once more are let. A minute at most: whoever
+        /// waits for the thread meanwhile is what the test looks for, and fails it.
+        pub(super) fn pass(&self, done: u32) {
+            let steps = self.steps.lock().unwrap();
+            let (_steps, waited) =
+                self.moved.wait_timeout_while(steps, Duration::from_secs(60), |s| *s <= done).unwrap();
+            assert!(!waited.timed_out(), "waited for while it was held");
+        }
+
+        fn let_do(&self, steps: u32) {
+            *self.steps.lock().unwrap() = steps;
+            self.moved.notify_all();
+        }
+    }
+
+    /// One frame of the window: the page's look at the job.
+    fn frame(ctx: &egui::Context, st: &mut ExportUi) {
+        ctx.run_ui(egui::RawInput::default(), |ui| run(ui, st)).textures_delta.clear();
+    }
+
+    /// The job has a thread of its own: the window starts it, looks at it and calls it off without
+    /// ever waiting for it, and the thread stops at its next look (the next export waiting for it).
+    /// Judged by the order of things, the thread held where the test wants it, not by the clock.
     #[test]
     fn an_export_runs_off_the_windows_thread_and_cancel_closes_it_at_once() {
-        let s = Session::with_canvas(4096, 4096, 24);
+        let _folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Session::with_canvas(64, 64, 24);
         for f in 2..=40 {
             s.go_to_frame(f);
             s.add_drawing();
         }
         s.export_open();
         s.set_export_tab(ExportTab::ImageSequence);
-        // before: a step on this thread, as the window's frames did them
-        let dir = std::env::temp_dir().join(format!("tooncraft-desk-export-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
-        let started = Instant::now();
-        s.export_step().unwrap();
-        let step = started.elapsed();
-        s.export_cancel();
-        let _ = std::fs::remove_dir_all(&dir);
-        // now: on its own thread
         let ctx = egui::Context::default();
-        let mut st = ExportUi { open: true, ..ExportUi::default() };
-        let started = Instant::now();
+        let gate = Arc::new(Gate::default());
+        let mut st = ExportUi { open: true, gate: Some(Arc::clone(&gate)), ..ExportUi::default() };
+        let job_of = |st: &ExportUi| Arc::clone(&st.running.as_ref().expect("under way").job);
+        let done = |job: &Job| job.done.load(Ordering::Acquire);
+        // held before its first step: started, and the window's frames go by
         start(&s, &mut st);
-        let started_in = started.elapsed();
-        let mut longest = Duration::ZERO;
-        let mut frames = 0;
-        let until = Instant::now() + Duration::from_secs(60);
-        while st.running.as_ref().is_some_and(|r| r.job.done.load(super::Ordering::Acquire) == 0) {
-            assert!(Instant::now() < until, "no step done in a minute");
-            longest = longest.max(frame(&ctx, &mut st));
-            frames += 1;
-            std::thread::sleep(Duration::from_millis(5));
+        let first = job_of(&st);
+        for _ in 0..10 {
+            frame(&ctx, &mut st);
         }
-        let fraction = st.running.as_ref().map(|r| r.job.fraction()).unwrap();
-        let cancelled = Instant::now();
+        assert!(st.running.is_some() && done(&first) == 0, "a step was done or waited for by the window");
+        // one step let: done on its thread, the window seeing how far it is
+        gate.let_do(1);
+        let until = Instant::now() + Duration::from_secs(60);
+        while done(&first) == 0 {
+            assert!(Instant::now() < until, "no step done in a minute");
+            frame(&ctx, &mut st);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!((done(&first), first.steps.load(Ordering::Acquire)), (1, 40));
+        assert!((first.fraction() - 1.0 / 40.0).abs() < 1e-6);
+        // Cancel closes it while its thread is still held
         st.cancel(&s);
-        let closed_in = cancelled.elapsed();
         assert!(st.running.is_none());
-        // a new export waits for the one called off, then is called off too
+        assert!(st.stopping.as_ref().is_some_and(|t| !t.is_finished()), "Cancel waited for the thread");
+        // a new export waits for the one called off, the window not; then it is called off too
         start(&s, &mut st);
+        let second = job_of(&st);
+        frame(&ctx, &mut st);
         st.cancel(&s);
         let stopping = st.stopping.take().unwrap();
+        assert!(!stopping.is_finished());
+        // both let go on: each stops at its next look
+        gate.let_do(u32::MAX);
         stopping.join().unwrap();
-        let stopped_in = cancelled.elapsed();
-        println!(
-            "{} pictures of 4096²: a step took {} ms on the window's thread; on the job's own: started in {} µs, {frames} \
-             frames of the window up to {} µs each while it worked ({:.0}% done), Cancel closed it in {} µs, both \
-             threads ended {} ms after",
-            info.steps,
-            step.as_millis(),
-            started_in.as_micros(),
-            longest.as_micros(),
-            fraction * 100.0,
-            closed_in.as_micros(),
-            stopped_in.as_millis()
-        );
-        assert!(step >= Duration::from_millis(20), "{step:?}");
-        assert!(started_in < Duration::from_millis(50), "{started_in:?}");
-        assert!(longest < Duration::from_millis(20) && longest * 4 < step, "{longest:?} against {step:?}");
-        assert!(frames > 1);
-        assert!(closed_in < Duration::from_millis(20), "{closed_in:?}");
-        // each thread stops at its next look: within a step or two of its own
-        assert!(stopped_in < step * 4 + Duration::from_secs(2), "{stopped_in:?}");
+        assert_eq!((done(&first), done(&second)), (1, 0));
         assert!(st.alert.is_none() && st.made.is_none());
+    }
+
+    /// A sequence's zip is made by the job: the window has only the dialog to show.
+    #[test]
+    fn a_sequences_zip_is_made_on_the_jobs_thread() {
+        let _folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Session::with_canvas(16, 16, 24);
+        s.go_to_frame(2);
+        s.add_drawing();
+        s.export_open();
+        s.set_export_tab(ExportTab::ImageSequence);
+        let made = super::export(&s, &Job::default()).unwrap();
+        assert!(made.folder);
+        assert!(std::fs::read(super::zip_of(&made)).unwrap().starts_with(b"PK"));
     }
 }
