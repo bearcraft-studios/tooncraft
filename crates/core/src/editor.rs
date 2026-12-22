@@ -107,6 +107,7 @@ pub use clip_library::{
 };
 pub use crop::{CropGizmo, CropHandle, CropLabel};
 pub use effects::{EffectCard, EffectChoice, EffectControl, EffectGroup, EffectInfo, EffectRow, EffectRowKind};
+pub(crate) use flatten::{DrawnFrame, RowsWork};
 pub use grid::{DrawingMenuAt, GridCell, GridPicture, GridRect, GridView, GridWindow, KeyPress};
 pub use groups::Refused;
 pub use keys::{
@@ -774,6 +775,9 @@ pub struct Editor {
     gave_way: Option<Tool>,
     /// Who asks for the next undo or redo ("a two-finger tap"), for the log.
     undo_asked: Option<&'static str>,
+    /// Rows are being rasterized on a thread of their own (see `crate::rasterize_job`): nothing
+    /// else changes the project meanwhile.
+    rasterizing: bool,
     /// The tool in hand before the last change of tool (the pen's button goes back to it).
     tool_before: Tool,
     /// Settings' Pen Button: what the pen's side button does.
@@ -1239,6 +1243,7 @@ impl Editor {
             tool_resting: false,
             gave_way: None,
             undo_asked: None,
+            rasterizing: false,
             tool_before: Tool::Brush,
             pen_button: PenButtonAction::EraserAndBack,
             pen_buttons_held: (false, false),
@@ -1741,6 +1746,10 @@ impl Editor {
     /// Takes a step that can be undone: `f` changes the editor; if it reports a change, the editor
     /// as it was becomes an undo step.
     fn step(&mut self, name: Step, f: impl FnOnce(&mut Editor) -> bool) -> bool {
+        // (rows being rasterized: nothing else changes until they are in)
+        if self.rasterizing {
+            return false;
+        }
         // lifted pixels land before anything else changes
         self.finish_in_hand();
         let mut before = self.snapshot();
@@ -1772,6 +1781,9 @@ impl Editor {
     /// As [`Editor::step`], but changes of the same `key` in a row (a slider dragged) make one
     /// undo step.
     fn step_merging(&mut self, name: Step, key: (&'static str, Id), f: impl FnOnce(&mut Editor) -> bool) -> bool {
+        if self.rasterizing {
+            return false;
+        }
         if self.merging != Some(key) || !self.history.can_undo() {
             let done = self.step(name, f);
             if done {
@@ -1808,6 +1820,9 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         let who = self.undo_asked.take();
+        if self.rasterizing {
+            return false;
+        }
         let what = self.take_back();
         self.tell_undo(false, who, what.as_deref());
         what.is_some()
@@ -1815,6 +1830,9 @@ impl Editor {
 
     pub fn redo(&mut self) -> bool {
         let who = self.undo_asked.take();
+        if self.rasterizing {
+            return false;
+        }
         let what = self.take_again();
         self.tell_undo(true, who, what.as_deref());
         what.is_some()

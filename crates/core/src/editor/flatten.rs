@@ -19,7 +19,7 @@ use tooncraft_engine::flatten::{
 use tooncraft_engine::geom::Affine;
 use tooncraft_engine::groups::{Group, block_end, shown};
 use tooncraft_engine::mask::Masking;
-use tooncraft_engine::project::{AnimationLayer, Drawing, DrawingLayer, Project};
+use tooncraft_engine::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
 use tooncraft_engine::raster::Raster;
 use tooncraft_engine::transform::Transform;
 use tooncraft_engine::transform::{is_identity, parents_at, place};
@@ -33,6 +33,75 @@ use super::{Editor, merges_down};
 /// The most frames the row menu's Rasterize draws (a guard against a group of rows reaching far
 /// past anything drawn).
 const MOST_FRAMES: u32 = 10_000;
+
+/// The row menu's Rasterize under way (see [`Editor::rows_to_rasterize`]): the project as it was
+/// asked for (its pictures shared, not copied), and what of it is drawn.
+#[derive(Debug)]
+pub(crate) struct RowsWork {
+    project: Project,
+    scene: usize,
+    open: Option<Id>,
+    /// The topmost rows drawn, each with what is in it, and every row of the clip then.
+    tops: Vec<usize>,
+    ids: Vec<Id>,
+    /// The first and the last frame drawn.
+    frames: (u32, u32),
+    fps: u32,
+    size: (u32, u32),
+    cap: Option<u32>,
+}
+
+/// One frame of it drawn: its picture, and its layer's transform (the pivot on its middle).
+#[derive(Debug)]
+pub(crate) struct DrawnFrame {
+    frame: u32,
+    pixels: Raster,
+    transform: Transform,
+}
+
+impl RowsWork {
+    /// How many frames it draws.
+    pub fn frames(&self) -> u32 {
+        self.frames.1 - self.frames.0 + 1
+    }
+
+    #[cfg(test)]
+    pub fn width(&self) -> u32 {
+        self.size.0
+    }
+
+    /// Every frame drawn, `go_on` asked before each how far it is (0 to 1): none once it says no.
+    pub fn draw(&self, mut go_on: impl FnMut(f32) -> bool) -> Option<Vec<DrawnFrame>> {
+        let (project, tops) = (&self.project, &self.tops);
+        let clip = super::open_clip_of(project, self.scene, self.open)?;
+        let parents = &clip.layers.get(*tops.iter().min()?)?.groups;
+        fn blocks<'a>(clip: &'a Clip, tops: &[usize]) -> Vec<&'a [AnimationLayer]> {
+            tops.iter().filter_map(|&k| clip.layers.get(k..block_end(&clip.layers, k))).collect()
+        }
+        let picture =
+            |clip: &Clip, f: u32| rows_picture(&blocks(clip, tops), &project.file, f, self.fps, self.size, self.cap);
+        // symbols show the frames of their clips each frame shows
+        let symbols = clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).any(|l| l.is_symbol());
+        // (a layer of a project of its own: the pivot its picture gives it)
+        let plain = Project::new("", 1, 1, 1).new_drawing_layer("");
+        let mut drawn = Vec::new();
+        for frame in self.frames.0..=self.frames.1 {
+            if !go_on(drawn.len() as f32 / self.frames() as f32) {
+                return None;
+            }
+            let shown = if symbols {
+                picture(&project.with_symbols_at(clip, frame, self.size), frame)
+            } else {
+                picture(clip, frame)
+            };
+            let pixels = into_space(shown, parents_at(parents, i64::from(frame) - 1));
+            let mut layer = DrawingLayer { pixels, ..plain.clone() };
+            layer.settle_pivot();
+            drawn.push(DrawnFrame { frame, pixels: layer.pixels, transform: layer.transform });
+        }
+        Some(drawn)
+    }
+}
 
 /// A new layer standing for `like` (its name, visibility, lock and mask switches, beside it): a
 /// vector layer of `art`, or else a pixel layer of `pixels`; its pivot on its middle.
@@ -358,56 +427,83 @@ impl Editor {
     /// them, beside it, with a one-frame drawing on every frame from their first to their last, each
     /// one pixel layer of what they show there; then they are hidden and the new row is selected.
     /// Nothing is done when they show no drawing.
-    pub fn rasterize_rows(&mut self, index: usize) -> bool {
+    #[cfg(test)]
+    pub(crate) fn rasterize_rows(&mut self, index: usize) -> bool {
+        let Some(work) = self.rows_to_rasterize(index) else { return false };
+        let Some(drawn) = work.draw(|_| true) else { return false };
+        self.land_rasterized(&work, drawn)
+    }
+
+    /// What Rasterize on row `index` draws, taken from the project as it is, to be drawn away from
+    /// the editor ([`RowsWork::draw`]) and brought back ([`Editor::land_rasterized`]). None when
+    /// the rows show no drawing.
+    pub(crate) fn rows_to_rasterize(&mut self, index: usize) -> Option<RowsWork> {
+        self.clip().and_then(|c| c.layers.get(index))?;
+        // lifted pixels land first, in a step of their own
+        self.finish_in_hand();
+        self.end_text_edit();
         let tops = self.acting_tops(LayerList::Rows, index);
-        let Some(clip) = self.clip() else { return false };
+        let clip = self.clip()?;
         let spans: Vec<(u32, u32)> =
             tops.iter().filter_map(|&k| span_of(clip.layers.get(k..block_end(&clip.layers, k))?)).collect();
-        let (Some(first), Some(last)) = (spans.iter().map(|s| s.0).min(), spans.iter().map(|s| s.1).max()) else {
+        let first = spans.iter().map(|s| s.0).min()?.max(1);
+        let last = spans.iter().map(|s| s.1).max()?.max(first).min(first.saturating_add(MOST_FRAMES - 1));
+        let ids = clip.layers.iter().map(|r| r.id).collect();
+        Some(RowsWork {
+            project: self.project.clone(),
+            scene: self.scene,
+            open: self.open_symbol(),
+            tops,
+            ids,
+            frames: (first, last),
+            fps: self.fps(),
+            size: self.canvas_size(),
+            cap: self.shown_cap(),
+        })
+    }
+
+    /// Rows are being rasterized away from the editor (or that is over): meanwhile nothing else
+    /// changes the project, undo and redo included.
+    pub(crate) fn set_rasterizing(&mut self, on: bool) {
+        self.rasterizing = on;
+        self.changed();
+    }
+
+    pub(crate) fn rasterizing(&self) -> bool {
+        self.rasterizing
+    }
+
+    /// What was `drawn` of `work` put in as the new row; one undo step. False (and nothing done)
+    /// when the clip open now isn't the one it was drawn from, its rows as they were.
+    pub(crate) fn land_rasterized(&mut self, work: &RowsWork, drawn: Vec<DrawnFrame>) -> bool {
+        let same = self.scene == work.scene
+            && self.open_symbol() == work.open
+            && self.clip().is_some_and(|c| c.layers.iter().map(|r| r.id).eq(work.ids.iter().copied()));
+        if !same {
             return false;
-        };
-        let first = first.max(1);
-        let last = last.max(first).min(first.saturating_add(MOST_FRAMES - 1));
-        let (fps, size, cap) = (self.fps(), self.canvas_size(), self.shown_cap());
+        }
+        let tops = &work.tops;
         self.step(Step::Rasterized, |e| {
             let Some(clip) = e.clip() else { return false };
             let Some(&top) = tops.iter().min() else { return false };
-            let Some(above) = clip.layers.get(top) else { return false };
-            let (depth, parents) = (above.depth, above.groups.clone());
-            let blocks: Vec<&[AnimationLayer]> =
-                tops.iter().filter_map(|&k| clip.layers.get(k..block_end(&clip.layers, k))).collect();
-            // symbols show the frames of their clips each frame shows
-            let symbols = clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).any(|l| l.is_symbol());
-            let pictures: Vec<(u32, Raster)> = (first..=last)
-                .map(|f| {
-                    let shown = if symbols {
-                        let c = e.project.with_symbols_at(clip, f, size);
-                        let blocks: Vec<&[AnimationLayer]> =
-                            tops.iter().filter_map(|&k| c.layers.get(k..block_end(&c.layers, k))).collect();
-                        rows_picture(&blocks, &e.project.file, f, fps, size, cap)
-                    } else {
-                        rows_picture(&blocks, &e.project.file, f, fps, size, cap)
-                    };
-                    (f, into_space(shown, parents_at(&parents, i64::from(f) - 1)))
-                })
-                .collect();
+            let Some(depth) = clip.layers.get(top).map(|r| r.depth) else { return false };
             // named by the rows at the scene's top level, the paper's among them
             let n = clip.layers.iter().filter(|r| r.depth == 0).count() + 1;
             let mut row = e.project.new_animation_layer(&format!("Layer {n}"));
-            row.drawings = pictures
+            row.drawings = drawn
                 .into_iter()
-                .map(|(f, pixels)| {
-                    let mut d = e.project.new_drawing(f, 1);
+                .map(|made| {
+                    let mut d = e.project.new_drawing(made.frame, 1);
                     if let Some(l) = d.layers.first_mut() {
-                        l.pixels = pixels;
-                        l.settle_pivot();
+                        l.pixels = made.pixels;
+                        l.transform = made.transform;
                     }
                     d
                 })
                 .collect();
             row.depth = depth;
             let Some(clip) = e.clip_mut() else { return false };
-            for &k in &tops {
+            for &k in tops {
                 if let Some(r) = clip.layers.get_mut(k) {
                     r.visible = false;
                 }
@@ -712,6 +808,10 @@ mod tests {
         let at = rows.iter().position(|g| g == &[R::CreateSymbol]);
         assert!(at.is_some_and(|k| rows.get(k + 1) == Some(&vec![R::Rasterize])));
         assert!(s.row_action(0, R::Rasterize));
+        // (its frames may be drawn after a moment, on a busy machine)
+        while s.importing() {
+            s.import_done();
+        }
         assert_eq!(s.timeline().rows.len(), 2);
     }
 

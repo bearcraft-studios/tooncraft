@@ -1135,6 +1135,9 @@ fn flatten_scene(session: &Session, state: &mut UiState, scene: &str) {
         }
         "timeline-rasterize" => {
             session.row_action(0, RowAction::Rasterize);
+            while session.importing() {
+                session.import_done();
+            }
         }
         _ => {}
     }

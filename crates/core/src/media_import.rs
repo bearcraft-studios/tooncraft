@@ -489,7 +489,7 @@ impl Session {
     pub fn start_import(&self, target: ImportFor, files: Vec<ImportPath>) -> bool {
         let job = Arc::new(Job::new(target, files.len()).within(self.memory_free()));
         let decoder = self.with(|st| {
-            if st.import.is_some() {
+            if st.import.is_some() || st.rasterize.is_some() {
                 return None;
             }
             st.import = Some(job.clone());
@@ -521,9 +521,9 @@ impl Session {
         true
     }
 
-    /// The progress sheet while an import's files are read.
+    /// The progress sheet while an import's files are read, or rows are rasterized.
     pub fn progress_sheet(&self) -> Option<ProgressSheet> {
-        let job = self.with(|st| st.import.clone())?;
+        let Some(job) = self.with(|st| st.import.clone()) else { return self.rasterize_sheet() };
         if job.gathered.lock().is_some() {
             return None;
         }
@@ -531,9 +531,10 @@ impl Session {
         Some(ProgressSheet { title, fraction: *job.progress.lock(), cancellable: true })
     }
 
-    /// Whether an import is under way (or read, waiting for [`Session::import_done`]).
+    /// Whether an import is under way (or read, waiting for [`Session::import_done`]);
+    /// rows being rasterized go the same way, under the same sheet.
     pub fn importing(&self) -> bool {
-        self.with(|st| st.import.is_some())
+        self.with(|st| st.import.is_some() || st.rasterize.is_some())
     }
 
     /// The sheet's Cancel: the import stops; the file being read and those after it don't go in.
@@ -541,12 +542,16 @@ impl Session {
         if let Some(job) = self.with(|st| st.import.clone()) {
             job.cancelled.store(true, Ordering::SeqCst);
         }
+        self.cancel_rasterize();
     }
 
     /// Once an import's files are read: what they gave put in, and what it did (told once; none
     /// while it runs).
     pub fn import_done(&self) -> Option<ImportReport> {
-        let job = self.with(|st| st.import.clone())?;
+        let Some(job) = self.with(|st| st.import.clone()) else {
+            // rows rasterized: put in, with nothing to tell
+            return self.rasterize_over().map(|_| ImportReport::default());
+        };
         let gathered = job.gathered.lock().take()?;
         self.with(|st| st.import = None);
         let mut report = ImportReport::default();

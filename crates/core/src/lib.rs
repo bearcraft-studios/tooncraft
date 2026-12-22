@@ -76,6 +76,7 @@ pub mod projects;
 mod projects_import;
 pub mod psd_import;
 pub mod quick_guides;
+mod rasterize_job;
 mod reorder_api;
 mod save_guard;
 mod selection_api;
@@ -1354,6 +1355,8 @@ pub(crate) struct State {
     pub(crate) media: video_api::Media,
     /// The import under way (or over, until what it did is told).
     pub(crate) import: Option<std::sync::Arc<media_import::Job>>,
+    /// The rows being rasterized on a thread of their own (see `rasterize_job`).
+    pub(crate) rasterize: Option<std::sync::Arc<rasterize_job::Job>>,
     /// The reminder to back the open project up, and its count of minutes.
     pub(crate) backup: backup::Reminder,
     /// When the open project's next save is due.
@@ -1756,6 +1759,7 @@ impl Session {
             st.opens += 1;
             // an import still under way was for the project left
             media_import::call_off(st);
+            rasterize_job::call_off(st);
             st.editor.open(opened.project, &opened.state);
             st.saved = file.is_some().then(|| (st.editor.project.clone(), st.editor.edit_state()));
             // the pictures likeliest wanted unpacked ahead, on worker threads, within the budget
@@ -1813,6 +1817,7 @@ fn let_go_of_file(st: &mut State) {
     st.backup.close();
     st.autosave.close();
     media_import::call_off(st);
+    rasterize_job::call_off(st);
 }
 
 /// Saves failing, and whether that has been told.
@@ -2109,6 +2114,10 @@ fn pointer_held(
     event: PointerEvent,
 ) -> Option<TouchOutcome> {
     st.editor.set_now(now);
+    // rows being rasterized: nothing is pressed until they are in
+    if event.phase == Phase::Down && st.editor.rasterizing() {
+        return None;
+    }
     // the interface's clock may not be the session's: a held pointer's time is kept in its
     st.touches.time_offset = event.time - now;
     let transforming = st.editor.tool() == Tool::Pointer;
@@ -2527,6 +2536,7 @@ impl Session {
             follow: playback_steps::Follow::default(),
             media: video_api::Media::default(),
             import: None,
+            rasterize: None,
             backup: backup::Reminder::default(),
             autosave: autosave::Autosave::default(),
             cursor: appearance::CursorState::default(),
@@ -3332,6 +3342,10 @@ impl Session {
                 _ => false,
             });
         }
+        // drawn away from this thread, a long row's frames under a progress sheet
+        if action == RowAction::Rasterize {
+            return self.rasterize_rows(i);
+        }
         self.edit(|e| match action {
             RowAction::Lock => e.lock_chosen(list, i, true),
             RowAction::Unlock => e.lock_chosen(list, i, false),
@@ -3349,7 +3363,6 @@ impl Session {
             RowAction::HideMask => e.set_row_mask_hidden(i, true),
             RowAction::ShowMask => e.set_row_mask_hidden(i, false),
             RowAction::InvertMask => e.invert_row_mask(i),
-            RowAction::Rasterize => e.rasterize_rows(i),
             RowAction::MergeDown => e.merge_rows_down(i),
             RowAction::CreateSymbol => e.create_symbol_from_rows(i),
             RowAction::ShowAllProperties => e.show_all_key_rows_of(i),

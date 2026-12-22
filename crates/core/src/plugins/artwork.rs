@@ -132,19 +132,25 @@ impl ToonApp {
     /// with the rest of the message's (`step`). A stroke being drawn ends as the pen lifts, never
     /// cut short by a plugin: the first change waits for the pen (and that wait isn't counted
     /// against its time), and the pen is looked at under the same hold of the session as the
-    /// change. None with no project open.
+    /// change. None with no project open, or while rows are still being rasterized.
     fn change<T>(&self, by: PluginRef<'_>, step: &mut Step, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
         let session = self.session()?;
         if step.begun {
             let mut st = session.state.lock();
-            return Some(f(&mut st));
+            return (!st.editor.rasterizing()).then(|| f(&mut st));
         }
         let started = Instant::now();
         loop {
             {
                 let mut st = session.state.lock();
                 let waited_out = started.elapsed() >= MOST_PEN_WAIT || self.stopping(by);
-                if !st.editor.stroking() || waited_out {
+                // (rows being rasterized: waited for as the pen is, and never changed under it)
+                let rasterizing = st.editor.rasterizing();
+                if rasterizing && waited_out {
+                    step.waited += started.elapsed();
+                    return None;
+                }
+                if !rasterizing && (!st.editor.stroking() || waited_out) {
                     st.editor.begin_plugin_step();
                     let out = f(&mut st);
                     drop(st);
