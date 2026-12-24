@@ -614,6 +614,7 @@ mod tests {
     use tooncraft_engine::fill::{FillSettings, VectorFillMode};
     use tooncraft_engine::geom::Vec2;
     use tooncraft_engine::project::Project;
+    use tooncraft_engine::projfile;
 
     use crate::editor::{Editor, Tool, Viewport};
 
@@ -765,6 +766,49 @@ mod tests {
                 assert!(e.undo() && e.undo());
                 let layer = &e.current_drawing().unwrap().layers[0];
                 assert!(layer.pixels.pixel(100, 50)[3] > 0 && layer.pixels.pixel(100, 80)[3] > 0, "{mode:?}, {clear}");
+            }
+        }
+    }
+
+    /// Several drawings picked together and cleared at once stay clear: neither a stroke on one nor
+    /// the project saved and opened again brings a cleared line back, on vector or pixel layers
+    /// (discord 12-22: a vector layer's did, on both).
+    #[test]
+    fn several_drawings_cleared_at_once_stay_clear_after_a_stroke_and_a_reopening() {
+        let old = [(20.0, 50.0), (150.0, 50.0)];
+        for mode in [BrushMode::VectorStroke, BrushMode::Pixel] {
+            let mut e = editor();
+            with_mode(&mut e, mode);
+            assert!(drag(&mut e, &old));
+            for _ in 0..2 {
+                assert!(e.add_drawing());
+                assert!(drag(&mut e, &old));
+            }
+            let row = e.layer;
+            let ids: Vec<_> = e.clip().unwrap().layers[row].drawings.iter().map(|d| d.id).collect();
+            assert_eq!(ids.len(), 3);
+            let here = e.current_drawing().unwrap().id;
+            e.secondary_drawings = ids.iter().copied().filter(|&id| id != here).collect();
+            assert!(e.clear_chosen_drawings(), "{mode:?}");
+            let old_left = |e: &Editor| {
+                let rows = &e.clip().unwrap().layers[row].drawings;
+                rows.iter().flat_map(|d| &d.layers).any(|l| l.pixels.pixel(100, 50)[3] > 0)
+            };
+            let all_clear = |e: &Editor| {
+                let rows = &e.clip().unwrap().layers[row].drawings;
+                rows.iter().flat_map(|d| &d.layers).all(|l| l.is_clear())
+            };
+            assert!(all_clear(&e), "{mode:?}");
+            // saved so and opened again: nothing back, nor by a stroke made then
+            let bytes = projfile::write(&e.project, &e.edit_state(), 0).unwrap();
+            let read = projfile::read(&bytes).unwrap();
+            let mut again = editor();
+            again.open(read.project, &read.state);
+            assert!(all_clear(&again), "{mode:?}: back in the opened project");
+            with_mode(&mut again, mode);
+            for e in [&mut e, &mut again] {
+                assert!(drag(e, &[(20.0, 20.0), (150.0, 20.0)]));
+                assert!(!old_left(e), "{mode:?}: an old line back with a stroke");
             }
         }
     }
