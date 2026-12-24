@@ -90,9 +90,11 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
     val indentOf = { layer: DrawingLayerInfo -> listIndent(layer.depth, deepest, z.panelWidth) }
     val thumbs = remember { LayerThumbs() }
     var addMenu by remember { mutableStateOf<Float?>(null) }
-    var layerMenu by remember { mutableStateOf<Pair<Int, Float>?>(null) }
+    // a layer's menu and the layer being renamed, by its id: another drawing's come to its place as it
+    // plays is neither
+    var layerMenu by remember { mutableStateOf<Pair<ULong, Float>?>(null) }
     var pasteMenu by remember { mutableStateOf<Offset?>(null) }
-    var renaming by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var renaming by remember { mutableStateOf<Pair<ULong, String>?>(null) }
     val left = w - z.sideBar - z.panelWidth
     // the panel is drawn here as on the right and moved where the sides put it (left-handed, on the
     // left); its menus open beside it where it really is, on the screen
@@ -118,7 +120,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
     val rowTop = { i: Int -> drag.top(view, i, i * z.panelRow) }
     val latestTops by rememberUpdatedState(List(layers.size) { rowTop(it) })
     val latestLayers by rememberUpdatedState(layers)
-    val latestRenaming by rememberUpdatedState(renaming?.first?.let { r -> layers.indexOfFirst { it.index.toInt() == r } })
+    val latestRenaming by rememberUpdatedState(renaming?.first?.let { r -> layers.indexOfFirst { it.id == r } })
     val latestBottom by rememberUpdatedState(bottom)
     val latestListTop by rememberUpdatedState(listTop)
     // the rows scroll up and down once they don't fit (and under a drag held near the list's top
@@ -145,7 +147,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
                 // a tap: the selected layer's menu, or another layer selected
                 val layer = latestLayers.getOrNull(i) ?: return@listGestures
                 if (layer.selected) {
-                    layerMenu = layer.index.toInt() to (latestListTop + (latestTops.getOrNull(i) ?: 0f) - latestLs + z.panelRow / 2f)
+                    layerMenu = layer.id to (latestListTop + (latestTops.getOrNull(i) ?: 0f) - latestLs + z.panelRow / 2f)
                     addMenu = null
                 } else {
                     s.selectDrawingLayer(layer.index)
@@ -212,26 +214,26 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
             vm.changed()
         }
     }
-    layerMenu?.let { (index, y) ->
-        val layer = layers.firstOrNull { it.index.toInt() == index }
+    layerMenu?.let { (id, y) ->
+        val layer = layers.firstOrNull { it.id == id }
         if (layer == null) {
             layerMenu = null
             return@let
         }
         // the plugins' rows after the app's own
-        val groups: List<List<Pair<Any, String>>> = s.layerMenu(index.toUInt()).map { g -> g.map { it as Any to layerActionLabel(it) } } + pluginGroup(vm, io.github.artcraftandroid.tooncraft.core.PluginPlace.LAYER)
+        val groups: List<List<Pair<Any, String>>> = s.layerMenu(layer.index).map { g -> g.map { it as Any to layerActionLabel(it) } } + pluginGroup(vm, io.github.artcraftandroid.tooncraft.core.PluginPlace.LAYER)
         val row = Bounds(left, y - z.panelRow / 2f, z.panelWidth, z.panelRow)
         Menu(menuAt, PanelMenuKind.LAYER, row, groups, onClose = { layerMenu = null }, icon = { if (it is LayerAction) layerActionIcon(it) else Icon.SETTINGS_PLUGINS }) { action ->
             layerMenu = null
             if (action is io.github.artcraftandroid.tooncraft.core.PluginAction) {
                 // run on the layer its menu is of
-                s.selectDrawingLayer(index.toUInt())
+                s.selectDrawingLayer(layer.index)
                 vm.plugins.runAction(action.key)
                 vm.pluginsChanged()
             } else if (action == LayerAction.RENAME) {
-                renaming = index to layer.name
+                renaming = id to layer.name
             } else if (action is LayerAction) {
-                s.layerAction(index.toUInt(), action)
+                s.layerActionOn(id, action)
                 vm.changed()
             }
         }
@@ -251,7 +253,7 @@ private fun LayerRow(
     indent: Float,
     thumbs: LayerThumbs,
     live: Boolean,
-    renaming: Pair<Int, String>?,
+    renaming: Pair<ULong, String>?,
     onRenamed: () -> Unit,
 ) {
     val t = Look.theme
@@ -295,7 +297,7 @@ private fun LayerRow(
     }
     val nameX = if (layer.untyped) z.layerNameXBare else z.layerNameX
     At(nameX + shift, 0f, 146f + z.layerNameX - nameX - shift, z.panelRow) {
-        if (live && renaming != null && renaming.first == i) {
+        if (live && renaming != null && renaming.first == layer.id) {
             val focus = remember { FocusRequester() }
             var text by remember { mutableStateOf(renaming.second) }
             EndCaretField(
@@ -308,7 +310,7 @@ private fun LayerRow(
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 // kept when typing ends: Done, a press outside it
                 onEnd = {
-                    s.renameDrawingLayer(i.toUInt(), text)
+                    s.renameLayerOn(layer.id, text)
                     onRenamed()
                     vm.changed()
                 },

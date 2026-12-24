@@ -109,6 +109,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         // a tap: the selected layer's menu, or another layer selected
         if layer.selected {
             state.layer_menu = Some((layer.index as usize, row_at(i).center().y));
+            state.layer_menu_of = Some(layer.id);
             state.add_menu = None;
         } else {
             session.select_drawing_layer(layer.index);
@@ -162,9 +163,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         paste_menu(ui, session, state, at);
     }
     if let Some((index, y)) = state.layer_menu {
-        match layers.iter().any(|l| l.index as usize == index) {
-            true => layer_menu(ui, session, state, panel, index, y),
-            false => state.layer_menu = None,
+        // (the drawing of the layer it was opened on gone from the screen: closed)
+        match layers.iter().find(|l| l.index as usize == index) {
+            Some(l) if *state.layer_menu_of.get_or_insert(l.id) == l.id => {
+                layer_menu(ui, session, state, panel, l, y);
+            }
+            _ => (state.layer_menu, state.layer_menu_of) = (None, None),
         }
     }
 }
@@ -256,7 +260,9 @@ fn layer_row(
     // the name, or a field while it is renamed
     let name_x = if layer.untyped { chrome::LAYER_NAME_X_BARE } else { chrome::LAYER_NAME_X };
     let name_at = pos2(row.left() + name_x + shift, row.center().y);
-    let renaming = live && state.renaming.as_ref().is_some_and(|(r, _)| *r == i);
+    let renaming = live
+        && state.renaming.as_ref().is_some_and(|(r, _)| *r == i)
+        && *state.renaming_of.get_or_insert(layer.id) == layer.id;
     if renaming {
         let field = Rect::from_min_size(
             name_at - vec2(0.0, 12.0),
@@ -268,10 +274,10 @@ fn layer_row(
             typed = crate::ui::typing(ui, &edit, text);
         }
         if typed != Typed::Going
-            && let Some((index, text)) = state.renaming.take()
+            && let (Some((_, text)), Some(of)) = (state.renaming.take(), state.renaming_of.take())
             && typed == Typed::Kept
         {
-            session.rename_drawing_layer(index as u32, text);
+            session.rename_layer_on(of, text);
         }
     } else {
         label(p, name_at, Align2::LEFT_CENTER, &layer.name, 15.0, c(crate::ui::ink_on(under)));
@@ -423,11 +429,11 @@ fn menu_height(groups: usize, rows: usize) -> f32 {
         + groups.saturating_sub(1) as f32 * (2.0 * chrome::MENU_GAP + 1.0)
 }
 
-fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, index: usize, y: f32) {
+fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, layer: &DrawingLayerInfo, y: f32) {
     // the plugins' rows after the app's own
     let (groups, extra) = crate::plugins_ui::with_plugin_rows(
         session,
-        session.layer_menu(index as u32),
+        session.layer_menu(layer.index),
         layer_action_label,
         tooncraft_core::plugins::PluginPlace::Layer,
     );
@@ -442,16 +448,15 @@ fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
     if let Some(crate::plugins_ui::Pick::Plugin(at)) = picked {
         state.layer_menu = None;
         // run on the layer its menu is of
-        session.select_drawing_layer(index as u32);
+        session.select_drawing_layer(layer.index);
         crate::plugins_ui::run_pick(session, &extra, at);
     } else if let Some(crate::plugins_ui::Pick::App(action)) = picked {
         state.layer_menu = None;
         if action == LayerAction::Rename {
-            let layers = session.drawing_layers();
-            let name = layers.iter().find(|l| l.index as usize == index).map(|l| l.name.clone()).unwrap_or_default();
-            state.renaming = Some((index, name));
+            state.renaming = Some((layer.index as usize, layer.name.clone()));
+            state.renaming_of = Some(layer.id);
         } else {
-            session.layer_action(index as u32, action);
+            session.layer_action_on(layer.id, action);
         }
     } else if clicked_outside(ui, card) {
         state.layer_menu = None;

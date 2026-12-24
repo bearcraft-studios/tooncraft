@@ -5048,6 +5048,11 @@ impl Editor {
         self.current_drawing().map_or(0, |d| self.drawing_layer.min(d.layers.len().saturating_sub(1)))
     }
 
+    /// Where the layer whose id is `layer` is in the current drawing's list, if it is that one's.
+    pub(crate) fn place_of_layer(&self, layer: u64) -> Option<usize> {
+        self.current_drawing()?.layers.iter().position(|l| l.id == layer)
+    }
+
     /// The current drawing's layers as the Layers panel shows them, the top one first (none on an
     /// empty frame; none inside a folded group).
     pub fn drawing_layers(&self) -> Vec<DrawingLayerInfo> {
@@ -7784,6 +7789,29 @@ mod tests {
         assert!(e.set_layer_locked(e.selected_layer(), true));
         assert!(!e.add_drawing_layer() && !e.add_layer_group());
         assert!(e.drawing_layers().is_empty() && drawings(&e) == 1);
+    }
+
+    /// A layer's menu (or its name field) opened as it plays is that layer's: once another drawing
+    /// has come in, it does nothing to the layer in the same place there.
+    #[test]
+    fn a_layer_menu_never_acts_on_another_drawings_layer() {
+        let s = crate::Session::new();
+        let first = s.drawing_layers()[0].id;
+        s.add_drawing();
+        s.add_drawing_layer();
+        let there = || s.drawing_layers().iter().map(|l| (l.id, l.name.clone(), l.locked)).collect::<Vec<_>>();
+        let before = there();
+        assert!(before.len() == 2 && before.iter().all(|l| l.0 != first));
+        assert!(!s.layer_action_on(first, crate::LayerAction::Delete));
+        assert!(!s.layer_action_on(first, crate::LayerAction::Lock));
+        assert!(!s.rename_layer_on(first, "Ink".into()));
+        assert_eq!(there(), before);
+        // on its own drawing's: as ever, wherever in the list it is
+        assert!(s.rename_layer_on(before[1].0, "Ink".into()));
+        assert!(s.layer_action_on(before[1].0, crate::LayerAction::Lock));
+        assert_eq!(there()[1], (before[1].0, "Ink".to_owned(), true));
+        assert!(s.layer_action_on(before[0].0, crate::LayerAction::Delete));
+        assert_eq!(there().len(), 1);
     }
 
     #[test]

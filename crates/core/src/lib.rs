@@ -721,6 +721,35 @@ struct Merges {
     vector_group: bool,
 }
 
+/// A layer menu's `action` on layer `i` of the current drawing (see [`Session::layer_action`]).
+fn run_layer_action(e: &mut Editor, i: usize, action: LayerAction) -> bool {
+    let list = LayerList::DrawingLayers;
+    match action {
+        LayerAction::Lock => e.lock_chosen(list, i, true),
+        LayerAction::Unlock => e.lock_chosen(list, i, false),
+        LayerAction::Copy => e.copy_layers(i),
+        LayerAction::PasteAbove => e.paste_layers(),
+        LayerAction::Duplicate => e.duplicate_chosen(list, i),
+        LayerAction::Clear => e.clear_drawing_layer(i),
+        LayerAction::Delete => e.delete_panel_layer(i, true),
+        LayerAction::MergeDown => e.merge_down(i),
+        LayerAction::Rasterize => e.rasterize_layer(i),
+        LayerAction::MergeAllVisible => e.merge_all_visible(i),
+        LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => e.toggle_layer_fill_reference(i),
+        LayerAction::SetAsGuide | LayerAction::RemoveGuide => e.toggle_layer_guide(i),
+        LayerAction::LockTransparency | LayerAction::UnlockTransparency => e.toggle_layer_alpha_lock(i),
+        LayerAction::ToggleMask => e.toggle_layer_mask(i),
+        LayerAction::HideMask => e.set_layer_mask_hidden(i, true),
+        LayerAction::ShowMask => e.set_layer_mask_hidden(i, false),
+        LayerAction::InvertMask => e.invert_layer_mask(i),
+        LayerAction::EditClip => e.edit_clip(i),
+        LayerAction::CreateVectorLayer => e.create_vector_layer(i),
+        LayerAction::CreateVectorGroup => e.create_vector_group(i),
+        // renaming asks the interface for the name (rename_drawing_layer)
+        LayerAction::Rename => false,
+    }
+}
+
 /// The layer menu's groups for a layer that is `locked` or not, its transparency locked or not
 /// (`alpha_lock`; none for a layer that isn't a pixel layer), and its drawing's fill reference or
 /// not, with `masks` its mask items and `merges` its last group; Paste Above when layers are copied
@@ -3311,32 +3340,20 @@ impl Session {
     /// selected one: on every layer selected beside it too); false when it did nothing (or isn't
     /// made yet).
     pub fn layer_action(&self, index: u32, action: LayerAction) -> bool {
-        let i = index as usize;
-        let list = LayerList::DrawingLayers;
-        self.edit(|e| match action {
-            LayerAction::Lock => e.lock_chosen(list, i, true),
-            LayerAction::Unlock => e.lock_chosen(list, i, false),
-            LayerAction::Copy => e.copy_layers(i),
-            LayerAction::PasteAbove => e.paste_layers(),
-            LayerAction::Duplicate => e.duplicate_chosen(list, i),
-            LayerAction::Clear => e.clear_drawing_layer(i),
-            LayerAction::Delete => e.delete_panel_layer(i, true),
-            LayerAction::MergeDown => e.merge_down(i),
-            LayerAction::Rasterize => e.rasterize_layer(i),
-            LayerAction::MergeAllVisible => e.merge_all_visible(i),
-            LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => e.toggle_layer_fill_reference(i),
-            LayerAction::SetAsGuide | LayerAction::RemoveGuide => e.toggle_layer_guide(i),
-            LayerAction::LockTransparency | LayerAction::UnlockTransparency => e.toggle_layer_alpha_lock(i),
-            LayerAction::ToggleMask => e.toggle_layer_mask(i),
-            LayerAction::HideMask => e.set_layer_mask_hidden(i, true),
-            LayerAction::ShowMask => e.set_layer_mask_hidden(i, false),
-            LayerAction::InvertMask => e.invert_layer_mask(i),
-            LayerAction::EditClip => e.edit_clip(i),
-            LayerAction::CreateVectorLayer => e.create_vector_layer(i),
-            LayerAction::CreateVectorGroup => e.create_vector_group(i),
-            // renaming asks the interface for the name (rename_drawing_layer)
-            LayerAction::Rename => false,
-        })
+        self.edit(|e| run_layer_action(e, index as usize, action))
+    }
+
+    /// As [`Session::layer_action`], on the layer whose id is `layer` (the one its menu was opened
+    /// on): nothing when the drawing shown isn't that layer's any more (another came in as it
+    /// plays).
+    pub fn layer_action_on(&self, layer: u64, action: LayerAction) -> bool {
+        self.edit(|e| e.place_of_layer(layer).is_some_and(|i| run_layer_action(e, i, action)))
+    }
+
+    /// As [`Session::rename_drawing_layer`], the layer whose id is `layer`, if the drawing shown
+    /// still holds it.
+    pub fn rename_layer_on(&self, layer: u64, name: String) -> bool {
+        self.edit(|e| e.place_of_layer(layer).is_some_and(|i| e.rename_drawing_layer(i, &name)))
     }
 
     /// The menu of layer `index` of the current drawing (tap the selected layer), in its groups.

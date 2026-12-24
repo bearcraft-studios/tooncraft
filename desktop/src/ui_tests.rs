@@ -2467,6 +2467,12 @@ fn a_click_beside_an_open_menu_only_closes_it_even_on_the_spot_that_opened_it() 
     feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
     frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
     assert!(state.layer_menu.is_none());
+    // open as another drawing comes in: closed, as it isn't of the layer now in its place
+    feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
+    assert!(state.layer_menu.is_some());
+    session.add_drawing();
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(state.layer_menu.is_none());
 }
 
 /// The text drawn in `shapes` (nested ones too), with its place in the order and where it lies.

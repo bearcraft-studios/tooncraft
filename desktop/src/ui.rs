@@ -155,6 +155,10 @@ pub struct UiState {
     /// and its name so far.
     pub add_menu: Option<f32>,
     pub layer_menu: Option<(usize, f32)>,
+    /// The layer (its id) that menu is of, and the one being renamed: another drawing's come to its
+    /// place as it plays is neither.
+    pub layer_menu_of: Option<u64>,
+    pub renaming_of: Option<u64>,
     pub paste_menu: Option<Pos2>,
     pub renaming: Option<(usize, String)>,
     /// How far the Layers panel's rows are scrolled (once they don't all fit).
