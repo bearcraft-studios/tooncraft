@@ -421,7 +421,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         // the palettes, the recent colours and the colour picker's page, beside the brushes
         session.setPaletteFolder(File(app.filesDir, "palettes").absolutePath)
         // the undo history's oldest pictures, moved out of memory past its share
-        session.setUndoFolder(File(app.cacheDir, "undo").absolutePath)
+        session.setUndoFolder(UndoFolder.run.inside(app.noBackupFilesDir).absolutePath)
         // the settings the core keeps (the fill tool's among them)
         session.setSettingsFolder(File(app.filesDir, "settings").absolutePath)
         // the fonts text layers can name: those imported (kept in the app's Fonts folder), then the
