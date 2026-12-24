@@ -518,15 +518,20 @@ impl Packed {
     /// unpacks clear, its bytes kept). When the system has no memory for its pixels it reads clear
     /// this once and stays packed, to be tried again (see [`crate::unpack::short_of_memory`]).
     fn unpacked(this: &Arc<Packed>) -> (Tiles, Option<Beyond>) {
+        Packed::unpacked_whole(this).unwrap_or_else(|| (Raster::new(this.size.0, this.size.1).tiles, None))
+    }
+
+    /// As [`Packed::unpacked`], none when the system has no memory for its pixels (counted).
+    fn unpacked_whole(this: &Arc<Packed>) -> Option<(Tiles, Option<Beyond>)> {
         this.mark_used();
         let mut held = this.tiles.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((t, b)) = held.as_ref() {
-            return (Arc::clone(t), b.clone());
+            return Some((Arc::clone(t), b.clone()));
         }
         let Some((tiles, beyond)) = this.unpacked_tiles() else {
             drop(held);
             crate::unpack::refused();
-            return (Raster::new(this.size.0, this.size.1).tiles, None);
+            return None;
         };
         *held = Some((Arc::clone(&tiles), beyond.clone()));
         let count = tiles.iter().flatten().count() + beyond.as_ref().map_or(0, |b| b.len());
@@ -539,7 +544,7 @@ impl Packed {
         // at the next read of a tile)
         this.mark_used();
         crate::unpack::unpacked(this);
-        (tiles, beyond)
+        Some((tiles, beyond))
     }
 
     /// Its pixels unpacked into tiles (with those past the canvas): clear when damaged, none when
@@ -568,8 +573,7 @@ impl Packed {
                     }
                     r = fitted;
                 }
-                r.own();
-                return Some((r.tiles, r.beyond));
+                return r.own().then_some((r.tiles, r.beyond));
             }
         };
         // (within the reach of the picture it stands for: one that reached farther than its size
@@ -905,7 +909,8 @@ impl Raster {
     /// (see [`with_packed_tiles`]). One drawn only when read is drawn now.
     pub fn for_reading(&self) -> Raster {
         let mut copy = self.clone();
-        copy.own();
+        // (no memory for them: still packed, tried again as it is read)
+        let _ = copy.own();
         copy
     }
 
@@ -923,13 +928,24 @@ impl Raster {
         }
     }
 
-    /// About to change: unpacked first if it was still packed, and its own from then on.
-    fn own(&mut self) {
-        if let Some(p) = self.packed.take() {
-            (self.tiles, self.beyond) = Packed::unpacked(&p);
-            self.past_edge |= p.reaches_past;
-            self.tile_reach = Arc::new(OnceLock::new());
-        }
+    /// About to change: unpacked first if it was still packed, and its own from then on. False when
+    /// the system has no memory for its pixels: it stays packed and isn't to change (the clear
+    /// picture it reads as meanwhile would take the place of what it holds, and be saved).
+    #[must_use]
+    fn own(&mut self) -> bool {
+        let Some(p) = &self.packed else { return true };
+        let Some((tiles, beyond)) = Packed::unpacked_whole(p) else { return false };
+        (self.tiles, self.beyond) = (tiles, beyond);
+        self.past_edge |= p.reaches_past;
+        self.tile_reach = Arc::new(OnceLock::new());
+        self.packed = None;
+        true
+    }
+
+    /// Whether its pixels can be read now, unpacked if they weren't: false when the system has no
+    /// memory for them (it reads clear meanwhile, and won't change).
+    pub fn is_readable(&self) -> bool {
+        self.packed.as_ref().is_none_or(|p| Packed::unpacked_whole(p).is_some())
     }
 
     /// Pixels may have landed past the canvas's edge in its last tiles.
@@ -949,8 +965,7 @@ impl Raster {
 
     /// Lets go of its tiles past the canvas (what a selection lifts never holds them).
     pub fn clear_beyond(&mut self) {
-        if self.has_beyond() {
-            self.own();
+        if self.has_beyond() && self.own() {
             self.beyond = None;
             self.stamp = next_version();
             self.changing();
@@ -1075,8 +1090,10 @@ impl Raster {
         if !self.room_for(tx, ty) {
             return None;
         }
+        if !self.own() {
+            return None;
+        }
         self.changing();
-        self.own();
         let map = Arc::make_mut(self.beyond.get_or_insert_with(Beyond::default));
         let tile = Arc::make_mut(map.entry((tx, ty)).or_insert_with(|| Arc::new(Tile::transparent())));
         tile.version = next_version();
@@ -1098,10 +1115,9 @@ impl Raster {
         if tile.is_none() && !self.beyond_tiles().is_some_and(|b| b.contains_key(&(tx, ty))) {
             return;
         }
-        if tile.is_some() && !self.room_for(tx, ty) {
+        if (tile.is_some() && !self.room_for(tx, ty)) || !self.own() {
             return;
         }
-        self.own();
         let map = Arc::make_mut(self.beyond.get_or_insert_with(Beyond::default));
         match tile {
             Some(t) => {
@@ -1129,8 +1145,7 @@ impl Raster {
     /// Pixels may have landed past the canvas's edge in its last tiles (told once: nothing
     /// changes when it knew).
     pub(crate) fn note_past_edge(&mut self) {
-        if !self.past_edge {
-            self.own();
+        if !self.past_edge && self.own() {
             self.mark_past_edge();
         }
     }
@@ -1375,8 +1390,10 @@ impl Raster {
     /// stamped with a new version. None outside the picture.
     pub fn tile_mut(&mut self, tx: u32, ty: u32) -> Option<&mut Tile> {
         let i = self.slot(tx, ty)?;
+        if !self.own() {
+            return None;
+        }
         self.changing();
-        self.own();
         let slot = Arc::make_mut(&mut self.tiles).get_mut(i)?;
         let tile = Arc::make_mut(slot.get_or_insert_with(|| Arc::new(Tile::transparent())));
         tile.version = next_version();
@@ -1386,7 +1403,9 @@ impl Raster {
 
     /// Puts `tile` (or none) at `tx`, `ty`, as another picture of the same size had it.
     pub fn set_tile(&mut self, tx: u32, ty: u32, tile: Option<Arc<Tile>>) {
-        self.own();
+        if !self.own() {
+            return;
+        }
         if let Some(i) = self.slot(tx, ty)
             && let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i)
         {
@@ -1519,8 +1538,7 @@ impl Raster {
 
     /// Lets go of tiles that are fully transparent.
     pub fn drop_clear_tiles(&mut self) {
-        if self.tiles().iter().flatten().any(|t| t.is_clear()) {
-            self.own();
+        if self.tiles().iter().flatten().any(|t| t.is_clear()) && self.own() {
             self.tile_reach = Arc::new(OnceLock::new());
             for slot in Arc::make_mut(&mut self.tiles).iter_mut() {
                 if slot.as_ref().is_some_and(|t| t.is_clear()) {
@@ -1528,8 +1546,7 @@ impl Raster {
                 }
             }
         }
-        if self.beyond_tiles().is_some_and(|b| b.values().any(|t| t.is_clear())) {
-            self.own();
+        if self.beyond_tiles().is_some_and(|b| b.values().any(|t| t.is_clear())) && self.own() {
             self.tile_reach = Arc::new(OnceLock::new());
             if let Some(b) = self.beyond.as_mut() {
                 Arc::make_mut(b).retain(|_, t| !t.is_clear());
@@ -2204,8 +2221,16 @@ mod tests {
         let refusals = crate::unpack::short_of_memory();
         assert_eq!(packed.pixel(10, 10), [0; 4]);
         assert!(!packed.is_unpacked() && crate::unpack::short_of_memory() > refusals);
+        // nor does it change meanwhile: the clear picture it reads as would take its place
+        let mut painted = packed.clone();
+        assert!(!painted.is_readable() && painted.tile_mut(0, 0).is_none());
+        painted.set_tile(0, 0, None);
+        painted.set_tile_at(0, 0, packed.tile_at(0, 0));
+        painted.drop_clear_tiles();
         crate::memory::refuse_over_here(None);
         assert_eq!(packed.read_rect(packed.bounds()), whole);
+        assert_eq!(painted.read_rect(painted.bounds()), whole);
+        assert!(painted.is_readable() && painted.tile_mut(0, 0).is_some());
     }
 
     /// Pixels past the canvas are kept within its reach (the canvas grown on every side as far as

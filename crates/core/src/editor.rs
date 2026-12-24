@@ -1837,7 +1837,16 @@ impl Editor {
         self.finish_in_hand();
         let mut before = self.snapshot();
         let paper = self.paper_selected();
+        let refused = tooncraft_engine::memory::refused_here();
         if f(self) {
+            // a picture it read had no memory to be unpacked and read clear: what was made of that
+            // would be saved over what the picture holds
+            if tooncraft_engine::memory::refused_here() != refused {
+                self.restore(before);
+                self.memory_short();
+                self.changed();
+                return false;
+            }
             self.keep_off_paper(paper);
             self.settle_groups();
             self.tidy_secondary();
@@ -3412,6 +3421,11 @@ impl Editor {
         if self.gradient_tool_on() {
             return self.gradient_press(at * (1.0 / self.viewport.density.max(1e-3)));
         }
+        // no memory to read what it would change: nothing is drawn over it
+        if self.tool != Tool::Pipette && !self.chosen_layers_readable() {
+            self.memory_short();
+            return false;
+        }
         // while it liquifies, the smudge tool's strokes are Liquify's
         self.liquify_settle();
         if self.tool == Tool::Smudge && self.liquify_active() {
@@ -3457,6 +3471,19 @@ impl Editor {
         self.shaping_begin();
         self.stroke_to(at, pressure);
         true
+    }
+
+    /// Whether the pictures of the drawing layers chosen (what is in a group with it) can be read
+    /// now (see [`Raster::is_readable`]).
+    fn chosen_layers_readable(&self) -> bool {
+        let Some(d) = self.current_drawing() else { return true };
+        let chosen = self.selected_drawing_layer();
+        let within = chosen..tooncraft_engine::groups::block_end(&d.layers, chosen);
+        d.layers
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| within.contains(i) || self.secondary_layers.contains(&l.id))
+            .all(|(_, l)| l.pixels.is_readable())
     }
 
     /// The page's stroke area (a quarter page past each edge, see
@@ -7789,6 +7816,64 @@ mod tests {
         assert!(e.set_layer_locked(e.selected_layer(), true));
         assert!(!e.add_drawing_layer() && !e.add_layer_group());
         assert!(e.drawing_layers().is_empty() && drawings(&e) == 1);
+    }
+
+    /// With no memory to unpack a layer's picture (it shows clear) nothing is drawn on it or made of
+    /// it: the clear picture would be saved over the drawing.
+    #[test]
+    fn a_picture_there_is_no_memory_for_is_never_drawn_over() {
+        let mut e = editor();
+        let source = tooncraft_engine::raster::PackedSource {
+            bytes: std::sync::Arc::new(
+                tooncraft_engine::texture::encode(&tooncraft_engine::texture::Texture {
+                    width: 90,
+                    height: 70,
+                    pixels: [20, 40, 60, 255].repeat(90 * 70),
+                })
+                .unwrap(),
+            ),
+            at: (30, 10),
+            area: (90, 70),
+        };
+        let pixels = Raster::packed(200, 100, source);
+        let whole = pixels.read_rect(pixels.bounds());
+        let layer = &mut e.current_drawing_mut().unwrap().layers[0];
+        layer.pixels = pixels;
+        layer.untyped = false;
+        let now = |e: &Editor| {
+            let p = &e.current_drawing().unwrap().layers.last().unwrap().pixels;
+            p.read_rect(p.bounds())
+        };
+        let let_go = |e: &Editor| {
+            let p = e.current_drawing().unwrap().layers.last().unwrap().pixels.packed_part();
+            assert!(p.unwrap().let_go());
+        };
+        let_go(&e);
+        let steps = e.history.len();
+        let at = e.view().to_screen().apply(Vec2::new(50.0, 50.0));
+        tooncraft_engine::memory::refuse_over_here(Some(1000));
+        for tool in [Tool::Brush, Tool::Eraser, Tool::Fill, Tool::Pointer] {
+            e.set_tool(tool);
+            e.notice = None;
+            assert!(!e.stroke_begin(at, 1.0), "{tool:?}");
+            assert_eq!(e.notice.as_deref(), Some(MEMORY_SHORT), "{tool:?}");
+        }
+        e.set_tool(Tool::Brush);
+        e.flip_layer(true);
+        tooncraft_engine::memory::refuse_over_here(None);
+        assert_eq!(e.history.len(), steps);
+        assert_eq!(now(&e), whole);
+        // nor merged onto the layer below it
+        assert!(e.add_drawing_layer());
+        scribble(&mut e);
+        let_go(&e);
+        tooncraft_engine::memory::refuse_over_here(Some(1000));
+        assert!(!e.merge_down(0));
+        tooncraft_engine::memory::refuse_over_here(None);
+        assert_eq!((e.drawing_layers().len(), now(&e)), (2, whole));
+        // with room again, as ever
+        e.select_drawing_layer(1);
+        scribble(&mut e);
     }
 
     /// A layer's menu (or its name field) opened as it plays is that layer's: once another drawing
