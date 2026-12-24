@@ -288,8 +288,8 @@ pub(crate) fn record_shown(text: &str) -> Option<String> {
     })
 }
 
-/// Whether the canvas's GPU devices are made with OpenGL ES first (see [`gl_first_after`] and
-/// [`never_drew_let_go`]): the usual way first until then.
+/// Whether the canvas's GPU devices are made with OpenGL ES first (see [`gl_first_after`],
+/// [`never_drew_let_go`] and [`stage_reached`]): the usual way first until then.
 static GL_FIRST: AtomicBool = AtomicBool::new(false);
 
 /// The stage the window's latest GPU start got to ([`GpuStart`] as a number, 0 for none) and
@@ -413,11 +413,11 @@ pub(crate) fn record_text(stage: GpuStart, backend: &str, name: &str) -> String 
     format!("{stage}\nToonCraft {}\n", env!("TOONCRAFT_VERSION"))
 }
 
-/// The window's GPU got to `stage` (with `gpu`, once its device is made): kept in the GPU start
-/// record in the log's folder, so that a start that never gets further says where it stopped.
-/// Nothing while the log has no folder.
-pub fn gpu_start(stage: GpuStart, gpu: Option<&tooncraft_gpu::Gpu>) {
-    let info = gpu.map(|g| g.adapter.get_info());
+/// The window's GPU got to `stage` in its start, its device OpenGL ES's if `gl`. Once OpenGL ES
+/// drew the canvas (it came to it as the usual way failed), the next windows' devices are made with
+/// it first, as the next run's are: the usual way tried again at each window kept the canvas
+/// waiting anew each time a project was opened or the app come back to.
+fn stage_reached(stage: GpuStart, gl: bool) {
     STAGE.store(
         match stage {
             GpuStart::Trying => 1,
@@ -426,7 +426,18 @@ pub fn gpu_start(stage: GpuStart, gpu: Option<&tooncraft_gpu::Gpu>) {
         },
         Ordering::Release,
     );
-    STAGE_GL.store(info.as_ref().is_some_and(|i| i.backend == tooncraft_gpu::wgpu::Backend::Gl), Ordering::Release);
+    STAGE_GL.store(gl, Ordering::Release);
+    if gl && stage == GpuStart::Drew && !GL_FIRST.swap(true, Ordering::AcqRel) {
+        log::info!("the canvas is drawn with OpenGL ES from now on");
+    }
+}
+
+/// The window's GPU got to `stage` (with `gpu`, once its device is made): kept in the GPU start
+/// record in the log's folder, so that a start that never gets further says where it stopped.
+/// Nothing while the log has no folder.
+pub fn gpu_start(stage: GpuStart, gpu: Option<&tooncraft_gpu::Gpu>) {
+    let info = gpu.map(|g| g.adapter.get_info());
+    stage_reached(stage, info.as_ref().is_some_and(|i| i.backend == tooncraft_gpu::wgpu::Backend::Gl));
     let Some(dir) = super::log_folder() else { return };
     let backend = info.as_ref().map_or_else(String::new, |i| format!("{:?}", i.backend));
     let name = info.as_ref().map_or("", |i| i.name.as_str());
@@ -593,6 +604,19 @@ fn trimmed(text: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OpenGL ES drew the canvas after the usual way couldn't: the next window (a project opened,
+    /// the app come back to) starts with it, not with the usual way's wait again. The usual way
+    /// drawing, or an OpenGL ES device that hasn't drawn, changes nothing.
+    #[test]
+    fn a_canvas_drawn_with_opengl_es_starts_with_it_at_the_next_window() {
+        stage_reached(GpuStart::Drew, false);
+        stage_reached(GpuStart::Trying, true);
+        stage_reached(GpuStart::Made, true);
+        assert!(!gl_first());
+        stage_reached(GpuStart::Drew, true);
+        assert!(gl_first());
+    }
 
     fn tablet() -> DeviceFacts {
         DeviceFacts {

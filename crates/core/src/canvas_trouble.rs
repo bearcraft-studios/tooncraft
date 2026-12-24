@@ -74,15 +74,23 @@ pub(crate) fn copied_line(name: &str, unset: u32) -> String {
 }
 
 /// Tries at a device's first frame that the window's surface refused (not set up, or no image
-/// given) after which the device counts as one that can't draw (a second or two).
+/// given) after which the device counts as one that can't draw (a second or two, each refused at
+/// once).
 pub(crate) const FIRST_FRAME_TRIES: u32 = 100;
 
+/// How long a device's first frame may be kept waiting for an image of the window's in all, before
+/// the device counts as one that can't draw. A driver can hold each try for its whole second and
+/// then give none (the emulator's SwiftShader, whose wait for work already done never ends): a
+/// hundred tries of those left the canvas without its layers for nearly two minutes.
+pub(crate) const FIRST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Whether a device that hasn't `drew` a frame yet can't draw: its surface refused
-/// [`FIRST_FRAME_TRIES`] tries at its first frame, or making that frame gave `errors` (a driver
+/// [`FIRST_FRAME_TRIES`] tries at its first frame, those tries `waited` [`FIRST_FRAME_WAIT`] in all
+/// for an image and got none, or making that frame gave `errors` (a driver
 /// that can't run what it is given draws nothing, error after error).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn never_draws(drew: bool, refused: u32, errors: u64) -> bool {
-    !drew && (refused >= FIRST_FRAME_TRIES || errors > 0)
+pub(crate) fn never_draws(drew: bool, refused: u32, waited: std::time::Duration, errors: u64) -> bool {
+    !drew && (refused >= FIRST_FRAME_TRIES || waited >= FIRST_FRAME_WAIT || errors > 0)
 }
 
 /// Why a device made the usual way counts as one that can't draw when the check of its display
@@ -351,7 +359,7 @@ mod tests {
         assert!(!copies_frames(false, false, COPIED_AFTER * 10));
         assert!(!copies_frames(true, true, COPIED_AFTER * 10));
         // (before the device counts as one that can't draw)
-        assert!(!never_draws(false, COPIED_AFTER, 0));
+        assert!(!never_draws(false, COPIED_AFTER, std::time::Duration::ZERO, 0));
         let line = copied_line("PowerVR Rogue GE8300", COPIED_AFTER);
         assert!(line.contains("refused 30 times") && line.contains("PowerVR Rogue GE8300"), "{line}");
         assert!(line.contains("copied into the window"), "{line}");
@@ -494,11 +502,26 @@ mod tests {
     /// once it drew, neither counts (a lost device is made again its own way).
     #[test]
     fn a_device_whose_first_frame_never_comes_or_errs_never_draws() {
-        assert!(!never_draws(false, 0, 0));
-        assert!(!never_draws(false, FIRST_FRAME_TRIES - 1, 0), "a surface refused a while as the window comes");
-        assert!(never_draws(false, FIRST_FRAME_TRIES, 0));
-        assert!(never_draws(false, 0, 1));
-        assert!(!never_draws(true, FIRST_FRAME_TRIES, 3));
+        let at_once = std::time::Duration::ZERO;
+        assert!(!never_draws(false, 0, at_once, 0));
+        assert!(
+            !never_draws(false, FIRST_FRAME_TRIES - 1, at_once, 0),
+            "a surface refused a while as the window comes"
+        );
+        assert!(never_draws(false, FIRST_FRAME_TRIES, at_once, 0));
+        assert!(never_draws(false, 0, at_once, 1));
+        assert!(!never_draws(true, FIRST_FRAME_TRIES, FIRST_FRAME_WAIT * 2, 3));
+    }
+
+    /// The canvas on the emulator's SwiftShader: every try for the window's first image held for a
+    /// second, then refused, the layers and strokes hidden for the hundred seconds a hundred tries
+    /// took. The other way is tried within seconds; a GPU busy for a moment keeps its way.
+    #[test]
+    fn a_surface_that_holds_each_try_for_a_second_is_given_up_within_seconds() {
+        let held = std::time::Duration::from_secs(1);
+        let given_up = (0..).find(|&n| never_draws(false, n, held * n, 0)).unwrap();
+        assert!(held * given_up <= std::time::Duration::from_secs(6), "given up after {given_up} s");
+        assert!(given_up >= 4, "a busy GPU's first image waited on for only {given_up} s");
     }
 
     /// A canvas reported black: the log says what its device is, how it was made, and whether a

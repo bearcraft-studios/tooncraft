@@ -291,6 +291,8 @@ fn draw_until_lost(
     let refreshes = crate::window::Refreshes::start();
     // tries at the first frame the window's surface refused (see canvas_trouble::never_draws)
     let mut refused = 0u32;
+    // and how long they waited for an image in all
+    let mut waited = Duration::ZERO;
     // (and whether its display was checked before its first frame: see
     // canvas_trouble::first_frame_check)
     loop {
@@ -306,8 +308,11 @@ fn draw_until_lost(
                 crate::canvas_trouble::no_frame_line(&backend, &info.name, gl, made.elapsed(), refused, errors)
             );
         }
-        if crate::canvas_trouble::never_draws(drew, refused, 0) {
-            return Ended::Unusable(format!("its surface refused {refused} times before a first frame"));
+        if crate::canvas_trouble::never_draws(drew, refused, waited, 0) {
+            return Ended::Unusable(format!(
+                "its surface refused {refused} times before a first frame, {} ms waited for an image",
+                waited.as_millis()
+            ));
         }
         let (size, budgets, trim) = {
             let mut st = shared.state.lock();
@@ -408,6 +413,7 @@ fn draw_until_lost(
                 r.texture_bytes().total() >> 20
             );
         }
+        let asked = Instant::now();
         let frame = if copied.is_some() {
             None
         } else {
@@ -431,6 +437,7 @@ fn draw_until_lost(
                 got @ wgpu::CurrentSurfaceTexture::Timeout => {
                     crate::applog::surface_trouble(&format!("{}: tried again", crate::applog::surface_said(&got)));
                     refused += 1;
+                    waited += asked.elapsed();
                     std::thread::sleep(Duration::from_millis(4));
                     continue;
                 }
@@ -501,7 +508,7 @@ fn draw_until_lost(
         shared.frame_shown(&gathered, started.elapsed(), shows);
         shared.gpu_memory_look(r, &gpu.device);
         if !drew {
-            if crate::canvas_trouble::never_draws(drew, refused, errors) {
+            if crate::canvas_trouble::never_draws(drew, refused, waited, errors) {
                 return Ended::Unusable(format!("{errors} error(s) as its first frame was made"));
             }
             // the window shows a frame of its own: the interface's cover over it comes off
