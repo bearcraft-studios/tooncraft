@@ -1136,9 +1136,8 @@ pub struct Editor {
     /// stand-in's layer, and that was the picture before (see [`Editor::cancel_stroke`],
     /// [`Editor::restore`]).
     brought_back: std::collections::HashSet<Id>,
-    /// A plugin's message under way: how things were before its first change, and how many steps
-    /// it has taken since (they make one step as it ends; see `plugin_edit`).
-    plugin_step: Option<(Snapshot, u32, bool)>,
+    /// A plugin's message under way: what it changes makes one step as it ends (see `plugin_edit`).
+    plugin_step: Option<plugin_edit::PluginStep>,
     /// Strokes kept as steps, counted (for the plugins' `stroke.end`).
     strokes_kept: u64,
     /// Strokes started, counted (for the plugins' `stroke.start`).
@@ -1619,12 +1618,14 @@ impl Editor {
         if matches!(name, Step::Transform | Step::Flip | Step::TransformReset | Step::Perspective | Step::Warp) {
             self.gave_way = None;
         }
-        // a plugin's message makes one step of all it does (kept as it ends)
-        if let Some((_, taken, _)) = &mut self.plugin_step {
-            *taken += 1;
+        // a plugin's message makes one step of all it does (kept as it ends); one of the person's
+        // meanwhile is a step of theirs, after what the plugin did till then
+        if let Some(step) = self.plugin_step.as_mut().filter(|s| s.is_ours()) {
+            step.taken += 1;
             self.shape_edit = None;
             return;
         }
+        self.part_plugin_step(Some(&before.project));
         crate::applog::trail(
             "change",
             &format!(
@@ -1915,6 +1916,7 @@ impl Editor {
         if self.rasterizing {
             return false;
         }
+        self.part_plugin_step(None);
         let what = self.take_back();
         self.tell_undo(false, who, what.as_deref());
         what.is_some()
@@ -1925,6 +1927,7 @@ impl Editor {
         if self.rasterizing {
             return false;
         }
+        self.part_plugin_step(None);
         let what = self.take_again();
         self.tell_undo(true, who, what.as_deref());
         what.is_some()

@@ -5,11 +5,31 @@
 use tooncraft_engine::effects::Effect;
 use tooncraft_engine::geom::IRect;
 use tooncraft_engine::keyframes::Keyframes;
-use tooncraft_engine::project::{AnimationLayer, DrawingLayer, Id};
+use tooncraft_engine::project::{AnimationLayer, DrawingLayer, Id, Project};
 use tooncraft_engine::selection::{Selection, Shape};
 use tooncraft_engine::transform::Transform;
 
-use super::{Editor, Step};
+use super::{Editor, Snapshot, Step};
+
+/// What a plugin's message has done to the project so far.
+#[derive(Clone, Debug)]
+pub(super) struct PluginStep {
+    /// How things were before its first change.
+    before: Snapshot,
+    /// How many steps it has taken since.
+    pub(super) taken: u32,
+    /// It joins the step before it.
+    joins: bool,
+    /// The plugin's thread: what others do meanwhile (the person, another plugin) isn't its doing.
+    by: std::thread::ThreadId,
+}
+
+impl PluginStep {
+    /// Whether the plugin whose message this is does what is being done now.
+    pub(super) fn is_ours(&self) -> bool {
+        self.by == std::thread::current().id()
+    }
+}
 
 /// A row's or drawing layer's own keys as a plugin reads them (see [`Editor::plugin_keys`]).
 pub(crate) struct PluginKeys<'a> {
@@ -26,22 +46,42 @@ pub(crate) struct PluginKeys<'a> {
 }
 
 impl Editor {
-    /// A plugin's message makes its first change: what it does until [`Editor::end_plugin_step`]
-    /// is one undo step. A stroke being drawn ends first (the caller waits for the pen).
+    /// A plugin's message makes a change: what it does until [`Editor::end_plugin_step`] is one undo
+    /// step with it, unless the person does something of their own between (what the plugin does
+    /// after is a step after theirs: see [`Editor::part_plugin_step`]). At the first, a stroke being
+    /// drawn ends (the caller waits for the pen).
     pub(crate) fn begin_plugin_step(&mut self) {
-        if self.plugin_step.is_some() {
+        if self.plugin_step.as_ref().is_some_and(PluginStep::is_ours) {
             return;
         }
+        // (another plugin's at work beside this one)
+        self.part_plugin_step(None);
         self.end_stroke();
         self.drop_lift();
         self.merging = None;
-        self.plugin_step = Some((self.snapshot(), 0, false));
+        self.plugin_step =
+            Some(PluginStep { before: self.snapshot(), taken: 0, joins: false, by: std::thread::current().id() });
+    }
+
+    /// Something not of the plugin at work (whose message goes on) is about to be a step, `now` the
+    /// project as it was before that (as it is, if none): what the plugin did till then is kept as a
+    /// step of its own. Nothing while the plugin itself is asking.
+    pub(super) fn part_plugin_step(&mut self, now: Option<&Project>) {
+        if self.plugin_step.as_ref().is_none_or(PluginStep::is_ours) {
+            return;
+        }
+        let Some(step) = self.plugin_step.take() else { return };
+        let changed = step.taken > 0 || step.before.project != *now.unwrap_or(&self.project);
+        let joined = step.joins && self.can_undo() && !self.can_redo();
+        if changed && !joined {
+            self.record_step(Step::Plugin, step.before);
+        }
     }
 
     /// The plugin's message ended: what it changed, if anything, is one step (named for the plugin
     /// `_id` in the log).
     pub(crate) fn end_plugin_step(&mut self, id: &str) {
-        let Some((before, taken, joins)) = self.plugin_step.take() else { return };
+        let Some(PluginStep { before, taken, joins, .. }) = self.plugin_step.take_if(|s| s.is_ours()) else { return };
         // pixels written in place take no step of their own: what changed decides
         if taken > 0 || before.project != self.project {
             // joined to the step before it, which undo then takes back with it
@@ -62,8 +102,8 @@ impl Editor {
     /// the person's (nothing to redo), so it never joins one undone: whether it joins.
     pub(crate) fn join_plugin_step(&mut self) -> bool {
         let joins = self.can_undo() && !self.can_redo();
-        if let Some((_, _, j)) = &mut self.plugin_step {
-            *j = joins;
+        if let Some(step) = self.plugin_step.as_mut().filter(|s| s.is_ours()) {
+            step.joins = joins;
             return joins;
         }
         false
@@ -398,6 +438,46 @@ mod tests {
         e.begin_plugin_step();
         e.end_plugin_step("jane.test");
         assert_eq!(e.undo_steps(), steps);
+    }
+
+    /// The person does something while a plugin's message is under way: it is a step of theirs, what
+    /// the plugin did before it one before, and what it does after one after. An undo of theirs
+    /// takes back what the plugin did so far, not a step of their own before it.
+    #[test]
+    fn what_the_person_does_during_a_plugins_message_is_a_step_of_their_own() {
+        let mut e = Editor::new(Project::new("t", 64, 48, 24));
+        assert!(e.add_drawing());
+        let steps = e.undo_steps();
+        let id = e.drawing_layers()[0].id;
+        let red = |e: &Editor, x: i32| e.plugin_read_pixels(id, x, 0, 1, 1).unwrap()[0] == 255;
+        let person = |e: &mut Editor, does: fn(&mut Editor) -> bool| {
+            std::thread::scope(|s| s.spawn(|| assert!(does(e))).join().unwrap());
+        };
+        e.begin_plugin_step();
+        assert!(e.plugin_write_pixels(id, 0, 0, 1, 1, &[255, 0, 0, 255]));
+        person(&mut e, Editor::add_drawing_layer);
+        e.begin_plugin_step();
+        assert!(e.plugin_write_pixels(id, 1, 0, 1, 1, &[255, 0, 0, 255]));
+        assert_eq!(e.undo_steps(), steps + 2);
+        e.end_plugin_step("jane.test");
+        assert_eq!(e.undo_steps(), steps + 3);
+        let now = |e: &Editor| (red(e, 0), e.drawing_layers().len(), red(e, 1));
+        assert_eq!(now(&e), (true, 2, true));
+        assert!(e.undo());
+        assert_eq!(now(&e), (true, 2, false));
+        assert!(e.undo());
+        assert_eq!(now(&e), (true, 1, false));
+        assert!(e.undo());
+        assert_eq!(now(&e), (false, 1, false));
+
+        assert!(e.add_drawing_layer());
+        e.begin_plugin_step();
+        assert!(e.plugin_write_pixels(id, 0, 0, 1, 1, &[255, 0, 0, 255]));
+        person(&mut e, Editor::undo);
+        assert_eq!(now(&e), (false, 2, false));
+        e.end_plugin_step("jane.test");
+        assert!(e.undo());
+        assert_eq!(e.drawing_layers().len(), 1);
     }
 
     /// A plugin's message still under way as another project opens: no undo of the project opened

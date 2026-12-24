@@ -3,6 +3,7 @@
 //! method that changes the project begins the message's step ([`ToonApp::change`]): what one
 //! message changes is one step undo takes back.
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -23,9 +24,27 @@ use crate::keys::KeyCombo;
 
 mod layer_keys;
 mod rig;
+#[cfg(test)]
+mod tests;
 
 /// The longest a plugin's change waits for a stroke being drawn to end, before it goes ahead.
 const MOST_PEN_WAIT: Duration = Duration::from_secs(120);
+
+thread_local! {
+    /// The open of a project (see [`crate::State::opens`]) that the message this thread's plugin is
+    /// at works on: the one open at its first look at it.
+    static WORKS_ON: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Whether the project open is the one the message under way works on. One opened since is not: the
+/// rows and layers the plugin names by their ids are the other's.
+fn same_project(st: &crate::State) -> bool {
+    WORKS_ON.with(|on| {
+        let opened = on.get().unwrap_or(st.opens);
+        on.set(Some(opened));
+        opened == st.opens
+    })
+}
 
 /// The methods on the project ToonCraft answers.
 pub(crate) const METHODS: &[&str] = &[
@@ -128,35 +147,33 @@ impl ToonApp {
         }
     }
 
-    /// `f` run on the project open, as a change by plugin `by`: its changes from now on one step
-    /// with the rest of the message's (`step`). A stroke being drawn ends as the pen lifts, never
-    /// cut short by a plugin: the first change waits for the pen (and that wait isn't counted
-    /// against its time), and the pen is looked at under the same hold of the session as the
-    /// change. None with no project open, or while rows are still being rasterized.
+    /// `f` run on the project open, as a change by plugin `by`: one step with the rest of the
+    /// message's (`step`). A stroke being drawn ends as the pen lifts, never cut short by a plugin:
+    /// each change waits for the pen (and that wait isn't counted against its time), and the pen is
+    /// looked at under the same hold of the session as the change. None with no project open (or
+    /// another than the message began on), or while rows are still being rasterized.
     fn change<T>(&self, by: PluginRef<'_>, step: &mut Step, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
         let session = self.session()?;
-        if step.begun {
-            let mut st = session.state.lock();
-            return (!st.editor.rasterizing()).then(|| f(&mut st));
-        }
         let started = Instant::now();
         loop {
             {
                 let mut st = session.state.lock();
+                if !same_project(&st) {
+                    return None;
+                }
                 let waited_out = started.elapsed() >= MOST_PEN_WAIT || self.stopping(by);
                 // (rows being rasterized: waited for as the pen is, and never changed under it)
                 let rasterizing = st.editor.rasterizing();
-                if rasterizing && waited_out {
+                if rasterizing && (waited_out || step.begun) {
                     step.waited += started.elapsed();
                     return None;
                 }
                 if !rasterizing && (!st.editor.stroking() || waited_out) {
-                    st.editor.begin_plugin_step();
-                    let out = f(&mut st);
-                    drop(st);
                     step.waited += started.elapsed();
+                    // (on with the message's step, or a new one after one of the person's)
+                    st.editor.begin_plugin_step();
                     step.begun = true;
-                    return Some(out);
+                    return Some(f(&mut st));
                 }
             }
             std::thread::sleep(Duration::from_millis(4));
@@ -168,6 +185,9 @@ impl ToonApp {
     fn touch<T>(&self, by: PluginRef<'_>, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
         let session = self.session()?;
         let mut st = session.state.lock();
+        if !same_project(&st) {
+            return None;
+        }
         let out = f(&mut st);
         // its own change sets off no event
         self.seen(&st);
@@ -225,7 +245,7 @@ impl Call<'_> {
     }
 
     fn read<T>(&self, f: impl FnOnce(&crate::State) -> T) -> Option<T> {
-        self.app.read(f)
+        self.app.read(|st| same_project(st).then(|| f(st))).flatten()
     }
 }
 
@@ -458,6 +478,7 @@ impl ArtworkAccess for ToonApp {
     }
 
     fn end_step(&self, by: PluginRef<'_>, step: &mut Step) {
+        WORKS_ON.set(None);
         if !std::mem::take(&mut step.begun) {
             return;
         }
