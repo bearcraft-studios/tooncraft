@@ -181,6 +181,27 @@ fn another_frame_or_layer_ends_the_session() {
 }
 
 #[test]
+fn a_scene_moved_in_the_list_keeps_the_session_and_what_it_pushed() {
+    let mut e = editor();
+    // a second scene after the first, and back to the first
+    assert!(e.add_scene());
+    e.select_scene(0);
+    bar(&mut e);
+    liquify_on(&mut e);
+    assert!(stroke(&mut e, &[(60.0, 50.0), (140.0, 50.0)]));
+    assert!(shown(&mut e, 100, 50) > 200);
+    // the open scene dragged under the other in the scenes' list: it stays open, in another place
+    assert!(e.move_scene(0, 1));
+    assert_eq!(e.scene_index(), 1);
+    // the session goes on over its layer, which shows as pushed
+    assert!(e.liquify_running() && shown(&mut e, 100, 50) > 200 && shown(&mut e, 62, 50) == 0);
+    // and ending it keeps the push in the layer
+    e.pick_tool(Tool::Brush);
+    assert!(!e.liquify_running());
+    assert_eq!((kept(&e, 100, 50), kept(&e, 62, 50)), (255, 0));
+}
+
+#[test]
 fn the_intensity_scales_what_shows_and_what_is_kept() {
     let mut e = editor();
     bar(&mut e);

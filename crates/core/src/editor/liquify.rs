@@ -37,11 +37,11 @@ pub const LIQUIFY_CARD: u64 = u64::MAX - 9;
 /// At most this many repeats are caught up in one frame (a frame late by more is let go).
 const MOST_REPEATS: u32 = 6;
 
-/// The layer a session works on: where it is (the scene or the symbol clip open), its row, its
-/// drawing and itself.
+/// The layer a session works on: where it is (the scene, by its clip's id, or the symbol clip
+/// open), its row, its drawing and itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LiquifyTarget {
-    scene: usize,
+    scene: Id,
     symbol: Option<Id>,
     row: Id,
     drawing: Id,
@@ -186,8 +186,17 @@ pub fn mode_icon(mode: LiquifyMode) -> crate::icons::Icon {
     }
 }
 
+/// Where the scene of `t` is in the list now: a scene moved, duplicated or deleted before it
+/// changes its place while the session lasts. (A symbol clip is found by its own id.)
+fn scene_of(project: &Project, t: &LiquifyTarget) -> Option<usize> {
+    match t.symbol {
+        Some(_) => Some(0),
+        None => project.scenes.iter().position(|c| c.id == t.scene),
+    }
+}
+
 fn target_layer<'a>(project: &'a Project, t: &LiquifyTarget) -> Option<&'a DrawingLayer> {
-    open_clip_of(project, t.scene, t.symbol)?
+    open_clip_of(project, scene_of(project, t)?, t.symbol)?
         .layers
         .iter()
         .find(|r| r.id == t.row)?
@@ -200,7 +209,8 @@ fn target_layer<'a>(project: &'a Project, t: &LiquifyTarget) -> Option<&'a Drawi
 }
 
 fn target_layer_mut<'a>(project: &'a mut Project, t: &LiquifyTarget) -> Option<&'a mut DrawingLayer> {
-    open_clip(project, t.scene, t.symbol)?
+    let scene = scene_of(project, t)?;
+    open_clip(project, scene, t.symbol)?
         .layers
         .iter_mut()
         .find(|r| r.id == t.row)?
@@ -425,7 +435,8 @@ impl Editor {
         let row = self.clip()?.layers.get(self.layer)?;
         let d = self.current_drawing()?;
         let l = d.layers.get(self.selected_drawing_layer())?;
-        Some(LiquifyTarget { scene: self.scene, symbol: self.open_symbol(), row: row.id, drawing: d.id, layer: l.id })
+        let scene = self.project.scenes.get(self.scene)?.id;
+        Some(LiquifyTarget { scene, symbol: self.open_symbol(), row: row.id, drawing: d.id, layer: l.id })
     }
 
     /// Ends a session whose layer is no longer the one Liquify works on (its work kept), and
@@ -508,7 +519,8 @@ impl Editor {
             return;
         }
         layer.settle_pivot();
-        if s.target.scene == self.scene && s.target.symbol == self.open_symbol() {
+        let open_scene = self.project.scenes.get(self.scene).map(|c| c.id);
+        if open_scene == Some(s.target.scene) && s.target.symbol == self.open_symbol() {
             self.recentre_holders(s.target.layer);
         }
         self.record_step(Step::Liquify, before);
