@@ -1265,6 +1265,24 @@ mod tests {
         assert_eq!(layer_names(&e).len(), 4);
     }
 
+    /// A paste undone is waited for no longer: the layer made next, which takes the id the pasted
+    /// one had, stays a layer of its own when the transform tool is put away.
+    #[test]
+    fn a_paste_undone_merges_no_layer_made_after_it_when_the_transform_tool_is_put_away() {
+        let mut e = layered(&["A", "B"]);
+        e.set_merge_after_paste(true);
+        assert!(e.copy_layers(0));
+        e.select_drawing_layer(1);
+        assert!(e.paste_layers());
+        let pasted = e.current_drawing().unwrap().layers[1].id;
+        assert!(e.undo());
+        assert_eq!(layer_names(&e).len(), 2);
+        assert!(e.add_drawing_layer());
+        assert!(e.current_drawing().unwrap().layers.iter().any(|l| l.id == pasted), "the id is taken again");
+        assert!(!e.pick_tool(Tool::Brush));
+        assert_eq!(layer_names(&e).len(), 3);
+    }
+
     /// A picture copied in another app is pasted while it is newer than what was copied here: as
     /// a layer of its own above the selected one, one undo step.
     #[test]

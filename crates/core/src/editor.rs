@@ -1768,6 +1768,11 @@ impl Editor {
         let back = self.project.drawing_layers().filter(|l| stamps.get(&l.id) != Some(&l.pixels.stamp()));
         let ids: Vec<Id> = back.map(|l| l.id).collect();
         self.brought_back.extend(ids);
+        // a pasted layer waiting to be merged down that went with the step is waited for no longer
+        // (the next layer made takes its id, and would be merged in its place)
+        if self.merge_pasted.is_some_and(|id| !self.project.drawing_layers().any(|l| l.id == id)) {
+            self.merge_pasted = None;
+        }
         self.changed();
     }
 
