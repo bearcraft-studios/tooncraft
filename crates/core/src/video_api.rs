@@ -310,7 +310,12 @@ mod tests {
 
         fn picture(&self, _path: String, seconds: f64) -> Option<VideoPicture> {
             let red = (seconds * 100.0).round() as u8;
-            Some(VideoPicture { width: 8, height: 6, pixels: [red, 200, 0, 255].repeat(48), layout: Default::default() })
+            Some(VideoPicture {
+                width: 8,
+                height: 6,
+                pixels: [red, 200, 0, 255].repeat(48),
+                layout: Default::default(),
+            })
         }
 
         fn sound(&self, _path: String) -> Option<SoundSamples> {

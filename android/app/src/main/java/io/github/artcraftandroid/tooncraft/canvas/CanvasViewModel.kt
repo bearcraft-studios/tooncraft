@@ -312,12 +312,18 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         val resolver = app.contentResolver
         Thread {
+            // (a file already there may be the one picked: it stays unless something was written over it)
+            var written = false
             val failed = runCatching {
                 val from = file?.takeIf { it.exists() } ?: error("What was exported is no longer there. Export it again.")
                 val out = resolver.openOutputStream(uri, "wt") ?: error("the place picked can't be written")
+                written = true
                 out.use { o -> from.inputStream().use { exportCheckCopied(from.length().toULong(), it.copyTo(o).toULong()) } }
             }.exceptionOrNull()
-            if (failed != null) runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
+            if (failed != null) {
+                val empty = runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } }.getOrNull() == true
+                if (written || empty) runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
+            }
             post {
                 export.saving = false
                 if (failed == null) {
