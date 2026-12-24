@@ -8,7 +8,7 @@
 //! paints). Everything here is drawn by this code.
 
 use tooncraft_plugin::serde_json::{Value, json};
-use tooncraft_plugin::{Plugin, Result, brushes, commands, document, events, storage, ui};
+use tooncraft_plugin::{Plugin, Result, base64, brushes, call, commands, document, events, storage, ui};
 
 /// A stamp's picture's side, pixels, and how many samples a pixel takes each way.
 const SIDE: usize = 128;
@@ -233,7 +233,20 @@ fn collection() -> Vec<u8> {
 }
 
 impl Stamps {
-    /// The collection taken into the library: whether it went in (none with no project open yet).
+    /// The collection taken into the library as the plugin first runs: whether it is in (not with no
+    /// project open yet). The app takes it in and notes that it did in one call: turned off just
+    /// then, the plugin doesn't bring it again.
+    fn add_first(&self) -> bool {
+        let file = json!({ "name": "Stamps.tsbrushes", "data": base64::encode(&collection()), "once": IMPORTED });
+        let ok = call("brushes.import", &file).is_ok();
+        if ok {
+            // (an app that doesn't know `once` notes nothing itself)
+            let _ = storage::set(IMPORTED, json!(1));
+        }
+        ok
+    }
+
+    /// The collection taken into the library, again if it is there: whether it went in.
     fn add(&self) -> bool {
         let ok = brushes::import("Stamps.tsbrushes", &collection()).is_ok();
         if ok {
@@ -249,7 +262,7 @@ impl Plugin for Stamps {
         ui::menu_item("add", "Add the Stamp Brushes Again", "add", ui::Place::Card)?;
         // (drawn only with a project open: the library is the open session's)
         let open = document::info().map(|d| d.open).unwrap_or(false);
-        if storage::get(IMPORTED)?.is_none() && !(open && self.add()) {
+        if storage::get(IMPORTED)?.is_none() && !(open && self.add_first()) {
             // no project open yet: added as one opens
             events::subscribe(&[events::DOCUMENT_OPEN])?;
         }
@@ -263,7 +276,7 @@ impl Plugin for Stamps {
     }
 
     fn event(&mut self, event: &str, _fields: Value) {
-        if event == events::DOCUMENT_OPEN && storage::get(IMPORTED).ok().flatten().is_none() && self.add() {
+        if event == events::DOCUMENT_OPEN && storage::get(IMPORTED).ok().flatten().is_none() && self.add_first() {
             let _ = events::unsubscribe(&[events::DOCUMENT_OPEN]);
         }
     }

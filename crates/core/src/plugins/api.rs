@@ -197,6 +197,9 @@ pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
 
 /// Runs `method` with `args` for the plugin `state` is.
 pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
+    if method == "brushes.import" && arg(&args, "once").is_some() {
+        return import_once(state, args);
+    }
     // the methods on the project, answered by the app's side
     let app = state.shared.app.clone();
     let (shared, step) = state.parts();
@@ -1034,6 +1037,31 @@ pub(crate) fn set_kept_setting(
     let short = key.rsplit('.').next().unwrap_or_default().to_owned();
     kept.settings.insert(short, set.clone());
     kept.write(store, id).then_some(set)
+}
+
+/// `brushes.import` with `once`, a key of the plugin's storage: the brushes taken in unless that key
+/// is there, and the key kept, in one call. A plugin that imports and then notes it in a call of its
+/// own can be turned off between the two, and brings its brushes again at its next start.
+fn import_once(state: &mut HostState, mut args: Value) -> Answer {
+    // (one at a time: the copy of a plugin turned off may still be in here as the next one starts)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = super::host::locked(&ONE);
+    let key = text(&args, "once")?.to_owned();
+    // as the file has it: another copy may have noted it since this one started
+    let kept = Kept::read(state.shared.store.as_deref(), &state.shared.id).storage.get(&key).cloned();
+    if let Some(noted) = kept {
+        super::host::locked(&state.shared.kept).storage.insert(key, noted);
+        return Ok(json!({ "imported": false }));
+    }
+    if super::host::locked(&state.shared.kept).storage.contains_key(&key) {
+        return Ok(json!({ "imported": false }));
+    }
+    if let Some(args) = args.as_object_mut() {
+        args.remove("once");
+    }
+    let answer = call(state, "brushes.import", args)?;
+    storage_change(state, "storage.set", &json!({ "key": key, "value": 1 }))?;
+    Ok(answer)
 }
 
 fn storage_change(state: &HostState, method: &str, args: &Value) -> Answer {

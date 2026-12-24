@@ -860,6 +860,34 @@ fn a_plugin_takes_brushes_into_the_library_through_the_apps_own_import() {
     assert_eq!(session.shared.state.lock().editor.library().collections.len(), collections + 1);
     let refused = api::call(&mut state, "brushes.import", json!({ "name": "x.abr", "data": api::base64(b"nothing") }));
     assert_eq!(refused.unwrap_err().code, "refused");
+    // once: by the plugin, and by the copy of it started before the first had noted it
+    let copy = |of: &host::HostState| {
+        let was = &of.shared;
+        host::HostState::bare(host::HostShared::new(
+            was.id.clone(),
+            was.name.clone(),
+            was.version.clone(),
+            was.store.clone(),
+            was.plugins.clone(),
+            was.app.clone(),
+        ))
+    };
+    let mut early = copy(&state);
+    // (one that couldn't come in isn't noted)
+    let nothing = json!({ "name": "x.abr", "data": api::base64(b"nothing"), "once": "in" });
+    assert!(api::call(&mut state, "brushes.import", nothing).is_err());
+    let once = json!({ "name": "Dots.gbr", "data": api::base64(&gbr), "once": "in" });
+    let imported =
+        |state: &mut host::HostState| api::call(state, "brushes.import", once.clone()).unwrap()["imported"] == true;
+    assert_eq!([imported(&mut state), imported(&mut state), imported(&mut early)], [true, false, false]);
+    let mut late = copy(&state);
+    assert!(!imported(&mut late));
+    // (what the early copy stores next doesn't lose the note)
+    api::call(&mut early, "storage.set", json!({ "key": "other", "value": 2 })).unwrap();
+    assert!(!imported(&mut copy(&state)));
+    assert_eq!(session.shared.state.lock().editor.library().collections.len(), collections + 2);
+    let refused = api::call(&mut state, "brushes.import", json!({ "name": "x.abr", "data": api::base64(b"nothing") }));
+    assert_eq!(refused.unwrap_err().code, "refused");
     // a brush engine says the endings it reads
     assert!(
         api::call(&mut state, "brushes.engine", json!({ "id": "pens", "label": "Pens", "accepts": ["pens", ".PEN2"] }))

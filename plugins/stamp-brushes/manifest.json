@@ -1,7 +1,7 @@
 {
   "id": "io.github.artcraftandroid.stamp-brushes",
   "name": "Stamp Brushes",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "apps": {
     "tooncraft": "0.0.1"
   },

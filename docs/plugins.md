@@ -526,8 +526,9 @@ away.
 `brushes.import { name, data }` takes a brush file of a kind the app reads (its ending, in `name`,
 saying the kind: the app's own brush and collection files, and the common brush files of other
 painting apps) into the brush library as a collection, through the app's own import. A plugin can
-ship its brush files in `assets/` and import them on its first start (noting that it did in its
-storage).
+ship its brush files in `assets/` and import them on its first start: with `once`, a key of its
+storage, they come in only while that key isn't there, and the key is kept in the same call (`{
+imported }` says whether they did), so a plugin turned off just then never brings them twice.
 
 ### Brush engines
 
