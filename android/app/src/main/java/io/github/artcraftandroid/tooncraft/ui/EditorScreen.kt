@@ -211,7 +211,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     var helpOpen by remember { mutableStateOf(false) }
 
     // what shows open, told to the log (the core tells what changed); nothing once the editor goes
-    LaunchedEffect(popover, layersOpen, propertiesOpen, helpOpen, vm.settingsTab, vm.exporting, vm.clipLibrary, vm.helpPage, vm.helpAsking, vm.saveTrouble, vm.canvasTrouble, fullscreen) {
+    LaunchedEffect(popover, layersOpen, propertiesOpen, helpOpen, vm.settingsTab, vm.exporting, vm.clipLibrary, vm.helpPage, vm.helpAsking, vm.saveTrouble, vm.keptAside, vm.canvasTrouble, fullscreen) {
         s.interfaceShown(listOfNotNull(
             popover?.name,
             "layers panel".takeIf { layersOpen },
@@ -223,6 +223,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             vm.helpPage?.let { "help page $it" },
             "review question".takeIf { vm.helpAsking },
             "save trouble alert".takeIf { vm.saveTrouble != null },
+            "work set aside alert".takeIf { vm.keptAside != null },
             "canvas trouble alert".takeIf { vm.canvasTrouble != null },
             "full screen".takeIf { fullscreen },
         ))
@@ -365,6 +366,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             // saved and let go of (they were lost), and saves failed for as long as it lasted unsaid
             if (vm.leaving) LeavingBox(vm.leavingShown, s::leavingText)
             SaveTroubleAlert(vm, w, h)
+            KeptAsideAlert(vm, w, h)
             return@BoxWithConstraints
         }
         // the bars
@@ -572,6 +574,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (vm.leaving) LeavingBox(vm.leavingShown, s::leavingText)
         // a save that failed, told once; a leave's offers to leave without saving
         SaveTroubleAlert(vm, w, h)
+        KeptAsideAlert(vm, w, h)
         // no GPU device for the canvas, either way, told once
         vm.canvasTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.canvasTrouble = null } }
         // Share Log (the Help card's) couldn't make the log ready
@@ -1356,6 +1359,16 @@ private fun SaveTroubleAlert(vm: CanvasViewModel, w: Float, h: Float) {
     Alert(w, h, trouble.title, trouble.message, listOf("OK" to false) + listOfNotNull(trouble.leave?.let { it to true })) { picked ->
         vm.saveTrouble = null
         if (picked == 1) vm.leaveUnsaved()
+    }
+}
+
+/** Work found beside the project as it opened that isn't in it, told once; Recover makes it a project of its own. Nothing while there is none to tell. */
+@Composable
+private fun KeptAsideAlert(vm: CanvasViewModel, w: Float, h: Float) {
+    val told = vm.keptAside ?: return
+    Alert(w, h, told.title, told.message, listOf("OK" to false) + listOfNotNull(told.recover?.let { it to false })) { picked ->
+        vm.keptAside = null
+        if (picked == 1) vm.recoverAside()
     }
 }
 

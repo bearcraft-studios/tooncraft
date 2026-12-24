@@ -392,7 +392,8 @@ pub fn on_disk(path: &Path) -> u64 {
 
 /// The room the project file at `path` takes on the disk, with the changes kept beside it.
 pub fn project_on_disk(path: &Path) -> u64 {
-    on_disk(path) + on_disk(&tooncraft_engine::projfile::changes::beside(path))
+    use tooncraft_engine::projfile::changes::{before, beside};
+    on_disk(path) + on_disk(&beside(path)) + on_disk(&before(path))
 }
 
 /// What Convert Vector Groups to Vector Layers tells when it is done.

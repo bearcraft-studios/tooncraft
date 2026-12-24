@@ -24,6 +24,11 @@ const ENDING: Duration = Duration::from_millis(500);
 const AGAIN: Duration = Duration::from_millis(10);
 /// What the lock's file adds to the project's name.
 const LOCK: &str = ".open";
+/// What the file beside a project adds to its name while a window only finishes it (see [`Lent`]).
+const LENT: &str = ".finishing";
+/// How long such a window is waited for once it is asked for the project: it lets go between two
+/// blocks of a file, with the disk waited for.
+const GIVEN_BACK: Duration = Duration::from_secs(10);
 /// How deep folders are followed for a project open in them.
 const MOST_DEPTH: usize = 16;
 
@@ -57,6 +62,46 @@ pub(crate) fn lock_of(project: &Path) -> PathBuf {
     let mut name = project.as_os_str().to_owned();
     name.push(LOCK);
     PathBuf::from(name)
+}
+
+/// The file beside the project at `project` while a window only finishes it (see [`Lent`]).
+pub(crate) fn lent_of(project: &Path) -> PathBuf {
+    let mut name = project.as_os_str().to_owned();
+    name.push(LENT);
+    PathBuf::from(name)
+}
+
+/// A project a window holds only to finish its file, nobody working on it there (see
+/// [`crate::finishing`]): a file beside it says so. Another window that wants the project takes that
+/// file away, which asks this one to let go of it.
+#[derive(Debug)]
+pub(crate) struct Lent(Option<PathBuf>);
+
+impl Lent {
+    pub(crate) fn of(project: &Path) -> Lent {
+        let at = lent_of(&known_by(project));
+        // (with no such file nobody asks: the project is refused there until this is over)
+        Lent(std::fs::write(&at, b"").is_ok().then_some(at))
+    }
+
+    /// Another window wants the project.
+    pub(crate) fn wanted(&self) -> bool {
+        self.0.as_ref().is_some_and(|at| matches!(at.try_exists(), Ok(false)))
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        if let Some(at) = &self.0 {
+            let _ = std::fs::remove_file(at);
+        }
+    }
+}
+
+/// Asks the window that has the project known by `key` for it, if it only finishes its file: whether
+/// it will let go of it.
+fn ask_back(key: &Path) -> bool {
+    std::fs::remove_file(lent_of(key)).is_ok()
 }
 
 /// What is told of the project at `project`, open in another window: one line.
@@ -116,11 +161,35 @@ fn ask_waiting(lock: &Path) -> Asked {
 impl Hold {
     /// Holds the project at `project` for this app; refused while another window has it open. What
     /// this app still does with its file since it was left is called off first (see
-    /// [`crate::finishing`]).
+    /// [`crate::finishing`]), and another window that only finishes its file is asked for it.
     pub(crate) fn take(project: &Path) -> Result<Hold, FileError> {
         crate::finishing::let_go(project);
+        let hold = Hold::take_waiting(project)?;
+        // (begun on it between the two)
+        crate::finishing::let_go(project);
+        Ok(hold)
+    }
+
+    /// Holds the project at `project` when nobody has it, this app included.
+    pub(crate) fn take_if_free(project: &Path) -> Option<Hold> {
         let key = known_by(project);
-        let until = Instant::now() + ENDING;
+        let mut open = OPEN.lock();
+        if open.contains_key(&key) {
+            return None;
+        }
+        let lock = lock_of(&key);
+        let lock = match ask(&lock) {
+            Asked::Got(file) => Some((lock, file)),
+            Asked::Taken => return None,
+            Asked::None(_) => None,
+        };
+        open.insert(key.clone(), Open { holds: 1, lock });
+        Some(Hold(key))
+    }
+
+    fn take_waiting(project: &Path) -> Result<Hold, FileError> {
+        let key = known_by(project);
+        let mut until = Instant::now() + ENDING;
         loop {
             {
                 let mut open = OPEN.lock();
@@ -142,12 +211,21 @@ impl Hold {
                     return Ok(Hold(key));
                 }
             }
+            if ask_back(&key) {
+                until = Instant::now() + GIVEN_BACK;
+            }
             if Instant::now() >= until {
                 return Err(open_elsewhere(project));
             }
             std::thread::sleep(AGAIN);
         }
     }
+}
+
+/// Whether this app holds a project in the folder `root`, however deep.
+pub(crate) fn any_in(root: &Path) -> bool {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    OPEN.lock().keys().any(|k| k.starts_with(&root))
 }
 
 /// The project at `project`, open here, is about to be saved: where its lock's file is gone (its
@@ -180,18 +258,33 @@ impl Drop for Hold {
     }
 }
 
-/// The project at `project` is free for this window: refused if another has it open.
+/// The project at `project` is free for this window: refused if another has it open. One that only
+/// finishes its file is asked for the project, and waited for.
 pub(crate) fn free(project: &Path) -> Result<(), FileError> {
     let key = known_by(project);
     if OPEN.lock().contains_key(&key) {
         return Ok(());
     }
-    let taken = File::options()
-        .read(true)
-        .write(true)
-        .open(lock_of(&key))
-        .is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)));
-    if taken { Err(open_elsewhere(project)) } else { Ok(()) }
+    let taken = || {
+        File::options()
+            .read(true)
+            .write(true)
+            .open(lock_of(&key))
+            .is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+    };
+    if !taken() {
+        return Ok(());
+    }
+    if ask_back(&key) {
+        let until = Instant::now() + GIVEN_BACK;
+        while Instant::now() < until {
+            if !taken() {
+                return Ok(());
+            }
+            std::thread::sleep(AGAIN);
+        }
+    }
+    Err(open_elsewhere(project))
 }
 
 /// What is at `path` (a project, or a folder of them at any depth) is free for this window:

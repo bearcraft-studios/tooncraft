@@ -5226,3 +5226,51 @@ fn every_settings_name_and_segment_is_drawn_whole_on_phones_in_english_and_with_
     }
     drawn::longer(false);
 }
+
+/// Work found beside a project that isn't in it (here changes to another file) is told over the editor,
+/// once, and a tap on OK is all it takes.
+#[test]
+fn work_set_aside_is_told_once_over_the_editor() {
+    use tooncraft_engine::projfile::{self, EditState};
+    let dir = std::env::temp_dir().join(format!("tooncraft-told-aside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Rigs.tsproj");
+    let project = tooncraft_engine::project::Project::new("Rigs", 64, 64, 24);
+    std::fs::write(&path, projfile::write(&project, &EditState::default(), 0).unwrap()).unwrap();
+    std::fs::write(projfile::changes::beside(&path), b"to another file").unwrap();
+    let session = Session::new();
+    session.open_project(path.to_string_lossy().into_owned()).unwrap();
+
+    let ctx = context();
+    let mut state = UiState::default();
+    let (w, h) = (1440.0, 900.0);
+    frames(&ctx, (w, h), 2, |ui| ui::editor(ui, &session, &mut state));
+    let told = state.kept_aside.clone().unwrap();
+    assert!(told.message.contains("Rigs.tsproj.changes.aside") && told.recover.is_none(), "{told:?}");
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // (OK, found by where a tap answers it)
+    let mut y = h - 10.0;
+    while state.kept_aside.is_some() && y > 0.0 {
+        let at = egui::pos2(w / 2.0, y);
+        for e in [egui::Event::PointerMoved(at), button(at, true), button(at, false)] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+                time: Some(tick()),
+                events: vec![e],
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| ui::editor(ui, &session, &mut state)).textures_delta.clear();
+        }
+        y -= 12.0;
+    }
+    assert!(y > 0.0, "OK answers a tap");
+    frames(&ctx, (w, h), 3, |ui| ui::editor(ui, &session, &mut state));
+    assert!(state.kept_aside.is_none(), "told once");
+    let _ = std::fs::remove_dir_all(&dir);
+}

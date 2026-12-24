@@ -10,6 +10,7 @@ use tooncraft_engine::project::Project;
 use tooncraft_engine::projfile;
 
 use crate::FileError;
+use crate::put_aside::{Found, Why};
 
 /// How much a project holds, for the log and for [`refused`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,11 +138,19 @@ pub(crate) fn read_previous(
     let mut last = crate::changes::LastSave::of(path.to_path_buf());
     // (the changes beside the file are to that copy when the file that couldn't be read had only just
     // taken its place: they hold the work since, and are put into the file once the project is left)
-    if projfile::changes::standing(path) == projfile::changes::Standing::Goes
-        && let Ok(with) = crate::read_project_within(path, free)
+    if projfile::changes::in_two(path)
+        && let Ok(with) = crate::read_known_within(path, free)
     {
-        opened = with;
-        (last.changes, last.place) = (true, false);
+        if with.changes {
+            opened = with.opened;
+            (last.changes, last.place) = (true, false);
+        }
+        // (changes it can't be read with are put by, never put into the file: see `changes::tidy`)
+        (last.unread, last.before) = (with.unread, with.before);
+    }
+    // (with the last of them nothing is missing that was saved: nothing to tell)
+    if !last.changes || last.unread {
+        last.found = Some(Found { why: Why::Older, path: path.to_path_buf(), aside: None });
     }
     log::warn!(
         "the project file couldn't be read ({}); the copy kept at the save before opened in its place: {}",

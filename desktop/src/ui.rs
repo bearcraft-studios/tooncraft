@@ -230,6 +230,10 @@ pub struct UiState {
     pub backup_notice: Option<(String, f64, f32)>,
     /// The open project couldn't be saved: the alert the core gave, once a run of failures.
     pub save_trouble: Option<tooncraft_core::SaveTrouble>,
+    /// Work found beside the project that isn't in it: the alert the core gave, once; and the thread
+    /// making it a project of its own, which hands over the alert to show after.
+    pub kept_aside: Option<tooncraft_core::KeptAside>,
+    recovering: Option<std::sync::mpsc::Receiver<Option<tooncraft_core::KeptAside>>>,
     /// The Help card's Share Log was tapped: the app saves the log to send (`main`); and what to
     /// say when it couldn't.
     pub share_log: bool,
@@ -780,6 +784,9 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
             }
         }
     }
+    if state.save_trouble.is_none() {
+        kept_aside(ui, session, state, screen);
+    }
     if let Some(since) = state.leaving {
         crate::leaving::notice(ui, canvas, since, &session.leaving_text());
     }
@@ -877,6 +884,40 @@ fn crumb_rect(ui: &Ui, screen: Rect, path: tooncraft_core::SymbolPath) -> Crumb 
         vec2(layout.width, chrome::CRUMB_HEIGHT),
     );
     (r, layout, path)
+}
+
+/// Work the open found beside the project that isn't in it, told once; Recover makes it a project of its
+/// own on a thread of its own, and what came of that is told after.
+fn kept_aside(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState, screen: Rect) {
+    use std::sync::mpsc::TryRecvError;
+    match state.recovering.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
+        Some(Err(TryRecvError::Empty)) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(200)),
+        Some(over) => {
+            state.recovering = None;
+            state.kept_aside = over.ok().flatten();
+        }
+        None if state.kept_aside.is_none() => state.kept_aside = session.kept_aside(),
+        None => {}
+    }
+    let Some(told) = state.kept_aside.clone() else { return };
+    let mut buttons = vec![("OK", false)];
+    if let Some(recover) = &told.recover {
+        buttons.push((recover.as_str(), false));
+    }
+    let Some(picked) = crate::projects::top_alert(ui, screen, &told.title, &told.message, &buttons) else { return };
+    state.kept_aside = None;
+    if picked == 1 {
+        let (tell, over) = std::sync::mpsc::channel();
+        let session = Arc::clone(session);
+        let started = std::thread::Builder::new().name("recover".into()).spawn(move || {
+            let _ = tell.send(session.recover_aside());
+        });
+        if let Err(e) = started {
+            log::error!("no thread to recover the work on: {e}");
+        }
+        state.recovering = Some(over);
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The breadcrumb: the clip the open symbol was entered from, an arrow, the symbol's name; a

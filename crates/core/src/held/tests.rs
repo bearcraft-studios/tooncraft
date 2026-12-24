@@ -62,6 +62,33 @@ fn a_window_closing_is_waited_for() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A window that only finishes a project's file (it was left there, the app perhaps closed) is asked
+/// for the project and waited for, longer than one that has it open; one that has it open never is.
+#[test]
+fn a_window_that_only_finishes_a_project_is_asked_for_it() {
+    let dir = scratch("asked");
+    let walk = dir.join("Walk.tsproj");
+    for wants in [|p: &Path| Hold::take(p).map(|_| ()), |p: &Path| free(p), |p: &Path| all_free(p.parent().unwrap())] {
+        let (other, asked) = (open_in_another_window(&walk), lent_of(&walk));
+        std::fs::write(&asked, b"").unwrap();
+        let finishing = std::thread::spawn(move || {
+            while asked.exists() {
+                std::thread::sleep(AGAIN);
+            }
+            // (the disk waited for)
+            std::thread::sleep(ENDING * 2);
+            drop(other);
+        });
+        let got = wants(&walk);
+        assert!(got.is_ok(), "{got:?}");
+        finishing.join().unwrap();
+    }
+    let other = open_in_another_window(&walk);
+    assert!(Hold::take(&walk).is_err() && free(&walk).is_err());
+    drop(other);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Where no lock can be made (here the folder isn't there), a project opens as ever.
 #[test]
 fn a_project_opens_where_no_lock_can_be_made() {

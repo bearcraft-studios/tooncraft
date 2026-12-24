@@ -142,12 +142,13 @@ fn main() {
     let ran = event_loop.run_app(&mut app);
     // (the window goes first: nobody waits for the files of the projects left)
     app.screen = None;
-    tooncraft_core::finishing::app_ends();
     match ran {
-        // (the next run's log can tell the app closed as it should)
+        // (the next run's log can tell the app closed as it should: said before the files, which a
+        // big project takes a while to write, are waited for)
         Ok(()) => tooncraft_core::applog::log_app_closed(),
         Err(e) => log::error!("the window's event loop stopped: {e}"),
     }
+    tooncraft_core::finishing::app_ends();
 }
 
 /// The app's folder: the projects, the brushes, the settings and the log are in it.
@@ -334,6 +335,9 @@ impl App {
             Err(e) => {
                 log::error!("opening {path}: {e}");
                 self.projects.message = Some(format!("The project couldn't be opened: {e}"));
+                if let Some(library) = self.library.as_ref().filter(|_| self.showing_projects) {
+                    library.finish_leftovers();
+                }
                 false
             }
         }
@@ -459,6 +463,7 @@ impl App {
     fn show_projects(&mut self) {
         if let Some(library) = &self.library {
             library.closed();
+            library.finish_leftovers();
         }
         self.showing_projects = true;
         // plugins listening told the projects screen opened
@@ -823,6 +828,9 @@ impl ApplicationHandler for App {
         }
         self.screen = Some(screen);
         self.showing_projects = !first.is_some_and(|path| self.open(&path));
+        if let Some(library) = self.library.as_ref().filter(|_| self.showing_projects) {
+            library.finish_leftovers();
+        }
         if let Some(screen) = self.screen.as_ref() {
             screen.window.request_redraw();
         }

@@ -1695,9 +1695,10 @@ impl ProjectLibrary {
             let before = stamp(path);
             #[cfg(test)]
             tests::pause_at(path);
-            if let Err(e) = self.rewrite(path, &beside, |p| name.clone_into(&mut p.name)) {
-                break Err(e);
-            }
+            let left = match self.rewrite(path, &beside, |p| name.clone_into(&mut p.name)) {
+                Ok(left) => left,
+                Err(e) => break Err(e),
+            };
             let _st = self.inner.lock();
             // (saved meanwhile: what it holds now is what is renamed)
             if stamp(path) != before {
@@ -1716,10 +1717,11 @@ impl ProjectLibrary {
                     break Err(io(e, path));
                 }
                 crate::save_guard::move_previous(path, &to);
+                changes::move_asides(path, &to);
             }
             // (what changed since the file was written whole is in the new one; not before the old
             // one is gone, which is nothing without it)
-            changes::written_in(path);
+            changes::written_anew(path, &to, left);
             break Ok(to);
         };
         if placed.is_err() {
@@ -1730,11 +1732,12 @@ impl ProjectLibrary {
 
     /// The project at `path` read whole, `change` made to it, written to `to` (beside, then over)
     /// with the dates it had: when it was last opened and made stay as they were (as the file says,
-    /// else as its file's times say), so a rename moves it in no order.
-    fn rewrite(&self, path: &Path, to: &Path, change: impl FnOnce(&mut Project)) -> Result<(), FileError> {
+    /// else as its file's times say), so a rename moves it in no order. Whether changes beside it are
+    /// left out of it (see [`changes::read_to_write_anew`]).
+    fn rewrite(&self, path: &Path, to: &Path, change: impl FnOnce(&mut Project)) -> Result<bool, FileError> {
         let meta = std::fs::metadata(path).map_err(|e| io(e, path))?;
         let said = self.inner.lock().summary(path, &meta);
-        let mut opened = projfile::read_path(path)?;
+        let (mut opened, left) = changes::read_to_write_anew(path)?;
         change(&mut opened.project);
         let seconds = |t: std::io::Result<SystemTime>| millis(t).map(|ms| ms.div_euclid(1000));
         let file_time = seconds(meta.modified());
@@ -1744,7 +1747,8 @@ impl ProjectLibrary {
             opened.project.file.created = made.map(projfile::date);
         }
         let out = projfile::write(&opened.project, &opened.state, last_opened)?;
-        write_whole(to, &out).map_err(|e| io(e, to))
+        write_whole(to, &out).map_err(|e| io(e, to))?;
+        Ok(left)
     }
 
     /// A copy of the project at `path` in `dir`, made (and so opened) now. It is read and written
@@ -2123,6 +2127,15 @@ impl ProjectLibrary {
         st.settings.opening = Some(last);
         st.save_settings();
         Some(path.to_string_lossy().into_owned())
+    }
+
+    /// The projects screen shows, no project opening: a project that an app which ended in the middle
+    /// left in two files (what was saved last beside the rest) is made one whole file again, on a
+    /// thread of its own and after a while; called off at once as a project opens. The interface says
+    /// so each time the screen comes on.
+    pub fn finish_leftovers(&self) {
+        let root = self.inner.lock().root.clone();
+        crate::finishing::leftovers(root);
     }
 
     /// Why the project open when the app last closed wasn't opened again (told once).

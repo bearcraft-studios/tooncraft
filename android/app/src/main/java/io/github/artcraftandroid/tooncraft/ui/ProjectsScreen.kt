@@ -214,6 +214,9 @@ fun ProjectsScreen(vm: CanvasViewModel) {
     val context = LocalContext.current
     // plugins listening told the projects screen opened, each time it does
     LaunchedEffect(Unit) { vm.plugins.galleryOpened() }
+    // projects the system ended the app in the middle of are made one whole file again, a while after the
+    // screen comes on; the core calls it off as one opens (and here it is asked again if that one couldn't be)
+    LaunchedEffect(vm.opening) { if (!vm.opening) lib.finishLeftovers() }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.importFiles(context, uris)
     }

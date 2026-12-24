@@ -579,6 +579,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             opening = false
             if (e == null) {
                 showingProjects = false
+                keptAside = session.keptAside()
                 settleWhenShown()
             } else {
                 // never the app taken down by a file: what went wrong is told and logged, and the
@@ -705,6 +706,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The open project couldn't be saved: what the core says to tell, once a run of failures. */
     var saveTrouble by mutableStateOf<io.github.artcraftandroid.tooncraft.core.SaveTrouble?>(null)
+
+    /** Work found beside the project as it opened that isn't in it: what the core says to tell, once. */
+    var keptAside by mutableStateOf<io.github.artcraftandroid.tooncraft.core.KeptAside?>(null)
+
+    /** That work made a project of its own, on a thread of its own (a big project takes a while), and what came of it told. */
+    fun recoverAside() {
+        Thread({
+            val told = session.recoverAside()
+            main.post {
+                keptAside = told
+                changed()
+            }
+        }, "tooncraft-recover").start()
+    }
 
     /** A save of the open project failed (on the saver's thread): the alert, if the core says to tell it. */
     private fun saveFailed() {

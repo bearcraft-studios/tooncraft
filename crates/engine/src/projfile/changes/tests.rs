@@ -86,7 +86,7 @@ fn put_changes(file: &Prepared, origin: &Origin, path: &Path, place: bool) -> Ve
 /// The project at `path`, its changes with it, as one file's parts.
 fn together(path: &Path) -> (String, HashMap<String, Vec<u8>>) {
     let mut out = Vec::new();
-    assert!(write_together(path, &mut out, NOW, &mut |_| true).unwrap());
+    assert!(write_together(path, false, &mut out, NOW, &mut |_| true).unwrap());
     unpack(&out)
 }
 
@@ -144,7 +144,7 @@ fn a_save_writes_only_what_changed_and_both_files_together_are_the_whole_project
     let mut out = Vec::new();
     let mut last = 0.0;
     assert!(
-        write_together(&path, &mut out, NOW, &mut |f| {
+        write_together(&path, true, &mut out, NOW, &mut |f| {
             assert!(f >= last);
             last = f;
             true
@@ -210,7 +210,7 @@ fn changes_to_another_file_or_damaged_ones_are_never_laid_over_it() {
     bad[middle] ^= 0xFF;
     for bytes in [&bad[..], &changes[..changes.len() / 2], b""] {
         std::fs::write(beside(&path), bytes).unwrap();
-        assert_eq!(standing(&path), Standing::Strange);
+        assert_eq!(standing(&path), Standing::Damaged);
         let back = read_known(&path).unwrap();
         assert!(!back.changes);
         assert_eq!(back.opened.project.name, "Rigs");
@@ -232,7 +232,59 @@ fn changes_to_another_file_or_damaged_ones_are_never_laid_over_it() {
     // and the first back: theirs again
     std::fs::write(&path, was).unwrap();
     assert_eq!(peek_path(&path).unwrap().name, "Renamed");
-    assert!(write_together(&path, &mut Vec::new(), NOW, &mut |f| f < 0.5).is_err());
+    assert!(write_together(&path, true, &mut Vec::new(), NOW, &mut |f| f < 0.5).is_err());
+}
+
+/// The last changes damaged: the project is as the save before them left it, not as its file was last
+/// written whole (which can be hours of work before).
+#[test]
+fn the_changes_of_the_save_before_stand_in_for_last_ones_that_cannot_be_read() {
+    let dir = Folder::new("before");
+    let path = dir.file();
+    let mut p = project();
+    let state = EditState::default();
+    let (file, mut packs) = whole(&p, &state, &Packs::default());
+    let origin = put(&file, &path);
+    for (n, name) in ["First", "Second"].into_iter().enumerate() {
+        paint(&mut p, 0, n, 7 + n as u8);
+        p.name = name.to_owned();
+        let (file, made) = whole(&p, &state, &packs);
+        packs = made;
+        if n == 1 {
+            std::fs::rename(beside(&path), before(&path)).unwrap();
+        }
+        put_changes(&file, &origin, &path, false);
+    }
+    let last = std::fs::read(beside(&path)).unwrap();
+    let read = || {
+        let r = read_known(&path).unwrap();
+        assert_eq!(peek_path(&path).unwrap().name, r.opened.project.name);
+        (r.opened.project.name, r.changes, r.before, r.unread)
+    };
+    let to_one = |last_only| write_together(&path, last_only, &mut Vec::new(), NOW, &mut |_| true).unwrap();
+    assert_eq!(read(), ("Second".to_owned(), true, false, false));
+    // cut short, or nothing of it
+    for bytes in [&last[..last.len() / 2], b""] {
+        std::fs::write(beside(&path), bytes).unwrap();
+        assert_eq!(read(), ("First".to_owned(), true, true, true));
+        // (never put into the file in place of the last, unasked)
+        assert!(in_two(&path) && !work_beside(&path) && !to_one(true) && to_one(false));
+    }
+    // one byte of a picture: found out as all of it is read
+    let mut bad = last.clone();
+    let at = bad.len() * 3 / 4;
+    bad[at] ^= 0xFF;
+    std::fs::write(beside(&path), bad).unwrap();
+    let r = read_known(&path).unwrap();
+    assert_eq!((r.opened.project.name.as_str(), r.before, r.unread), ("First", true, true));
+    // gone (an app ended as a save put it in place): no save is missing that was over
+    std::fs::remove_file(beside(&path)).unwrap();
+    assert_eq!(read(), ("First".to_owned(), true, true, false));
+    assert!(in_two(&path) && work_beside(&path) && to_one(true));
+    // both damaged: the file as it is
+    std::fs::write(beside(&path), b"").unwrap();
+    std::fs::write(before(&path), b"").unwrap();
+    assert_eq!(read(), ("Rigs".to_owned(), false, false, false));
 }
 
 /// Thumbnails called off are left out of the file, never written as they were (read back, an old one

@@ -49,6 +49,7 @@ pub fn shown(state: &UiState, brush_editor: bool) -> Vec<String> {
         (state.effect_menu.is_some(), "effect menu"),
         (state.help.asking, "review question"),
         (state.save_trouble.is_some(), "save trouble alert"),
+        (state.kept_aside.is_some(), "work set aside alert"),
         (state.log_trouble.is_some(), "share log trouble alert"),
     ];
     open.extend(flags.iter().filter(|(on, _)| *on).map(|(_, name)| (*name).to_owned()));

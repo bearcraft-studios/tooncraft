@@ -5,10 +5,13 @@
 
 use std::path::{Path, PathBuf};
 
-use tooncraft_engine::projfile::changes::{Origin, Prepared, Standing, beside, standing, write_together};
+use tooncraft_engine::projfile::changes::{
+    Origin, Prepared, Standing, before, beside, in_two, standing_of, whole, write_together,
+};
 use tooncraft_engine::projfile::{self, Packs};
 
-use crate::{copy_whole_while, put_whole, save_guard, write_whole_with};
+use crate::put_aside::{self, Found, Why};
+use crate::{copy_whole_while, put_whole, save_guard, write_whole_keeping, write_whole_with};
 
 /// A project smaller than this is always written whole: that takes no time.
 const LEAST: u64 = 16 << 20;
@@ -41,10 +44,16 @@ pub(crate) struct LastSave {
     /// Changes are kept beside the file; and those are only to where the editor was.
     pub(crate) changes: bool,
     pub(crate) place: bool,
+    /// How the open read it, until [`tidy`] has seen to it: the last changes were left out, for they
+    /// can't be read; and those of the save before were read (see [`projfile::changes::Read`]).
+    pub(crate) unread: bool,
+    pub(crate) before: bool,
     /// How many clips the file has no thumbnail of that a save put off.
     pub(crate) owed: usize,
     /// When it was saved, seconds since 1970.
     pub(crate) at: i64,
+    /// What the open found beside the file that isn't in the project it opened, to be told.
+    pub(crate) found: Option<Found>,
     /// A file smaller than this is always written whole.
     least: u64,
 }
@@ -52,8 +61,19 @@ pub(crate) struct LastSave {
 impl LastSave {
     /// The file at `path`, nothing known of it.
     pub(crate) fn of(path: PathBuf) -> LastSave {
-        let packs = Packs::default();
-        LastSave { path, packs, origin: None, changes: false, place: true, owed: 0, at: 0, least: least() }
+        LastSave {
+            path,
+            packs: Packs::default(),
+            origin: None,
+            changes: false,
+            place: true,
+            unread: false,
+            before: false,
+            owed: 0,
+            at: 0,
+            found: None,
+            least: least(),
+        }
     }
 
     /// Puts `file` on the disk, whole or as what changed (`place`: only where the editor was did,
@@ -77,7 +97,10 @@ impl LastSave {
             .filter(|c| c.bytes() <= (all / 2).min(MOST));
         if let Some(changed) = small {
             let place = place && self.place;
-            write_whole_with(&beside(path), &mut |to| changed.write(to, place))?;
+            // (the changes of the save before stay beside these, by a new name alone: should these not
+            // be read some day, one save is lost and not all of them)
+            let kept = self.changes.then(|| before(path));
+            write_whole_keeping(&beside(path), kept.as_deref(), &mut |to| changed.write(to, place))?;
             let bytes = changed.bytes();
             self.changes = true;
             self.place = place;
@@ -94,11 +117,53 @@ impl LastSave {
     }
 }
 
-/// Where changes that don't go with the project file at `path` are put by.
-fn aside_of(path: &Path) -> PathBuf {
+/// Where changes that don't go with the project file at `path` are put by for the `n`th time (from 1).
+fn aside_of(path: &Path, n: u32) -> PathBuf {
     let mut name = beside(path).into_os_string();
     name.push(".aside");
+    if n > 1 {
+        name.push(format!(" {n}"));
+    }
     PathBuf::from(name)
+}
+
+/// The first of those names that is free: changes put by never take the place of others.
+fn free_aside(path: &Path) -> std::io::Result<PathBuf> {
+    (1..10_000)
+        .map(|n| aside_of(path, n))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .ok_or_else(|| std::io::Error::other("no free name to put the changes by under"))
+}
+
+/// All that was put by of the project file at `path`.
+fn asides(path: &Path) -> Vec<PathBuf> {
+    let first = aside_of(path, 1);
+    let (Some(dir), Some(name)) = (path.parent(), first.file_name().map(|n| n.to_string_lossy().into_owned())) else {
+        return Vec::new();
+    };
+    let ours = |found: &str| {
+        let rest = found.strip_prefix(&name);
+        rest.is_some_and(|r| r.is_empty() || r.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok()))
+    };
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| ours(&e.file_name().to_string_lossy()))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}
+
+/// What was put by of the project file at `from`, now at `to`, follows it.
+pub(crate) fn move_asides(from: &Path, to: &Path) {
+    for aside in asides(from) {
+        if let Err(e) = free_aside(to).and_then(|to| std::fs::rename(&aside, to)) {
+            log::warn!("changes put by stay under the project's old name: {:?}", e.kind());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -115,17 +180,19 @@ thread_local! {
     pub(crate) static AFTER_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// What a kill left beside the project file at `path`, just opened by this window, seen to: files
+/// What a kill left beside the project file `last` knows, just opened by this window, seen to: files
 /// half written, and changes that were written into the file already, go; changes that go with
-/// another file than this are put by, never thrown away. `laid`: the open read the project with
-/// the changes beside it, which so go with it: they are not judged a second time (a file that for a
-/// moment couldn't be opened then had them put by, and the project opened without them the next
-/// time).
+/// another file than this, or can't be read, are put by, never thrown away, for the person to be told
+/// of ([`LastSave::found`]). Changes the open read the project with ([`LastSave::changes`]) so go with
+/// it: they are not judged a second time (a file that for a moment couldn't be opened then had them put
+/// by, and the project opened without them the next time). Those of the save before take the place of
+/// last ones that can't be read, or aren't there (an app ended as a save put them in place).
 ///
 /// Refused when changes lie beside the file that go with it, or that can't be looked at, and the
-/// open read none (their file couldn't be opened for a moment): the project is never opened without
-/// them, its next save would write over them. The open reads it again.
-pub(crate) fn tidy(path: &Path, laid: bool) -> std::io::Result<()> {
+/// open read none (their file couldn't be opened for a moment), and when any can't be put by: the
+/// project is never opened without them, its next save would write over them. The open reads it again.
+pub(crate) fn tidy(last: &mut LastSave) -> std::io::Result<()> {
+    let path = &last.path;
     #[cfg(test)]
     if let Some(then) = AFTER_READ.with(std::cell::RefCell::take) {
         then();
@@ -135,35 +202,61 @@ pub(crate) fn tidy(path: &Path, laid: bool) -> std::io::Result<()> {
         half.push(".saving");
         let _ = std::fs::remove_file(half);
     }
-    if laid {
+    let _ = std::fs::remove_file(crate::held::lent_of(path));
+    if last.unread {
+        log::warn!("the last changes beside the project's file can't be read: the project opened without them");
+        let unread = if beside(path).exists() { beside(path) } else { before(path) };
+        let aside = put_by(path, &unread)?;
+        put_aside::note(&mut last.found, Why::Unreadable, path, aside);
+        last.unread = false;
+    }
+    if last.before {
+        std::fs::rename(before(path), beside(path))?;
+        last.before = false;
+    }
+    if last.changes {
         return Ok(());
     }
-    #[cfg(test)]
-    let stands = STANDS_HERE.with(std::cell::Cell::get).unwrap_or_else(|| standing(path));
-    #[cfg(not(test))]
-    let stands = standing(path);
-    match stands {
-        Standing::None if !beside(path).exists() => {}
-        Standing::None | Standing::Goes => {
-            return Err(std::io::Error::other("the changes kept beside the project's file couldn't be read"));
+    for changes in [beside(path), before(path)] {
+        #[cfg(test)]
+        let stands = STANDS_HERE.with(std::cell::Cell::get).unwrap_or_else(|| standing_of(path, &changes));
+        #[cfg(not(test))]
+        let stands = standing_of(path, &changes);
+        let why = match stands {
+            Standing::None if !changes.exists() => continue,
+            Standing::None | Standing::Goes => {
+                return Err(std::io::Error::other("the changes kept beside the project's file couldn't be read"));
+            }
+            Standing::Taken => {
+                written_in(path);
+                break;
+            }
+            Standing::Strange => Why::Replaced,
+            Standing::Damaged => Why::Unreadable,
+        };
+        log::warn!("the changes beside the project's file aren't to that file, or can't be read: put by ({why:?})");
+        let aside = put_by(path, &changes)?;
+        // (those of the save before hold nothing that these don't)
+        if whole(&aside) {
+            let _ = std::fs::remove_file(before(path));
         }
-        Standing::Taken => written_in(path),
-        Standing::Strange => {
-            log::warn!("the changes beside the project's file aren't to that file: put by");
-            put_by(path);
-        }
+        put_aside::note(&mut last.found, why, path, aside);
     }
     Ok(())
 }
 
-/// The changes beside the project file at `path` put by: they aren't part of the project, and are
-/// never thrown away.
-fn put_by(path: &Path) {
-    let _ = std::fs::rename(beside(path), aside_of(path));
+/// The changes at `changes`, beside the project file at `path`, put by, and where: they aren't part of
+/// the project, and are never thrown away.
+fn put_by(path: &Path, changes: &Path) -> std::io::Result<PathBuf> {
+    let aside = free_aside(path)?;
+    std::fs::rename(changes, &aside)?;
+    Ok(aside)
 }
 
-/// The changes beside the project file at `path` go: the file was written whole with them in it.
+/// The changes beside the project file at `path` go: the file was written whole with them in it. (Those
+/// of the save before first: alone there they would pass for the last.)
 pub(crate) fn written_in(path: &Path) {
+    let _ = std::fs::remove_file(before(path));
     let _ = std::fs::remove_file(beside(path));
 }
 
@@ -171,21 +264,30 @@ pub(crate) fn written_in(path: &Path) {
 /// place, or it was taken away.
 pub(crate) fn forget(path: &Path) {
     written_in(path);
-    let _ = std::fs::remove_file(aside_of(path));
+    for aside in asides(path) {
+        let _ = std::fs::remove_file(aside);
+    }
+    let _ = std::fs::remove_file(crate::held::lent_of(path));
 }
 
 /// The project file at `from` given the name `to`, the changes beside it with it: whatever ends the
 /// app meanwhile, they lie beside it under the one name or the other. The copy kept of it from the
-/// save before follows it: left behind it stayed for good, and would open in place of the next
-/// project given that name, should that one's file not read.
+/// save before follows it, and what was put by: left behind it stayed for good, and would open in
+/// place of the next project given that name, should that one's file not read.
 pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     renamed(from, to)?;
+    let _ = std::fs::rename(before(from), before(to));
     save_guard::move_previous(from, to);
+    move_asides(from, to);
     Ok(())
 }
 
 fn renamed(from: &Path, to: &Path) -> std::io::Result<()> {
     let (had, goes) = (beside(from), beside(to));
+    // (those of the save before alone there are the last: see [`tidy`])
+    if !had.is_file() && before(from).is_file() {
+        std::fs::rename(before(from), &had)?;
+    }
     if !had.is_file() {
         return std::fs::rename(from, to);
     }
@@ -203,6 +305,41 @@ fn renamed(from: &Path, to: &Path) -> std::io::Result<()> {
     moved
 }
 
+/// Reads the project at `path` to write it anew under another name: what it is, and whether the last
+/// changes beside its file aren't in that (they are another file's, or can't be read: see
+/// [`written_anew`]). Refused when they are its own and weren't read (their file couldn't be opened for
+/// a moment): it would be written without them, and they taken away.
+pub(crate) fn read_to_write_anew(path: &Path) -> Result<(projfile::Opened, bool), crate::FileError> {
+    let read = projfile::changes::read_known(path)?;
+    let left = match standing_of(path, &beside(path)) {
+        _ if read.unread => true,
+        _ if read.changes || !beside(path).exists() => false,
+        Standing::Taken => false,
+        Standing::Strange | Standing::Damaged => true,
+        Standing::None | Standing::Goes => {
+            return Err(crate::FileError::Io { reason: "the changes beside its file couldn't be read".to_owned() });
+        }
+    };
+    Ok((read.opened, left))
+}
+
+/// The project that was at `path` was written anew at `to`: the changes that were beside it go, for they
+/// are in it; those that aren't (`left`) follow it, and are put by, and told of, as it next opens
+/// ([`tidy`]).
+pub(crate) fn written_anew(path: &Path, to: &Path, left: bool) {
+    if !left {
+        return written_in(path);
+    }
+    for (from, to) in [(beside(path), beside(to)), (before(path), before(to))] {
+        if from != to && from.exists() {
+            // (one that can't follow stays where it is)
+            if let Err(e) = std::fs::rename(&from, to) {
+                log::warn!("changes that couldn't be read stay under the project's old name: {:?}", e.kind());
+            }
+        }
+    }
+}
+
 /// When the project at `path` (its file's facts `meta`) was last written, in nanoseconds since 1970,
 /// and how many bytes it takes: its file and the changes beside it.
 pub(crate) fn stamp(path: &Path, meta: &std::fs::Metadata) -> (u128, u64) {
@@ -211,7 +348,7 @@ pub(crate) fn stamp(path: &Path, meta: &std::fs::Metadata) -> (u128, u64) {
         (at.map_or(0, |d| d.as_nanos()), m.len())
     };
     let (at, len) = of(meta);
-    match std::fs::metadata(beside(path)) {
+    match std::fs::metadata(beside(path)).or_else(|_| std::fs::metadata(before(path))) {
         Ok(changes) => {
             let (then, more) = of(&changes);
             (at.max(then), len + more)
@@ -223,12 +360,12 @@ pub(crate) fn stamp(path: &Path, meta: &std::fs::Metadata) -> (u128, u64) {
 /// Copies the project file `from` to `to` as [`copy_whole_while`] does, the changes kept beside it
 /// put in: `to` is the project as last saved. (Any other file is copied as it is.)
 pub fn copy_project_while(from: &Path, to: &Path, mut go_on: impl FnMut(f32) -> bool) -> std::io::Result<bool> {
-    if standing(from) == Standing::Goes {
+    if in_two(from) {
         let mut together = false;
         let made = put_whole(to, |half| {
             let mut out = crate::Beside::new(half, true)?;
             let mut off = false;
-            let written = write_together(from, &mut out, crate::unix_now(), &mut |f| {
+            let written = write_together(from, false, &mut out, crate::unix_now(), &mut |f| {
                 off = !go_on(f);
                 !off
             });
@@ -272,25 +409,32 @@ pub(crate) fn fold(path: &Path, go_on: &dyn Fn() -> bool) -> std::io::Result<()>
     if !go_on() {
         return Err(off());
     }
+    let saved = std::fs::metadata(beside(path)).or_else(|_| std::fs::metadata(before(path))).and_then(|m| m.modified());
     let mut together = false;
     write_whole_with(path, &mut |to| {
-        together = write_together(path, to, crate::unix_now(), &mut |_| go_on())?;
+        together = write_together(path, true, to, crate::unix_now(), &mut |_| go_on())?;
         // (none to put in: the file stays the one it is)
         if together { Ok(()) } else { Err(off()) }
-    })
+    })?;
+    let _ = std::fs::remove_file(before(path));
+    // (the file is from when the work was saved: put together a day later, it isn't changed then)
+    if let Ok(saved) = saved {
+        let _ = std::fs::File::options().write(true).open(path).and_then(|f| f.set_modified(saved));
+    }
+    Ok(())
 }
 
 /// The project at `path` read to be opened (see [`crate::read_project_within`]), and what the next
 /// save of it starts from.
 pub(crate) fn known(path: &Path, read: projfile::changes::Read) -> (projfile::Opened, LastSave) {
-    if read.unread {
-        log::warn!(
-            "the project couldn't be read with the changes beside its file: opened from the file alone, they are put by"
-        );
-        put_by(path);
-    }
-    let last =
-        LastSave { origin: read.origin, changes: read.changes, place: read.place, ..LastSave::of(path.to_path_buf()) };
+    let last = LastSave {
+        origin: read.origin,
+        changes: read.changes,
+        place: read.place,
+        unread: read.unread,
+        before: read.before,
+        ..LastSave::of(path.to_path_buf())
+    };
     (read.opened, last)
 }
 

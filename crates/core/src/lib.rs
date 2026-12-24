@@ -79,6 +79,7 @@ pub mod plugins;
 pub mod projects;
 mod projects_import;
 pub mod psd_import;
+mod put_aside;
 pub mod quick_guides;
 mod rasterize_job;
 mod reorder_api;
@@ -214,6 +215,7 @@ pub use projects_import::{
     LIBRARY_WORK_SHEET_DELAY, LibraryWork, OPENING, ProjectsImportReport, library_work_sheet_delay, library_work_title,
     opening_title,
 };
+pub use put_aside::KeptAside;
 pub use quick_guides::{GuideShape, QuickGuide, QuickGuideView};
 pub use reorder_api::{ListLooks, list_looks, scenes_card};
 pub use selection_api::{
@@ -952,23 +954,36 @@ pub(crate) fn write_whole_with(
     path: &std::path::Path,
     write: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    write_whole_keeping(path, None, write)
+}
+
+/// As [`write_whole_with`], the file that was at `path` kept as `kept`: moved there once the disk holds
+/// the new one whole, just before that takes its place. (An app ended between the two leaves the one
+/// kept.)
+pub(crate) fn write_whole_keeping(
+    path: &std::path::Path,
+    kept: Option<&std::path::Path>,
+    write: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".saving");
-    write_through(&std::path::PathBuf::from(beside), path, true, write)
+    write_through(&std::path::PathBuf::from(beside), path, kept, true, write)
 }
 
 /// Writes `bytes` to `path` through the file `beside` (a name of the caller's own), as
 /// [`write_whole`] does but without waiting for the disk to hold it (for files written many at a
 /// time, or a cache). A write that fails (the disk full) leaves nothing behind either.
 pub(crate) fn write_beside(beside: &std::path::Path, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_through(beside, path, false, &mut |to| to.write_all(bytes))
+    write_through(beside, path, None, false, &mut |to| to.write_all(bytes))
 }
 
-/// Has `write` write a file at `beside`, then moves it over `path` (`sync`: once the disk holds it). A
-/// write that fails leaves nothing behind: never part of a file taking room the disk hasn't got.
+/// Has `write` write a file at `beside`, then moves it over `path` (`sync`: once the disk holds it), what
+/// was there moved to `kept` first where one is named. A write that fails leaves nothing behind: never
+/// part of a file taking room the disk hasn't got.
 fn write_through(
     beside: &std::path::Path,
     path: &std::path::Path,
+    kept: Option<&std::path::Path>,
     sync: bool,
     write: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
@@ -977,7 +992,13 @@ fn write_through(
     let written = Beside::new(beside, sync).and_then(|mut to| {
         write(&mut to)?;
         to.done()?;
-        std::fs::rename(beside, path)
+        // (one that can't be moved is written over, as ever)
+        let kept = kept.filter(|kept| std::fs::rename(path, kept).is_ok());
+        std::fs::rename(beside, path).inspect_err(|_| {
+            if let Some(kept) = kept {
+                let _ = std::fs::rename(kept, path);
+            }
+        })
     });
     // (as an app killed in mid-write leaves it: part of the file beside, the file as it was)
     #[cfg(test)]
@@ -1365,6 +1386,15 @@ pub(crate) fn read_project_within(at: &std::path::Path, free: Option<u64>) -> Re
 
 /// As [`read_project_within`], with what the next save of the file starts from.
 fn read_known_within(at: &std::path::Path, free: Option<u64>) -> Result<projfile::changes::Read, FileError> {
+    within_free(at, free, || projfile::changes::read_known(at))
+}
+
+/// `read` done with the project file at `at` within the memory free (see [`read_project_within`]).
+pub(crate) fn within_free<T>(
+    at: &std::path::Path,
+    free: Option<u64>,
+    read: impl FnOnce() -> Result<T, projfile::Error>,
+) -> Result<T, FileError> {
     let len = std::fs::metadata(at).map_or(0, |m| m.len());
     if let Some(free) = free
         && len > free / OPEN_SHARE
@@ -1375,7 +1405,7 @@ fn read_known_within(at: &std::path::Path, free: Option<u64>) -> Result<projfile
     }
     let limit = tooncraft_engine::memory::heap().zip(free).map(|(h, f)| h + f / OPEN_HEAP_SHARE.1 * OPEN_HEAP_SHARE.0);
     tooncraft_engine::memory::set_heap_limit(limit);
-    let read = projfile::changes::read_known(at).map_err(FileError::from);
+    let read = read().map_err(FileError::from);
     tooncraft_engine::memory::set_heap_limit(None);
     read
 }
@@ -1551,6 +1581,8 @@ pub(crate) struct State {
     pub(crate) transform_probe: Option<(usize, usize, tooncraft_engine::transform::Transform)>,
     /// Saves failing, to tell the user once.
     pub(crate) save_watch: SaveWatch,
+    /// What the open project's open found beside its file that isn't in it, and whether it was told.
+    pub(crate) found: Option<(put_aside::Found, bool)>,
     /// No GPU device made for the canvas, to tell the user once (Android).
     pub(crate) canvas_watch: canvas_trouble::CanvasWatch,
     /// How often the system has said it is short of memory: the render thread lets go of what the
@@ -1918,8 +1950,9 @@ impl Session {
 
     /// Opens what was read, from a file if it came from one (saving goes back there).
     fn open_read(&self, opened: projfile::Opened, file: Option<(changes::LastSave, held::Hold)>) -> OpenedProject {
-        let (last, hold) = file.unzip();
+        let (mut last, hold) = file.unzip();
         let file = last.as_ref().map(|l| l.path.clone());
+        let found = last.as_mut().and_then(|l| l.found.take());
         // (a save under way ends first; none begins until the project is there)
         let mut saving = self.shared.saving.lock();
         *saving = last;
@@ -1962,6 +1995,7 @@ impl Session {
             }
             st.file = file;
             st.hold = hold;
+            st.found = found.map(|found| (found, false));
             let (clip, gate) = (st.editor.clip().map(|c| c.id), st.backup_gate(false));
             st.backup.open(opened.state.minutes_open, now, clip, gate);
         });
@@ -2802,6 +2836,7 @@ impl Session {
             guides: quick_guides::Guides::default(),
             transform_probe: None,
             save_watch: SaveWatch::default(),
+            found: None,
             canvas_watch: canvas_trouble::CanvasWatch::default(),
             gpu_trims: 0,
             interface_factor: 1.0,
@@ -4129,7 +4164,7 @@ impl Session {
             let len = std::fs::metadata(at).map_or(0, |m| m.len());
             let free = self.memory_free();
             // (a project left a moment ago whose thumbnails are still drawn takes memory)
-            finishing::draw_no_more();
+            finishing::project_opens();
             held::Hold::take(at).and_then(|hold| {
                 // a file that can't be read: the copy kept from the save before opens in its place
                 let read = || {
@@ -4140,9 +4175,11 @@ impl Session {
                 let mut opened = read()?;
                 // changes beside the file that the read never saw (their file couldn't be opened for a
                 // moment): read once more, and never opened without them
-                if changes::tidy(at, opened.1.changes).is_err() {
+                if changes::tidy(&mut opened.1).is_err() {
+                    let found = opened.1.found.take();
                     opened = read()?;
-                    changes::tidy(at, opened.1.changes)
+                    opened.1.found = opened.1.found.or(found);
+                    changes::tidy(&mut opened.1)
                         .map_err(|e| FileError::Io { reason: format!("{}: {e}", at.display()) })?;
                 }
                 Ok((opened.0, Some((opened.1, hold)), usize::try_from(len).unwrap_or(usize::MAX)))
