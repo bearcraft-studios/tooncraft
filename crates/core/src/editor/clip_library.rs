@@ -1416,4 +1416,33 @@ mod tests {
         e.set_library_search("midd");
         assert_eq!(listed(&e), named(&[("Middle", FOLDER)]));
     }
+
+    /// Naming the project, a clip, a video or a sound is no undo step, so no step undone or done
+    /// again takes the name back with it.
+    #[test]
+    fn names_given_stay_when_a_step_from_before_them_is_undone_and_done_again() {
+        use tooncraft_engine::audio::{Sound, SoundType};
+        let mut e = editor();
+        let id = e.project.symbols[0].clip.id;
+        let beat = e.project.new_id();
+        e.project.sounds.push(Sound::new(beat, "Beat", SoundType::Wav, vec![0; 8]));
+        let movie = e.project.add_video("Movie", std::sync::Arc::new(vec![1, 2, 3]), (8, 6), 12.0, 1.0).unwrap();
+        assert!(e.add_layer());
+        let rows = e.clip().unwrap().layers.len();
+        assert!(e.rename_clip(id, "Walk"));
+        assert!(e.rename_clip(beat, "Steps"));
+        assert!(e.rename_clip(movie, "Street"));
+        e.set_project_name("Film".to_owned());
+        let names = |e: &Editor| {
+            let sound = e.project.sounds.iter().find(|s| s.id == beat).unwrap().name.clone();
+            let video = e.project.video(movie).unwrap().name.clone();
+            [e.project.name.clone(), e.project.symbol(id).unwrap().clip.name.clone(), sound, video]
+        };
+        let given = ["Film", "Walk", "Steps", "Street"];
+        // the row added before they were named goes, and comes back
+        assert!(e.undo());
+        assert_eq!((e.clip().unwrap().layers.len(), names(&e)), (rows - 1, given.map(str::to_owned)));
+        assert!(e.redo());
+        assert_eq!((e.clip().unwrap().layers.len(), names(&e)), (rows, given.map(str::to_owned)));
+    }
 }

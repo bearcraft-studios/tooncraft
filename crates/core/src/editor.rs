@@ -438,6 +438,50 @@ struct Snapshot {
 /// Keyframe mode's rows and keys selected at a moment (by what each is).
 type KeysThen = keys::KeyPick;
 
+/// The names that are no undo steps, as they are at a moment: the project's (Info's Name) and each
+/// symbol clip's, video's and sound's (the Library's Rename), by what they name.
+struct Names {
+    project: String,
+    clips: Vec<(Id, String)>,
+    videos: Vec<(Id, String)>,
+    sounds: Vec<(Id, String)>,
+}
+
+impl Names {
+    fn of(p: &Project) -> Names {
+        Names {
+            project: p.name.clone(),
+            clips: p.symbols.iter().map(|s| (s.clip.id, s.clip.name.clone())).collect(),
+            videos: p.videos.iter().map(|v| (v.id, v.name.clone())).collect(),
+            sounds: p.sounds.iter().map(|s| (s.id, s.name.clone())).collect(),
+        }
+    }
+
+    /// Gives `p` (the project an undo step brings back) these names, where it holds what they
+    /// name. A clip is reached to be changed only when its name differs (the others stay shared
+    /// with the step).
+    fn keep(&self, p: &mut Project) {
+        p.name.clone_from(&self.project);
+        for (id, name) in &self.clips {
+            if p.symbol(*id).is_some_and(|s| s.clip.name != *name)
+                && let Some(s) = p.symbol_mut(*id)
+            {
+                s.clip.name.clone_from(name);
+            }
+        }
+        for (id, name) in &self.videos {
+            if let Some(v) = p.videos.iter_mut().find(|v| v.id == *id) {
+                v.name.clone_from(name);
+            }
+        }
+        for (id, name) in &self.sounds {
+            if let Some(s) = p.sounds.iter_mut().find(|s| s.id == *id) {
+                s.name.clone_from(name);
+            }
+        }
+    }
+}
+
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
 enum Painter {
     Paint(Box<StrokePaint>),
@@ -1673,6 +1717,8 @@ impl Editor {
         let foldings = self.foldings();
         // the guides are no step either: they stay as they are
         let guides = self.project.guides.take();
+        // nor is a name given (Info's Name, the Library's Rename): each stays as it is
+        let names = Names::of(&self.project);
         // sounds decoded since keep their samples
         let decoded = std::mem::take(&mut self.project.sounds);
         // where the open canvas had its top left (a crop undone or redone moves it)
@@ -1681,6 +1727,7 @@ impl Editor {
         self.project = s.project;
         self.project.guides = guides;
         sound::carry_decoded(&decoded, &mut self.project.sounds);
+        names.keep(&mut self.project);
         self.refold(&foldings);
         // a step taken in another scene takes that scene's own back with it (each scene's own
         // goes by the scene, wherever it is in the list)
