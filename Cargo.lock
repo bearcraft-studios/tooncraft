@@ -3781,6 +3781,7 @@ dependencies = [
  "pollster",
  "quote",
  "raw-window-handle",
+ "same-file",
  "serde",
  "serde_json",
  "syn 2.0.119",

@@ -135,6 +135,10 @@ pub const DELETE_TEXTURES_MESSAGE: &str =
 
 /// Takes pictures `ids` out of the brush folder `dir`: their files and their lines in its list.
 fn drop_textures(dir: &std::path::Path, ids: &[String]) -> std::io::Result<()> {
+    crate::held::shared(dir, || drop_textures_held(dir, ids))
+}
+
+fn drop_textures_held(dir: &std::path::Path, ids: &[String]) -> std::io::Result<()> {
     let folder = dir.join(TEXTURES);
     let list_path = folder.join(TEXTURE_LIST);
     let Some(list) = std::fs::read(&list_path)
@@ -207,6 +211,11 @@ fn take_in_textures(dir: Option<&std::path::Path>, pictures: &[pack::PackTexture
 }
 
 fn keep_textures(dir: &std::path::Path, pictures: &[&pack::PackTexture]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    crate::held::shared(dir, || keep_textures_held(dir, pictures))
+}
+
+fn keep_textures_held(dir: &std::path::Path, pictures: &[&pack::PackTexture]) -> std::io::Result<()> {
     let folder = dir.join(TEXTURES);
     std::fs::create_dir_all(&folder)?;
     let list_path = folder.join(TEXTURE_LIST);
@@ -702,12 +711,16 @@ pub(crate) fn keep_library(st: &mut State) {
         return;
     }
     let Some(dir) = st.brush_dir.clone() else { return };
-    if let Err(e) = st.editor.library().save(&dir) {
-        log::warn!("keeping the brushes in {}: {e}", dir.display());
-    }
-    // the brush engines' data no brush names any more let go of
-    if let Some(plugins) = &st.plugins {
-        plugins.engines.forget_unused(&dir, st.editor.library());
+    match st.editor.library().keep(&dir, &st.brushes_kept) {
+        Ok(there) => {
+            st.brushes_kept = st.editor.library().clone();
+            // the brush engines' data no brush names any more let go of (another window's brushes
+            // counted, and none while some can't be read)
+            if let (Some(plugins), Some(there)) = (&st.plugins, there) {
+                plugins.engines.forget_unused(&dir, &there);
+            }
+        }
+        Err(e) => log::warn!("keeping the brushes in {}: {e}", dir.display()),
     }
     let held = serde_json::json!({"v": 1, "held": st.editor.held_brushes()});
     if let Err(e) = crate::write_whole(&dir.join("held.json"), held.to_string().as_bytes()) {
@@ -841,7 +854,7 @@ impl Session {
         let (library, earlier) = BrushLibrary::load_kept(&dir);
         // a library an earlier version kept is written back whole at once, brought up to the stock
         // sets (its brushes and the tools' choices kept)
-        if earlier && let Err(e) = library.save(&dir) {
+        if earlier && let Err(e) = crate::held::shared(&dir, || library.save(&dir)) {
             log::warn!("keeping the brushes brought up to the stock sets in {}: {e}", dir.display());
         }
         crate::brushes::tell_missing_pictures(&library);
@@ -852,6 +865,7 @@ impl Session {
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
         let pictures = self.with(|st| {
+            st.brushes_kept = library.clone();
             st.editor.set_library(library, &held);
             // the brush engines' data is kept beside the library
             if let Some(plugins) = &st.plugins {

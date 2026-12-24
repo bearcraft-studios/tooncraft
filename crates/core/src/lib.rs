@@ -49,6 +49,7 @@ mod gpu_keep;
 mod gradient_api;
 mod grid_api;
 mod guides_api;
+mod held;
 pub mod help;
 mod hierarchy_api;
 pub mod icons;
@@ -856,6 +857,8 @@ pub enum FileError {
     Io { reason: String },
     /// The device hasn't the memory free that the project takes.
     NotEnoughMemory { reason: String },
+    /// Another window of the app has the project open (`reason` the line to tell).
+    OpenElsewhere { reason: String },
 }
 
 impl std::fmt::Display for FileError {
@@ -864,7 +867,7 @@ impl std::fmt::Display for FileError {
             FileError::NotAProject { reason } => write!(f, "not a project: {reason}"),
             FileError::Unsupported { reason } => write!(f, "made by a newer version: {reason}"),
             FileError::Damaged { reason } => write!(f, "damaged: {reason}"),
-            FileError::Io { reason } => write!(f, "{reason}"),
+            FileError::Io { reason } | FileError::OpenElsewhere { reason } => write!(f, "{reason}"),
             FileError::NotEnoughMemory { reason } => write!(f, "not enough memory: {reason}"),
         }
     }
@@ -1382,12 +1385,17 @@ pub(crate) struct State {
     /// The project file the open project was opened from, and the project as it was last read or
     /// saved there (to save only what changed).
     file: Option<std::path::PathBuf>,
+    /// That file held against the app's other windows, for as long as it is saved to.
+    hold: Option<held::Hold>,
     saved: Option<(Project, EditState)>,
     /// Settings Info's Storage Usage and Cache Usage as last measured on the disk (with the
     /// session let go of: see [`Session::settings_measure`]).
     pub(crate) info_sizes: Option<settings_api::InfoSizes>,
     /// The folder the brush library is kept in.
     pub(crate) brush_dir: Option<std::path::PathBuf>,
+    /// The brush library as last read or kept there: what this window changed since is what it
+    /// writes (another window may keep its brushes there too).
+    pub(crate) brushes_kept: brushes::BrushLibrary,
     /// The folder imported fonts are kept in.
     pub(crate) font_dir: Option<std::path::PathBuf>,
     /// The colour picker's palettes and page, and where they are kept.
@@ -1796,7 +1804,8 @@ impl Session {
     }
 
     /// Opens what was read, from the file at `file` if it came from one (saving goes back there).
-    fn open_read(&self, opened: projfile::Opened, file: Option<std::path::PathBuf>) -> OpenedProject {
+    fn open_read(&self, opened: projfile::Opened, file: Option<(std::path::PathBuf, held::Hold)>) -> OpenedProject {
+        let (file, hold) = file.unzip();
         let report = OpenedProject {
             name: opened.project.name.clone(),
             scenes: u32::try_from(opened.project.scenes.len()).unwrap_or(u32::MAX),
@@ -1835,6 +1844,7 @@ impl Session {
                 st.autosave.open(now, revision);
             }
             st.file = file;
+            st.hold = hold;
             let (clip, gate) = (st.editor.clip().map(|c| c.id), st.backup_gate(false));
             st.backup.open(opened.state.minutes_open, now, clip, gate);
         });
@@ -1877,6 +1887,7 @@ fn let_go_of_file(st: &mut State) {
         plugins.closed(&st.editor.project.file.project);
     }
     st.file = None;
+    st.hold = None;
     st.saved = None;
     st.backup.close();
     st.autosave.close();
@@ -2589,9 +2600,11 @@ impl Session {
             lost_seen: tooncraft_engine::raster::stored_lost(),
             opens: 0,
             file: None,
+            hold: None,
             saved: None,
             info_sizes: None,
             brush_dir: None,
+            brushes_kept: brushes::BrushLibrary { collections: Vec::new() },
             font_dir: None,
             picker: colour_api::Picker::default(),
             settings_dir: None,
@@ -3939,7 +3952,8 @@ impl Session {
     }
 
     /// Opens the project file (or unpacked project folder) at `path`, as [`Session::open_project_file`].
-    /// [`Session::save`] then saves it back to that file.
+    /// [`Session::save`] then saves it back to that file. A file another window of the app has open is
+    /// refused; from here on until the project is left this window has it.
     pub fn open_project(&self, path: String) -> Result<OpenedProject, FileError> {
         let started = Instant::now();
         let at = std::path::Path::new(&path);
@@ -3952,13 +3966,19 @@ impl Session {
         } else {
             let len = std::fs::metadata(at).map_or(0, |m| m.len());
             let free = self.memory_free();
-            // a file that can't be read: the copy kept from the save before opens in its place
-            read_project_within(at, free)
-                .or_else(|e| save_guard::read_previous(at, &e, free).ok_or(e))
-                .map(|opened| (opened, Some(at.to_path_buf()), usize::try_from(len).unwrap_or(usize::MAX)))
+            held::Hold::take(at).and_then(|hold| {
+                // a file that can't be read: the copy kept from the save before opens in its place
+                read_project_within(at, free)
+                    .or_else(|e| save_guard::read_previous(at, &e, free).ok_or(e))
+                    .map(|opened| (opened, Some((at.to_path_buf(), hold)), usize::try_from(len).unwrap_or(usize::MAX)))
+            })
         };
         let (opened, file, bytes) = read.inspect_err(|e| {
-            let why = applog::work::hidden(&e.to_string(), &path);
+            // (which project another window has open is the person's own to know)
+            let why = match e {
+                FileError::OpenElsewhere { .. } => "it is open in another window".to_owned(),
+                _ => applog::work::hidden(&e.to_string(), &path),
+            };
             applog::work::told(
                 "open",
                 true,
@@ -4096,6 +4116,15 @@ impl Session {
         if had {
             log::warn!("the project was left without saving: it stays as it was last saved");
         }
+    }
+
+    /// The app ends, the open project saved: its file is let go of, for the app's other windows (the
+    /// lock beside it taken away), and nothing here saves over it any more.
+    pub fn app_ends(&self) {
+        self.with(|st| {
+            st.file = None;
+            st.hold = None;
+        });
     }
 
     /// What to tell the user when the open project couldn't be saved: once at the first failure

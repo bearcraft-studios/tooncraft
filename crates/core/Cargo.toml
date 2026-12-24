@@ -21,6 +21,7 @@ tooncraft-gpu = { workspace = true }
 pollster = { workspace = true }
 log = { workspace = true }
 parking_lot = { workspace = true }
+same-file = { workspace = true }
 serde_json = { workspace = true }
 # plugins' generated app methods: their arguments read and their answers written as JSON
 serde = "1"

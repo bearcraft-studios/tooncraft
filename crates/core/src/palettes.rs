@@ -269,16 +269,23 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Reads the palette folder `dir`: our palettes when nothing is kept there yet (or the library
-/// file can't be read); palettes the library names but whose files are gone are skipped, and ours
+/// Reads the palette folder `dir`: our palettes when nothing is kept there yet; the palettes there
+/// are files of when the library file can't be read; palettes the library names but whose files are gone are skipped, and ours
 /// are always there (as they were, at the end, when missing).
 pub fn load(dir: &Path) -> Kept {
     let recent = read_json(&dir.join(file_name(RECENT_ID))).as_ref().and_then(palette::read).map(|p| p.swatches());
     let tab = read_json(&dir.join(PICKER_FILE))
         .and_then(|v| v.get("tab").and_then(Value::as_str).and_then(ColourTab::from_key));
-    let Some(lib) = read_json(&dir.join(LIBRARY_FILE)).as_ref().and_then(palette::read_library) else {
+    let list = read_json(&dir.join(LIBRARY_FILE)).as_ref().and_then(palette::read_library);
+    // the library file lost: every palette there is a file of
+    let there = if list.is_none() { files_there(dir) } else { Vec::new() };
+    if list.is_none() && there.is_empty() {
         return Kept { library: PaletteLibrary::default(), recent, tab };
-    };
+    }
+    let lib = list.unwrap_or_else(|| {
+        log::warn!("the palettes' list can't be read: made again from the {} palettes there", there.len());
+        palette::LibraryFile { palettes: there, ..palette::LibraryFile::default() }
+    });
     let defaults = default_palettes();
     let palettes: Vec<Palette> = lib
         .palettes
@@ -313,9 +320,33 @@ fn write_json(dir: &Path, name: &str, v: &Value) -> std::io::Result<()> {
     crate::write_whole(&dir.join(name), &bytes)
 }
 
-/// Writes the library file.
+/// The palettes there are files of in `dir` (the recent colours aside), by id, in order.
+fn files_there(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".palette").map(str::to_owned))
+        .filter(|id| !id.starts_with('.') && id != RECENT_ID)
+        .collect();
+    out.sort();
+    out
+}
+
+/// Writes the library file. A palette it named that `lib` doesn't know but whose file is there (one
+/// deleted has its file taken away first) is another window's, or couldn't be read: it stays named.
 pub fn save_library(dir: &Path, lib: &PaletteLibrary) -> std::io::Result<()> {
-    write_json(dir, LIBRARY_FILE, &palette::write_library(&lib.library_file()))
+    std::fs::create_dir_all(dir)?;
+    crate::held::shared(dir, || {
+        let mut file = lib.library_file();
+        let there = read_json(&dir.join(LIBRARY_FILE)).as_ref().and_then(palette::read_library);
+        let named = there.map_or_else(|| files_there(dir), |l| l.palettes);
+        let known: std::collections::HashSet<String> = lib.palettes.iter().map(|p| file_name(&p.id)).collect();
+        // (new palettes go in at the top)
+        let another = |id: &String| !known.contains(&file_name(id)) && dir.join(file_name(id)).is_file();
+        file.palettes.splice(0..0, named.into_iter().filter(another));
+        write_json(dir, LIBRARY_FILE, &palette::write_library(&file))
+    })
 }
 
 /// Writes palette `p`'s file.
@@ -450,6 +481,35 @@ mod tests {
         assert_eq!(share_file_name("A/B: c"), "A_B_ c.palette");
         assert_eq!(share_file_name("  "), "Palette.palette");
         assert!(delete_message("Sky").contains("\u{201C}Sky\u{201D}"));
+    }
+
+    /// Two windows keep their palettes in the same folder: one made in each is there, one deleted
+    /// is gone. A list that can't be read is made again from the palettes there.
+    #[test]
+    fn a_palette_made_in_another_window_stays_and_a_lost_list_is_made_again() {
+        let dir = temp_dir("windows");
+        save_all(&dir, &PaletteLibrary::default()).unwrap();
+        let (mut one, mut other) = (load(&dir).library, load(&dir).library);
+        let add = |lib: &mut PaletteLibrary, name: &str| {
+            let i = lib.add();
+            lib.rename(i, name);
+            save_palette(&dir, &lib.palettes[i]).unwrap();
+            save_library(&dir, lib).unwrap();
+            i
+        };
+        add(&mut one, "One");
+        let i = add(&mut other, "Other");
+        assert_eq!(names(&load(&dir).library)[..2], ["One", "Other"]);
+        let gone = other.delete(i).unwrap();
+        remove_palette(&dir, &gone.id).unwrap();
+        save_library(&dir, &other).unwrap();
+        assert_eq!(names(&load(&dir).library)[..2], ["One", "Basic"]);
+        std::fs::write(dir.join(LIBRARY_FILE), b"{cut").unwrap();
+        assert!(names(&load(&dir).library).contains(&"One"));
+        // (this window never knew of it)
+        save_library(&dir, &other).unwrap();
+        assert!(names(&load(&dir).library).contains(&"One"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

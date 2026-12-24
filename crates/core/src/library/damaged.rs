@@ -105,6 +105,8 @@ impl Inner {
     /// late or later; the file to open, or the alert's title.
     fn restore(&mut self, id: &str) -> Result<String, &'static str> {
         let path = self.path_of(id).ok_or(NO_BACKUP)?;
+        // (another window has it open: its next save puts it right, and would go over this)
+        let _held = crate::held::Hold::take(&path).map_err(|_| NOT_RESTORED)?;
         let damaged = std::fs::read(&path).unwrap_or_default();
         let uuid = projfile::folder_uuid(&damaged);
         // the copy kept beside the file, when it reads and is this project's (a file damaged at

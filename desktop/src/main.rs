@@ -665,6 +665,9 @@ impl ApplicationHandler for App {
         {
             log::error!("saving the project as the app ends: {e}");
         }
+        if let Some(session) = &self.session {
+            session.app_ends();
+        }
         // (nor is a copy left half made)
         copy_out::end_all(copy_out::LONGEST);
         // the plugins stopped, as the app closes as it should (safe mode's note cleared)

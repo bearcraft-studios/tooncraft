@@ -23,7 +23,7 @@ use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, MAX_FPS, MAX_SIDE, MI
 use tooncraft_engine::projfile::{self, EditState, Summary};
 use tooncraft_engine::psdfile::build::Progress;
 
-use crate::{FileError, Thumbnail, unix_now_ms, write_whole};
+use crate::{FileError, Thumbnail, held, unix_now_ms, write_whole};
 
 mod damaged;
 pub use damaged::{DamagedMenu, DamagedPlace, RestoreOutcome, damaged_notice_seconds, damaged_popover_place};
@@ -132,6 +132,10 @@ pub enum TapOutcome {
     /// Open the project file at `path` in the editor.
     OpenProject {
         path: String,
+    },
+    /// The project is open in another window of the app: `told` says so, and nothing opens.
+    OpenElsewhere {
+        told: String,
     },
     /// The folder is open now.
     OpenedFolder,
@@ -788,6 +792,15 @@ impl Inner {
         self.selected.clear();
     }
 
+    /// What picking project `id` comes to: the project to open in the editor, or that another
+    /// window has it open.
+    fn picked(&mut self, id: &str) -> TapOutcome {
+        if let Some(Err(e)) = self.path_of(id).map(|p| held::free(&p)) {
+            return TapOutcome::OpenElsewhere { told: e.to_string() };
+        }
+        self.opened(id).map_or(TapOutcome::Nothing, |path| TapOutcome::OpenProject { path })
+    }
+
     /// Remembers `id` as the project open in the editor, opened now (first under Last Modified).
     fn opened(&mut self, id: &str) -> Option<String> {
         let now = self.stamp();
@@ -874,7 +887,8 @@ impl Inner {
 
     /// Moves the items `ids` into the folder `into` (its names from the library's folder): each
     /// keeps its file name (made its own beside what is there). Skipped: what is there already, a
-    /// folder into itself or into what it holds, what isn't there. How many moved.
+    /// folder into itself or into what it holds, what isn't there, what another window has open. How
+    /// many moved.
     fn move_into(&mut self, ids: &[String], into: &[String]) -> Result<usize, FileError> {
         let dest = into.iter().fold(self.root.clone(), |p, n| p.join(n));
         let mut moved = 0;
@@ -886,6 +900,10 @@ impl Inner {
                 continue;
             }
             let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Err(e) = held::all_free(&path) {
+                first_error.get_or_insert(e);
+                continue;
+            }
             let to = if meta.is_dir() {
                 unused(&dest, &file, None, None)
             } else {
@@ -1242,10 +1260,7 @@ impl ProjectLibrary {
                 st.search.clear();
                 TapOutcome::OpenedFolder
             }
-            ItemKind::Project => match st.opened(&id) {
-                Some(path) => TapOutcome::OpenProject { path },
-                None => TapOutcome::Nothing,
-            },
+            ItemKind::Project => st.picked(&id),
             ItemKind::Damaged => TapOutcome::DamagedMenu,
         }
     }
@@ -1294,7 +1309,7 @@ impl ProjectLibrary {
             ItemKind::Project => {
                 let id = one.id.clone();
                 st.leave_select_mode();
-                st.opened(&id).map_or(TapOutcome::Nothing, |path| TapOutcome::OpenProject { path })
+                st.picked(&id)
             }
             ItemKind::Damaged => TapOutcome::DamagedMenu,
             ItemKind::Folder => TapOutcome::Nothing,
@@ -1322,6 +1337,10 @@ impl ProjectLibrary {
         if name.is_empty() {
             return Ok(id);
         }
+        // never under another window that has it open (it would save the project back under its old
+        // name), nor opened by one meanwhile
+        held::all_free(&path)?;
+        let _held = meta.is_file().then(|| held::Hold::take(&path)).transpose()?;
         let to = if meta.is_dir() {
             if path.file_name().is_some_and(|n| n.to_string_lossy() == name.as_str()) {
                 return Ok(id);
@@ -1410,8 +1429,9 @@ impl ProjectLibrary {
         Some(DeletePrompt { title, message: message.to_owned(), ids: picked.iter().map(|i| i.id.clone()).collect() })
     }
 
-    /// The alert's Delete: the items `ids` (and all a folder holds) go for good. Deleting the demo
-    /// project keeps it from coming back.
+    /// The alert's Delete: the items `ids` (and all a folder holds) go for good, but not a project
+    /// another window has open (nor a folder it is in). Deleting the demo project keeps it from
+    /// coming back.
     pub fn delete_items(&self, ids: Vec<String>) -> Result<(), FileError> {
         let mut first_error = None;
         for id in ids {
@@ -1419,6 +1439,15 @@ impl ProjectLibrary {
             if !path.exists() {
                 continue;
             }
+            // never one another window has open (it stays), nor opened by one meanwhile
+            let held = held::all_free(&path).and_then(|()| path.is_file().then(|| held::Hold::take(&path)).transpose());
+            let _held = match held {
+                Ok(held) => held,
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                    continue;
+                }
+            };
             // taken away with the library let go of (a folder of big projects takes a while, and
             // the screen lists the projects meanwhile)
             #[cfg(test)]
@@ -1853,6 +1882,8 @@ impl ProjectLibrary {
         };
         let named = name.unwrap_or(summary.name);
         std::fs::create_dir_all(&dir).map_err(|e| io(e, &dir))?;
+        // (never over a project another window has open)
+        let _held = replaced.as_ref().map(|old| held::Hold::take(&old.path)).transpose()?;
         let to = match &replaced {
             // in its place, under its file's name
             Some(old) => old.path.clone(),
@@ -1876,10 +1907,16 @@ impl ProjectLibrary {
     /// The project open in the editor when the app last closed, if it is still there: the app
     /// opens it again. Not one whose open never showed its first frame (the app went away while
     /// opening it, frozen or crashed by it): the projects screen shows instead, and
-    /// [`ProjectLibrary::reopen_notice`] says why.
+    /// [`ProjectLibrary::reopen_notice`] says why. Nor one another window has open.
     pub fn reopen(&self) -> Option<String> {
         let mut st = self.inner.lock();
         let last = st.settings.last.clone()?;
+        // another window of the app has it open: this one starts on the projects screen (that window's
+        // open may not be over yet: nothing went wrong with it)
+        if st.path_of(&last).is_some_and(|p| held::free(&p).is_err()) {
+            st.settings.opening = None;
+            return None;
+        }
         if st.settings.opening.as_deref() == Some(last.as_str()) {
             log::warn!("{last:?} isn't opened again: the app went away while it was opening");
             st.settings.last = None;
@@ -1994,6 +2031,17 @@ impl ProjectLibrary {
     pub fn drag_drop(&self, target: DropTarget) -> Result<DropOutcome, FileError> {
         let mut st = self.inner.lock();
         let Some(drag) = st.drag.take() else { return Ok(DropOutcome::Nothing) };
+        // nothing moves with a project another window has open among it (what was checked stays so)
+        let target_project = match &target {
+            DropTarget::Item { id } => st.path_of(id).filter(|p| p.is_file()),
+            _ => None,
+        };
+        let going: Vec<PathBuf> = drag.ids.iter().filter_map(|id| st.path_of(id)).chain(target_project).collect();
+        if let Some(e) = going.iter().find_map(|p| held::all_free(p).err()) {
+            st.selecting = true;
+            st.selected = drag.checked;
+            return Err(e);
+        }
         let open = st.folder.clone();
         let items = st.items();
         let outcome = match &target {
@@ -2272,6 +2320,60 @@ mod tests {
         fn with_inner_move(&self, ids: &[String], into: &[String]) -> usize {
             self.inner.lock().move_into(ids, into).unwrap()
         }
+    }
+
+    /// A project another window has open: this one starts on the projects screen (its open there not
+    /// over yet is no crash to tell of), says so in one line when it is picked, and never renames,
+    /// moves, deletes or replaces it, nor the folder it is in.
+    #[test]
+    fn a_project_open_in_another_window_is_said_so_and_left_alone() {
+        let dir = Scratch::new("elsewhere");
+        let first = dir.library();
+        first.create(config("Run", 64, 48, 24)).unwrap();
+        let walk = PathBuf::from(first.create(config("Walk", 64, 48, 24)).unwrap());
+        let whole = std::fs::read(&walk).unwrap();
+        let other = held::tests::open_in_another_window(&walk);
+
+        let l = dir.library();
+        assert_eq!((l.reopen(), l.reopen_notice()), (None, None));
+        let id = "Walk.tsproj".to_owned();
+        let told = TapOutcome::OpenElsewhere { told: "\u{201c}Walk\u{201d} is open in another window.".into() };
+        assert_eq!(l.tap(id.clone()), told);
+        l.long_press(id.clone());
+        assert_eq!(l.edit_selected(), told);
+        l.set_selecting(false);
+        let refused = |r: Result<(), FileError>| assert!(matches!(r, Err(FileError::OpenElsewhere { .. })), "{r:?}");
+        refused(l.rename(id.clone(), "Stroll".into()).map(|_| ()));
+        let shots = l.add_folder().unwrap();
+        for target in [DropTarget::Item { id: shots.clone() }, DropTarget::Item { id: "Run.tsproj".into() }] {
+            assert!(l.drag_start(id.clone(), 0.0));
+            refused(l.drag_drop(target).map(|_| ()));
+        }
+        // nor one dropped onto it (it would go into a folder with it)
+        l.set_selecting(false);
+        assert!(l.drag_start("Run.tsproj".into(), 0.0));
+        refused(l.drag_drop(DropTarget::Item { id: id.clone() }).map(|_| ()));
+        l.set_selecting(false);
+        let document = l.documents().into_iter().find(|d| d.path == walk).unwrap().document;
+        refused(l.bring_in(&whole, &Placing::Replace(document), None).map(|_| ()));
+        // of two, the one that is free goes
+        refused(l.delete_items(vec![id.clone(), "Run.tsproj".into()]));
+        assert!(!dir.0.join("Run.tsproj").exists());
+        assert_eq!(std::fs::read(&walk).unwrap(), whole);
+        drop(other);
+
+        // let go of there: it is this window's to open and move again
+        assert!(l.drag_start(id, 0.0));
+        assert_eq!(l.drag_drop(DropTarget::Item { id: shots.clone() }).unwrap(), DropOutcome::Moved);
+        let inside = dir.0.join(&shots).join("Walk.tsproj");
+        let other = held::tests::open_in_another_window(&inside);
+        refused(l.rename(shots.clone(), "Shots".into()).map(|_| ()));
+        refused(l.delete_items(vec![shots.clone()]));
+        assert_eq!(std::fs::read(&inside).unwrap(), whole);
+        drop(other);
+        let shots = l.rename(shots, "Shots".into()).unwrap();
+        assert!(matches!(l.tap(shots), TapOutcome::OpenedFolder));
+        assert!(matches!(l.tap("Shots/Walk.tsproj".into()), TapOutcome::OpenProject { .. }));
     }
 
     #[test]

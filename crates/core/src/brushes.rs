@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use tooncraft_engine::brush::textures::{self, TextureKind};
-use tooncraft_engine::brush::{BrushMode, BrushSettings, file, pack};
+use tooncraft_engine::brush::{BrushMode, BrushSettings, pack};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
 use tooncraft_engine::raster::Raster;
 
 use crate::icons::Icon;
 
+mod kept;
 mod legacy;
 
 /// A collection: its id, name, icon and brushes in order.
@@ -250,9 +251,9 @@ impl BrushLibrary {
     }
 
     /// The library as kept in `dir`: `library.json` lists the collections' ids, each collection
-    /// is `<id>.tsbrushes` listing its brushes' ids, each brush `<id>.tsbrush`. A brush or
-    /// collection that can't be read keeps our default (or is left out); with no list the
-    /// defaults stand. A library an earlier version kept is brought up to the stock sets (see
+    /// is `<id>.tsbrushes` listing its brushes' ids, each brush `<id>.tsbrush`. A brush that can't
+    /// be read keeps our default (or is left out, its file staying); a list or a collection that
+    /// can't be is made again from the files there are; with nothing kept the defaults stand. A library an earlier version kept is brought up to the stock sets (see
     /// [`BrushLibrary::load_kept`]).
     pub fn load(dir: &Path) -> BrushLibrary {
         BrushLibrary::load_kept(dir).0
@@ -266,51 +267,8 @@ impl BrushLibrary {
     /// it was. Every brush keeps its id, its changes and its place for the tools holding it. The
     /// caller writes such a library back whole ([`BrushLibrary::save`]).
     pub fn load_kept(dir: &Path) -> (BrushLibrary, bool) {
-        let read = |name: String| -> Option<serde_json::Value> {
-            let bytes = std::fs::read(dir.join(name)).ok()?;
-            serde_json::from_slice(&bytes).ok()
-        };
-        let Some(list) = read("library.json".into()) else { return (BrushLibrary::defaults(), false) };
-        let earlier = list.get("v").and_then(serde_json::Value::as_i64).unwrap_or(1) < LIBRARY_VERSION;
-        let ids: Vec<String> = list
-            .get("collections")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
-        // the collections the app ships, by id: the stock sets and Legacy now, and those our brushes
-        // from before shipped in
-        let known = |id: &str| DEFAULTS.collections.iter().chain(LEGACY_GROUPS.iter()).find(|d| d.id == id);
-        let mut collections = Vec::new();
-        for id in ids {
-            let Some(c) = read(file_name(&id, "tsbrushes")).as_ref().and_then(file::read_collection) else {
-                if let Some(d) = known(&id) {
-                    collections.push(d.clone());
-                }
-                continue;
-            };
-            let shipped = known(&id);
-            let brushes = c
-                .brushes
-                .iter()
-                .filter_map(|bid| {
-                    read(file_name(bid, "tsbrush")).as_ref().and_then(file::read).or_else(|| BrushLibrary::factory(bid))
-                })
-                .collect();
-            collections.push(Collection {
-                id: c.id.clone(),
-                name: if c.name.is_empty() { shipped.map(|d| d.name.clone()).unwrap_or_default() } else { c.name },
-                icon: shipped.map_or(USER_COLLECTION_ICON, |d| d.icon),
-                brushes,
-            });
-        }
-        if collections.is_empty() {
-            return (BrushLibrary::defaults(), earlier);
-        }
-        let mut lib = BrushLibrary { collections };
-        if earlier {
-            lib.join_stock_sets();
-        }
-        (lib, earlier)
+        let there = kept::Folder::read(dir);
+        (there.library, there.earlier)
     }
 
     /// Brings a library an earlier version kept up to the stock sets (see
@@ -347,39 +305,12 @@ impl BrushLibrary {
         }
     }
 
-    /// Keeps the library in `dir` (made if missing), each file written beside and moved over: the
-    /// brushes and collections first, the list naming them last (so a library cut short keeps its
-    /// last whole list, whose files are all still there), then the files nothing names any more go.
+    /// Keeps the library in `dir` (made if missing) in place of what the folder holds, files that
+    /// can't be read aside (see [`BrushLibrary::keep`], which leaves in what another window added).
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        for c in &self.collections {
-            for b in &c.brushes {
-                write_json(dir, &file_name(&b.id, "tsbrush"), &file::write(b))?;
-            }
-            let entry = file::CollectionFile {
-                id: c.id.clone(),
-                name: c.name.clone(),
-                brushes: c.brushes.iter().map(|b| b.id.clone()).collect(),
-            };
-            write_json(dir, &file_name(&c.id, "tsbrushes"), &file::write_collection(&entry))?;
-        }
-        let ids: Vec<&str> = self.collections.iter().map(|c| c.id.as_str()).collect();
-        write_json(dir, "library.json", &serde_json::json!({"v": LIBRARY_VERSION, "collections": ids}))?;
-        // the files of brushes and collections no longer in the library go (only ours, here)
-        let kept: std::collections::HashSet<String> = self
-            .collections
-            .iter()
-            .map(|c| file_name(&c.id, "tsbrushes"))
-            .chain(self.collections.iter().flat_map(|c| c.brushes.iter().map(|b| file_name(&b.id, "tsbrush"))))
-            .collect();
-        for entry in std::fs::read_dir(dir)?.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let ours = name.ends_with(".tsbrush") || name.ends_with(".tsbrushes");
-            if ours && !name.starts_with('.') && !kept.contains(&name) && entry.path().is_file() {
-                std::fs::remove_file(entry.path())?;
-            }
-        }
-        Ok(())
+        let there = kept::Folder::read(dir);
+        there.put(dir, self, &there.library)
     }
 }
 

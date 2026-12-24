@@ -199,6 +199,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         when (outcome) {
             is io.github.artcraftandroid.tooncraft.core.TapOutcome.OpenProject -> open(outcome.path)
             is io.github.artcraftandroid.tooncraft.core.TapOutcome.DamagedMenu -> damaged = picture
+            is io.github.artcraftandroid.tooncraft.core.TapOutcome.OpenElsewhere -> message = outcome.told
             else -> {}
         }
         changed()

@@ -1,3 +1,5 @@
+use tooncraft_engine::brush::file;
+
 use super::*;
 
 fn temp(name: &str) -> PathBuf {
@@ -326,4 +328,92 @@ fn a_library_with_missing_pictures_tells_the_log_which_brushes() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     let said = format!("brushes whose picture is missing, a plain one in its place: 2 ({})", names.join(", "));
     assert!(lines[0].contains(&said), "{}", lines[0]);
+}
+
+fn made(lib: &mut BrushLibrary, name: &str) -> String {
+    lib.new_brush(0);
+    lib.rename_brush(0, 0, name);
+    lib.get(0, 0).unwrap().id.clone()
+}
+
+/// Two windows keep their brushes in one folder: each writes what changed in it alone. A brush
+/// made in one is still there after the other keeps its own, what either deleted is gone, what
+/// either renamed is renamed.
+#[test]
+fn a_brush_made_in_another_window_stays_as_this_one_keeps_its_own() {
+    let dir = temp("windows");
+    let mut start = BrushLibrary::defaults();
+    let both = made(&mut start, "Both");
+    let unwanted = made(&mut start, "Unwanted");
+    start.save(&dir).unwrap();
+    let (mut one, mut other) = (BrushLibrary::load(&dir), BrushLibrary::load(&dir));
+
+    let ink = made(&mut one, "Ink");
+    one.new_collection();
+    one.rename_collection(0, "Mine");
+    let washes = made(&mut one, "Wash");
+    one.keep(&dir, &start).unwrap();
+    // (the second window knows of none of it)
+    let chalk = made(&mut other, "Chalk");
+    let (c, i) = other.find(&unwanted).unwrap();
+    assert!(other.delete_brush(c, i));
+    let (c, i) = other.find(&both).unwrap();
+    assert!(other.rename_brush(c, i, "Of Both"));
+    let there = other.keep(&dir, &start).unwrap().unwrap();
+
+    let now = BrushLibrary::load(&dir);
+    assert_eq!(now, there);
+    let name = |id: &str| now.find(id).and_then(|(c, i)| now.get(c, i)).map(|b| b.name.as_str());
+    let of = [&ink, &washes, &chalk, &both, &unwanted].map(|id| name(id));
+    assert_eq!(of, [Some("Ink"), Some("Wash"), Some("Chalk"), Some("Of Both"), None]);
+    assert_eq!(now.collections[0].name, "Mine");
+    // the first window keeps on: the brush the second made stays, one it deletes goes
+    let kept = one.clone();
+    let (c, i) = one.find(&washes).unwrap();
+    assert!(one.delete_brush(c, i));
+    one.keep(&dir, &kept).unwrap();
+    let now = BrushLibrary::load(&dir);
+    assert!(now.find(&chalk).is_some() && now.find(&ink).is_some() && now.find(&washes).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What can't be read is not gone: with the list damaged the collections there are found again; a
+/// collection damaged, its brushes; a brush damaged stays a file, named, there again once it reads.
+/// Keeping the library deletes none of them.
+#[test]
+fn a_brush_folder_partly_unreadable_loses_no_brush() {
+    let dir = temp("unreadable");
+    let mut lib = BrushLibrary::defaults();
+    lib.new_collection();
+    lib.rename_collection(0, "Mine");
+    let (ink, wash) = (made(&mut lib, "Ink"), made(&mut lib, "Wash"));
+    let mine = lib.collections[0].id.clone();
+    lib.save(&dir).unwrap();
+    let keep_a_new_one = || {
+        let was = BrushLibrary::load(&dir);
+        let mut now = was.clone();
+        let last = now.collections.len() - 1;
+        now.new_brush(last);
+        now.keep(&dir, &was).unwrap();
+        BrushLibrary::load(&dir)
+    };
+    let has = |lib: &BrushLibrary| [&ink, &wash].map(|id| lib.find(id).is_some());
+
+    std::fs::write(dir.join("library.json"), b"{cut").unwrap();
+    assert_eq!(BrushLibrary::load_kept(&dir), (lib.clone(), false));
+    assert_eq!(has(&keep_a_new_one()), [true, true]);
+
+    std::fs::write(dir.join(file_name(&mine, "tsbrushes")), b"{cut").unwrap();
+    let back = keep_a_new_one();
+    assert_eq!(has(&back), [true, true]);
+    assert_eq!(back.collections[0].id, mine);
+
+    let file = dir.join(file_name(&ink, "tsbrush"));
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"{cut").unwrap();
+    assert_eq!(has(&keep_a_new_one()), [false, true]);
+    assert!(file.exists());
+    std::fs::write(&file, whole).unwrap();
+    assert_eq!(has(&BrushLibrary::load(&dir)), [true, true]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

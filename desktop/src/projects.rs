@@ -607,6 +607,10 @@ fn press(
 fn tapped(outcome: TapOutcome, st: &mut ProjectsUi, id: &str, picture: Rect) -> Option<String> {
     match outcome {
         TapOutcome::OpenProject { path } => Some(path),
+        TapOutcome::OpenElsewhere { told } => {
+            st.message = Some(told);
+            None
+        }
         TapOutcome::DamagedMenu => {
             st.damaged = Some((id.to_owned(), picture));
             st.popover = Some(Pop::Damaged);
