@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_plugin_host::app::{Request, Response};
 use craft_plugin_host::registry::{
-    self as shared, Ago, Browse, Catalogue, Download, Entry, Home, Installed, Listing, Problem, Release, Sort, Source, Store,
-    readme,
+    self as shared, Ago, Browse, Catalogue, Download, Entry, Home, Installed, Listing, Problem, Release, Sort, Source,
+    Store, readme,
 };
 
 use super::{PluginHeader, PluginOffer, PluginRequest, PluginResponse, Plugins, package};

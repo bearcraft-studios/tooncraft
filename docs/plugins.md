@@ -811,6 +811,21 @@ newest release's notes and its README.
   Refresh and **Check for Updates**, never in the background, and installed only by a tap. The plugin
   keeps its settings, and stays on or off.
 - **Install from URL** takes `owner/name`, a GitHub address, or a plugin file's own address.
+- **A plugin kept in the list's repository** has an entry under `folders` (its `folder` names
+  `plugins/<folder>/`, where its `README.md` and pictures are) instead of a `repo`; its releases are
+  those of the list's repository, their file, size, SHA-256 and notes read from `stats.json`. It
+  installs, updates and opens from its page like any other, and a folder's GitHub address is taken
+  by Install from URL. A plugin the app comes with, updated from its folder, is no longer the app's
+  own file, so Restricted mode holds it.
+- **Pictures:** an entry may name a `picture` (a path inside its repository or folder); the card
+  shows it at its right, and a README's `![caption](path)` shows on the plugin's page, no wider than
+  the page, large over the window once tapped. Only PNG, JPEG and WebP of at most 2 MB and 4096
+  pixels a side, from the plugin's own repository (or folder) on GitHub, are read, one after the
+  other once they are to show; one that can't be had isn't there. A page's pictures go as it is left.
+- **On a plugin's page:** the search clears with the mark at its right; **Last update** opens the
+  repository's releases; **By** opens the author's page once the plugin is installed (its manifest's
+  `authorUrl`); **Copy link** copies the address Install from URL takes; **Support the author**
+  (its manifest's `fundingUrl`, once installed) opens where to support the author.
 
 What was read last is kept beside the plugins (`plugin-store/`), so Browse works offline and says
 how old its list is. The code is the shared host's `registry` module; the app's words and its list's

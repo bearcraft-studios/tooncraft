@@ -329,6 +329,7 @@ fn list_page(ui: &mut Ui, plugins: &Arc<Plugins>, st: &mut PluginsPage) {
 pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, sheet: egui::LayerId, content: Rect, screen: Rect) {
     let Some(plugins) = session.plugins() else { return };
     st.store.poll(ui.ctx());
+    st.store.poll_pictures(ui.ctx(), &plugins);
     if let Some(said) = st.store.take_told() {
         st.told = Some(("Plugins".to_owned(), said));
     }
@@ -376,6 +377,8 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, sheet: egui::L
             ui.add_space(20.0);
         });
     });
+    // a README's picture opened shows over the window
+    st.store.pictures.over(ui.ctx());
     alerts(ui, &plugins, st, screen);
 }
 

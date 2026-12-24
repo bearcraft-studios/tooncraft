@@ -34,7 +34,7 @@ png = "0.18"
 # the system's file pickers (Import, Export on the projects screen)
 rfd = "0.17"
 # the pictures plugins' drawn panels show (the core's own decoder, the same release)
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # sound output and the microphone (WASAPI, Core Audio, ALSA)
 cpal = "0.16"
 # pictures copied in other apps (the system's clipboard; egui's own reads only text)

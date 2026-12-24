@@ -19,7 +19,7 @@ import java.lang.reflect.Proxy
 /** The plugin store as the Plugins page browses it: the list kept then read again, search, a download asked about before anything is kept, and what Remove and Check for Updates tell the store. */
 class PluginBrowseTest {
     private fun card(id: String) = RegistryCard(
-        id = id, name = id, author = "Jane", authorLine = "By Jane", description = "Does a thing.", repo = "jane/$id",
+        id = id, name = id, author = "Jane", authorLine = "By Jane", description = "Does a thing.", repo = "jane/$id", picture = null,
         downloads = 1234uL, downloadsCount = "1,234", downloadsText = "1,234 downloads", updatedText = "Updated 3 days ago",
         tags = emptyList(), installed = null, update = false, badge = null,
     )
@@ -31,7 +31,7 @@ class PluginBrowseTest {
 
     private fun page(id: String) = RegistryPage(
         card = card(id), versionLine = "Version 1.0.0", repoLine = "github.com/jane/$id", repoUrl = "https://github.com/jane/$id",
-        updatedLine = null, on = null, canDo = null, restrictedNote = null, readme = emptyList(), noReadme = null, notes = emptyList(), note = null,
+        updatedLine = null, updatedUrl = null, authorUrl = null, fundingUrl = null, on = null, canDo = null, restrictedNote = null, readme = emptyList(), noReadme = null, notes = emptyList(), note = null,
     )
 
     /** A store answering as [answer] says by method name, noting each call. */

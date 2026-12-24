@@ -4821,11 +4821,39 @@ impl PluginsStage {
         frames(&self.ctx, Self::SCREEN, 3, |ui| ui::editor(ui, session, state));
     }
 
-    /// Frames until the store's threads are back and drawn.
+    /// Frames until the store's threads are back and drawn, and every picture it asked for.
     fn settled(&mut self) {
         self.frames();
         self.state.settings.plugins.store.settle();
+        let started = std::time::Instant::now();
+        loop {
+            self.frames();
+            if self.state.settings.plugins.store.pictures.settled() {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 60, "its pictures never came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         self.frames();
+    }
+
+    /// Words typed into the field that has the keys.
+    fn typed(&mut self, text: &str) {
+        let (session, state) = (&self.session, &mut self.state);
+        feed_at(&self.ctx, Self::SCREEN, vec![egui::Event::Text(text.into())], |ui| ui::editor(ui, session, state));
+        self.settled();
+    }
+
+    /// Clicks `dy` above the middle of the last drawn words `what`, then waits.
+    fn click_above(&mut self, what: &str, dy: f32) {
+        let words = self.words();
+        let Some((_, at)) = words.iter().rev().find(|(t, _)| t == what) else {
+            panic!("{what} isn't on the screen: {:?}", words.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        };
+        let at = at.center() - egui::vec2(0.0, dy);
+        let (session, state) = (&self.session, &mut self.state);
+        feed_at(&self.ctx, Self::SCREEN, click_at(at), |ui| ui::editor(ui, session, state));
+        self.settled();
     }
 
     /// The words on the screen that can be seen, each with where.
@@ -4858,6 +4886,11 @@ impl PluginsStage {
     /// Grid Tools' file at `version`, served with its release: a plugin that comes with the app, under
     /// the made-up one's id.
     fn serve(&self, version: &str) {
+        self.serve_with(version, false);
+    }
+
+    /// [`PluginsStage::serve`], its manifest naming where to support its author if `funded`.
+    fn serve_with(&self, version: &str, funded: bool) {
         use tooncraft_engine::projfile::{ZipReader, ZipWriter};
         let own = include_bytes!("../../crates/core/bundled-plugins/interface-look.craft-plugin");
         let zip = ZipReader::new(own).unwrap();
@@ -4866,6 +4899,10 @@ impl PluginsStage {
             .replace("io.github.artcraftandroid.interface-look", crate::plugin_store::sample::GRID)
             .replace("Interface Look", "Grid Tools")
             .replace("\"1.0.0\"", &format!("\"{version}\""));
+        let manifest = match funded {
+            true => manifest.replacen('{', "{\"fundingUrl\": \"https://example.com/support\", ", 1),
+            false => manifest,
+        };
         let mut file = ZipWriter::new(0);
         file.file("manifest.json", manifest.as_bytes());
         file.file("plugin.wasm", &zip.read("plugin.wasm").unwrap());
@@ -4888,7 +4925,7 @@ fn browse_lists_the_store_s_plugins_and_a_click_on_one_shows_its_page() {
     assert!(s.shows("Community Plugins") && s.shows("Core Plugins"));
     s.click("Browse Plugins");
     assert!(s.shows("Grid Tools") && s.shows("Walk Cycles") && s.shows("Lip Sync"));
-    assert!(s.shows("4,321") && s.shows("By Sample Author") && s.shows("Showing 3 plugins"));
+    assert!(s.shows("4,321") && s.shows("By Sample Author") && s.shows("Showing 4 plugins"));
     // one for another app isn't listed, and the plugins here aren't under it
     assert!(!s.shows("For Another App") && !s.shows("Restricted Mode"));
     // the order, by a click: the first by name is above the rest
@@ -5001,4 +5038,71 @@ fn a_slider_dragged_twice_is_undone_drag_by_drag() {
     assert_eq!(opacity(), first);
     assert!(session.undo());
     assert_eq!(opacity(), 1.0);
+}
+
+#[test]
+fn browse_s_search_clears_with_a_tap_on_the_mark_at_its_right() {
+    let mut s = PluginsStage::new("search-clear");
+    s.click("Browse Plugins");
+    // no words, no mark: a tap at its place does nothing
+    s.click("Search Plugins");
+    s.typed("grid");
+    assert!(s.shows("Grid Tools") && !s.shows("Walk Cycles"));
+    assert_eq!(s.state.settings.plugins.store.query, "grid");
+    // the mark is at the field's right end: the card edge of the order's word, less the card's inset and the mark's
+    let words = s.words();
+    let word = words.iter().rev().find(|(t, _)| t == "Most downloaded").expect("the order").1;
+    let row = words.iter().rev().find(|(t, _)| t == "grid").expect("what was typed").1;
+    let at = egui::pos2(word.right() - 9.0, row.center().y);
+    let (session, state) = (&s.session, &mut s.state);
+    feed_at(&s.ctx, PluginsStage::SCREEN, click_at(at), |ui| ui::editor(ui, session, state));
+    s.settled();
+    assert_eq!(s.state.settings.plugins.store.query, "");
+    assert!(s.shows("Walk Cycles") && s.shows("Search Plugins"));
+}
+
+#[test]
+fn a_plugin_kept_in_the_list_s_folders_and_its_pictures_show_in_browse_and_on_its_page() {
+    let mut s = PluginsStage::new("folders");
+    s.click("Browse Plugins");
+    assert!(s.shows("Sketch Aids") && s.shows("Showing 4 plugins"));
+    // the pictures of the cards in sight, those with one (Grid Tools' and Sketch Aids')
+    assert_eq!(s.state.settings.plugins.store.pictures.have(), 2);
+    s.click("Sketch Aids");
+    assert!(s.shows("Rulers and guides.") && s.shows("github.com/bearcraft-studios/tooncraft-plugins"));
+    // its README's picture (the two cards' and this one: three), under its words; a tap shows it
+    // over the window, a tap more closes it
+    assert!(s.state.settings.plugins.store.pictures.have() >= 3);
+    assert!(!s.state.settings.plugins.store.pictures.is_open());
+    s.click_above("Rulers and guides.", -80.0);
+    assert!(s.state.settings.plugins.store.pictures.is_open());
+    s.click_above("Rulers and guides.", -80.0);
+    assert!(!s.state.settings.plugins.store.pictures.is_open());
+    // leaving the page lets its pictures go; the cards' stay
+    s.click("Browse");
+    assert_eq!(s.state.settings.plugins.store.pictures.have(), 2);
+    // a plugin's own repository's: its README's picture too
+    s.click("Grid Tools");
+    assert!(s.shows("The grid panel"));
+}
+
+#[test]
+fn a_page_copies_its_link_and_offers_to_support_its_author_once_installed() {
+    let id = crate::plugin_store::sample::GRID;
+    let mut s = PluginsStage::new("links");
+    s.serve_with("1.2.0", true);
+    s.click("Browse Plugins");
+    s.click("Grid Tools");
+    // not installed: its manifest isn't known, so nowhere to support
+    assert!(s.shows("Copy link") && !s.shows("Support the author"));
+    s.click("Copy link");
+    assert!(s.shows("Link copied") && !s.shows("Copy link"));
+    s.click("Install");
+    s.click("Install");
+    assert!(s.kept(id).is_some());
+    assert!(s.shows("Support the author") && s.shows("Link copied"));
+    // another plugin's page doesn't say it was copied
+    s.click("Browse");
+    s.click("Walk Cycles");
+    assert!(s.shows("Copy link") && !s.shows("Link copied") && !s.shows("Support the author"));
 }

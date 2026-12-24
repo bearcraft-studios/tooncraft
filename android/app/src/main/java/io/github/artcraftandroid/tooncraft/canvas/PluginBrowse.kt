@@ -30,6 +30,9 @@ class PluginBrowse(
     private val installed: () -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    /** The pictures on Browse's cards and on the page open. */
+    val pictures = StorePictures(scope, io, read = { address -> registry.loadPicture(address)?.bytes })
+
     /** What Browse shows (its search, order and filter with it); none until it is first opened. */
     var list by mutableStateOf<RegistryList?>(null)
         private set
@@ -65,6 +68,7 @@ class PluginBrowse(
 
     /** Browse opened: the list kept at once, then read again (if it's over an hour old) with the updates. */
     fun open() {
+        pictures.askAgain()
         runCatching { registry.list() }.getOrNull()?.let(::shown)
         refresh(force = false)
     }
@@ -114,6 +118,7 @@ class PluginBrowse(
 
     /** Plugin [id]'s page: what is kept at once, then its release and README read again. */
     fun openPage(id: String) {
+        pictures.leavePage()
         page = runCatching { registry.page(id) }.getOrNull()
         scope.launch {
             val read = withContext(io) { runCatching { registry.loadPage(id) }.getOrNull() }
@@ -122,6 +127,7 @@ class PluginBrowse(
     }
 
     fun closePage() {
+        pictures.leavePage()
         page = null
     }
 

@@ -15,6 +15,7 @@ use tooncraft_core::plugins::{PluginOffer, Plugins};
 
 use crate::icons::Icon;
 use crate::plugins_ui::{button_row, card, line, switch_row, words};
+use crate::store_pictures::{self, At, Pictures, Size};
 use crate::ui::{c, medium, semibold, theme};
 
 /// What the Plugins page shows.
@@ -60,6 +61,10 @@ pub struct StoreUi {
     pub url: String,
     pub updates: u32,
     pub choosing_sort: bool,
+    /// The plugin whose link was copied from its page, which then says so.
+    pub copied: Option<String>,
+    /// The pictures on the cards and on the page open.
+    pub pictures: Pictures,
     /// The updates known have been counted, once the Plugins page first showed.
     counted: bool,
     /// The jobs on threads of their own not yet back.
@@ -97,6 +102,12 @@ impl StoreUi {
             let came = job(&registry);
             lock(&done).push(came);
         });
+    }
+
+    /// The pictures on what shows: what came taken in, the next one asked for.
+    pub fn poll_pictures(&mut self, ctx: &egui::Context, plugins: &Arc<Plugins>) {
+        let registry = self.registry(plugins);
+        self.pictures.poll(ctx, || registry);
     }
 
     fn shown(&mut self, list: RegistryList) {
@@ -155,6 +166,7 @@ impl StoreUi {
     /// Browse opened: the list kept at once, then read again if it's over an hour old.
     pub fn open(&mut self, plugins: &Arc<Plugins>) {
         self.at = Shows::Browse;
+        self.pictures.ask_again();
         let list = self.registry(plugins).list();
         self.shown(list);
         self.refresh(plugins, false);
@@ -207,6 +219,8 @@ impl StoreUi {
     /// Plugin `id`'s page: what is kept at once, then its release and README read again.
     pub fn open_page(&mut self, plugins: &Arc<Plugins>, id: String) {
         self.at = Shows::Page;
+        self.pictures.leave_page();
+        self.copied = None;
         self.page = self.registry(plugins).page(id.clone());
         self.spawn(plugins, move |r| {
             let page = r.load_page(id.clone()).map(Box::new);
@@ -332,7 +346,24 @@ pub mod sample {
         }
     }
 
-    /// Four made-up plugins, the first with a release and a README.
+    /// A made-up picture as a plugin's page shows one: a scene with a few strokes, 1600 by 1000.
+    pub fn shot(tint: [u8; 3]) -> Vec<u8> {
+        let mut picture = image::RgbImage::from_pixel(1600, 1000, image::Rgb([44, 44, 46]));
+        for (x, y, pixel) in picture.enumerate_pixels_mut() {
+            let (fx, fy) = (f64::from(x), f64::from(y));
+            if (160..1440).contains(&x) && (120..880).contains(&y) {
+                let wave = 500.0 + 200.0 * (fx / 160.0).sin();
+                let near = (fy - wave).abs() < 46.0 || (fy - wave * 0.6).abs() < 18.0;
+                *pixel = image::Rgb(if near { tint } else { [250, 250, 248] });
+            }
+        }
+        let mut out = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut out, image::ImageFormat::Png).unwrap_or_default();
+        out.into_inner()
+    }
+
+    /// Five made-up plugins, the first with a release, a README and a picture, one kept in a folder
+    /// of the list's repository.
     pub fn network() -> Net {
         let net = Net::default();
         let list = format!("{RAW}/bearcraft-studios/tooncraft-plugins/main");
@@ -343,13 +374,16 @@ pub mod sample {
             br#"{"schema": 1, "plugins": [
             {"id": "sample.grid-tools", "name": "Grid Tools", "author": "Sample Author", "repo": "sample/grid-tools",
              "description": "Adds grid layers to a scene, and a panel to set their spacing, their colour and what snaps to them.",
-             "apps": ["tooncraft"], "tags": ["layers", "guides"]},
+             "apps": ["tooncraft"], "tags": ["layers", "guides"], "picture": "screenshots/1.png"},
             {"id": "sample.walk-cycles", "name": "Walk Cycles", "author": "Another Author", "repo": "sample/walk-cycles",
              "description": "Ready-made walks and runs for a rig of your own.", "apps": ["tooncraft"]},
             {"id": "sample.lip-sync", "name": "Lip Sync", "author": "Sample Author", "repo": "sample/lip-sync",
              "description": "Picks a mouth for each sound of a voice track, as keys you can change.", "apps": ["tooncraft"]},
             {"id": "sample.other-app", "name": "For Another App", "author": "Sample Author", "repo": "sample/other-app",
-             "description": "Doesn't run here.", "apps": ["procraft"]}]}"#,
+             "description": "Doesn't run here.", "apps": ["procraft"]}],
+            "folders": [{"id": "sample.sketch-aids", "name": "Sketch Aids", "author": "Bearcraft Studios",
+             "description": "Rulers and guides to draw along, kept in the list's own repository.", "folder": "sketch-aids",
+             "apps": ["tooncraft"], "picture": "screenshots/1.png"}]}"#,
         );
         net.answer(
             &format!("{list}/stats.json"),
@@ -358,7 +392,8 @@ pub mod sample {
             br#"{"schema": 1, "plugins": {
             "sample.grid-tools": {"downloads": 4321, "latest": "1.2.0", "updated": "2026-12-01T10:00:00Z"},
             "sample.walk-cycles": {"downloads": 987, "latest": "0.4.1", "updated": "2026-11-12T10:00:00Z"},
-            "sample.lip-sync": {"downloads": 56, "latest": "2.0.0", "updated": "2026-12-18T10:00:00Z"}}}"#,
+            "sample.lip-sync": {"downloads": 56, "latest": "2.0.0", "updated": "2026-12-18T10:00:00Z"},
+            "sample.sketch-aids": {"downloads": 9120, "latest": "1.1.0", "updated": "2026-12-18T10:00:00Z"}}}"#,
         );
         net.answer(
             &format!("{RAW}/sample/grid-tools/HEAD/README.md"),
@@ -366,10 +401,31 @@ pub mod sample {
             &[],
             b"# Grid Tools\n\nGrids that sit in the scene like any other layer, so they **show, hide and lock** with it.\n\n\
               ## How to use it\n\n1. Turn it on, and open the editor's menu.\n2. Pick *Add Grid*.\n3. Set its spacing on the \
-              panel.\n\n> Grids never show in an exported video.\n\n```\nspacing = 64\nsnap = true\n```\n",
+              panel.\n\n![The grid panel](screenshots/1.png)\n\n> Grids never show in an exported video.\n\n```\nspacing = 64\nsnap = true\n```\n",
+        );
+        net.answer(&format!("{RAW}/sample/grid-tools/HEAD/screenshots/1.png"), 200, &[], &shot([10, 132, 255]));
+        let folder = format!("{RAW}/bearcraft-studios/tooncraft-plugins/HEAD/plugins/sketch-aids");
+        net.answer(&format!("{folder}/screenshots/1.png"), 200, &[], &shot([60, 190, 120]));
+        net.answer(
+            &format!("{folder}/README.md"),
+            200,
+            &[],
+            b"# Sketch Aids\n\nRulers and guides.\n\n![Guides](screenshots/1.png)\n",
         );
         net.release("1.2.0", 1);
         net
+    }
+}
+
+/// A line of words on a plugin's page; with an address, blue and opening it in the system's browser.
+fn link_line(ui: &mut Ui, said: &str, url: Option<&str>) {
+    let Some(url) = url else {
+        ui.label(words(said, 13.0, theme().secondary_label));
+        return;
+    };
+    let link = egui::Label::new(words(said, 13.0, theme().accent1)).sense(Sense::click());
+    if ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        crate::help_pages::open_url(url);
     }
 }
 
@@ -463,17 +519,47 @@ fn downloads_line(ui: &mut Ui, count: &str, updated: Option<&str>) {
     ui.painter().text(at, Align2::LEFT_CENTER, said, FontId::proportional(12.0), quiet);
 }
 
+/// The room a card gives its picture, at its right.
+const CARD_PICTURE: egui::Vec2 = vec2(112.0, 70.0);
+
+/// Behind code, and where a picture is on its way.
+fn code_fill() -> Color32 {
+    c(theme().settings_separator)
+}
+
 /// A plugin's card in Browse: its name (and Installed or Update), by whom, its downloads, when it
-/// was updated and what it does. Whether it was clicked.
-fn store_card(ui: &mut Ui, listed: &RegistryCard) -> bool {
+/// was updated and what it does, and its picture at the right if it has one. Whether it was clicked.
+fn store_card(ui: &mut Ui, listed: &RegistryCard, pictures: &mut Pictures) -> bool {
+    let picture = listed.picture.as_deref().filter(|p| !pictures.missing(p, Size::Card));
     let drawn = ui.scope(|ui| {
         // (the words on it are the card's to click)
         ui.style_mut().interaction.selectable_labels = false;
         card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            name_line(ui, listed, 16.0);
-            ui.label(words(&listed.author_line, 12.0, theme().secondary_label));
-            downloads_line(ui, &listed.downloads_count, listed.updated_text.as_deref());
+            let (top, width) = (ui.cursor().min, ui.available_width());
+            let head = ui.scope(|ui| {
+                if picture.is_some() {
+                    ui.set_max_width(width - CARD_PICTURE.x - 12.0);
+                }
+                ui.spacing_mut().item_spacing.y = 3.0;
+                name_line(ui, listed, 16.0);
+                ui.label(words(&listed.author_line, 12.0, theme().secondary_label));
+                downloads_line(ui, &listed.downloads_count, listed.updated_text.as_deref());
+            });
+            if let Some(address) = picture {
+                let place = Rect::from_min_size(pos2(top.x + width - CARD_PICTURE.x, top.y), CARD_PICTURE);
+                ui.painter().rect_filled(place, CornerRadius::same(10), code_fill());
+                // (asked for once the card is in sight)
+                if ui.is_rect_visible(place)
+                    && let At::Here(picture) = pictures.at(ui.ctx(), address, Size::Card)
+                {
+                    store_pictures::draw_filling(ui, &picture, place);
+                }
+                let short = CARD_PICTURE.y - head.response.rect.height();
+                if short > 0.0 {
+                    ui.add_space(short);
+                }
+            }
             let (font, ink) = (FontId::proportional(14.0), c(theme().settings_label));
             let mut said = egui::text::LayoutJob::simple(listed.description.clone(), font, ink, ui.available_width());
             said.wrap.max_rows = 3;
@@ -484,9 +570,43 @@ fn store_card(ui: &mut Ui, listed: &RegistryCard) -> bool {
     ui.interact(drawn.response.rect, id, Sense::click()).clicked()
 }
 
-/// A README's blocks, as the page shows them: words only. (The one place a README's pictures would
-/// be drawn, once the store reads them.)
-fn readme(ui: &mut Ui, blocks: &[ReadmeBlock]) {
+/// The tallest a README's picture shows on its page.
+const TALLEST_PICTURE: f32 = 420.0;
+
+/// A README's picture, no wider than the page or than it is, and its caption under it; clicked, it
+/// shows over the window. One that can't be had isn't there.
+fn readme_picture(ui: &mut Ui, caption: &str, address: &str, pictures: &mut Pictures) {
+    let width = ui.available_width();
+    let picture = match pictures.at(ui.ctx(), address, Size::Page) {
+        At::Missing => return,
+        At::Coming => None,
+        At::Here(picture) => Some(picture),
+    };
+    let size = match &picture {
+        Some(picture) => store_pictures::fitted(picture.size_vec2(), vec2(width, TALLEST_PICTURE)),
+        None => vec2(width, width / 1.6),
+    };
+    let (area, _) = ui.allocate_exact_size(vec2(width, size.y), Sense::hover());
+    let place = Rect::from_min_size(area.min, size);
+    match &picture {
+        Some(picture) => {
+            store_pictures::draw_whole(ui, picture, place);
+            let shown = ui.interact(place, ui.scope_id().with(("picture", address)), Sense::click());
+            if shown.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                pictures.open(address);
+            }
+        }
+        None => {
+            ui.painter().rect_filled(place, CornerRadius::same(10), code_fill());
+        }
+    }
+    if !caption.is_empty() {
+        ui.label(words(caption, 12.0, theme().secondary_label));
+    }
+}
+
+/// A README's blocks, as the page shows them, with its pictures.
+fn readme(ui: &mut Ui, blocks: &[ReadmeBlock], pictures: &mut Pictures) {
     let ink = theme().settings_label;
     ui.spacing_mut().item_spacing.y = 8.0;
     for block in blocks {
@@ -529,6 +649,7 @@ fn readme(ui: &mut Ui, blocks: &[ReadmeBlock]) {
                 ui.painter().galley(r.min + vec2(10.0, 8.0), said, c(ink));
             }
             ReadmeBlock::Rule => line(ui),
+            ReadmeBlock::Picture { caption, address } => readme_picture(ui, caption, address, pictures),
         }
     }
 }
@@ -601,7 +722,7 @@ pub fn browse_page(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) {
         ui.label(words(&list.summary, 12.0, theme().secondary_label));
     }
     for listed in &list.cards {
-        if store_card(ui, listed) {
+        if store_card(ui, listed, &mut st.pictures) {
             st.open_page(plugins, listed.id.clone());
         }
     }
@@ -615,7 +736,9 @@ fn search_field(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) {
     painter.rect_filled(r, CornerRadius::same(10), c(theme().settings_card));
     let glass = Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(50.0, 50.0));
     crate::icons::draw_on(&painter, glass, Icon::Search, c(theme().secondary_label), c(theme().settings_card));
-    let field = Rect::from_min_max(pos2(r.left() + 36.0, r.top()), pos2(r.right() - 10.0, r.bottom()));
+    // (room for the mark that clears it, once there are words)
+    let room = if st.query.is_empty() { 0.0 } else { 26.0 };
+    let field = Rect::from_min_max(pos2(r.left() + 36.0, r.top()), pos2(r.right() - 10.0 - room, r.bottom()));
     let edit = ui.put(
         field,
         egui::TextEdit::singleline(&mut st.query)
@@ -629,6 +752,24 @@ fn search_field(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) {
     if edit.changed() {
         st.search(plugins);
     }
+    // once there are words, a mark at the right clears them
+    if !st.query.is_empty() {
+        let at = pos2(r.right() - 20.0, r.center().y);
+        clear_mark(&painter, at);
+        let tap = Rect::from_center_size(at, vec2(36.0, 36.0));
+        if ui.interact(tap, ui.scope_id().with("store search clear"), Sense::click()).clicked() {
+            st.query.clear();
+            st.search(plugins);
+        }
+    }
+}
+
+/// The mark that clears Browse's search: a round mark with a cross cut out of it, our own.
+fn clear_mark(painter: &egui::Painter, at: Pos2) {
+    painter.circle_filled(at, 8.5, c(theme().secondary_label));
+    let (d, cut) = (3.4, egui::Stroke::new(1.6, c(theme().settings_card)));
+    painter.line_segment([at + vec2(-d, -d), at + vec2(d, d)], cut);
+    painter.line_segment([at + vec2(d, -d), at + vec2(-d, d)], cut);
 }
 
 /// Install from URL: a button, and once clicked the field for the address, Install and Cancel.
@@ -679,6 +820,7 @@ pub fn store_page(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) -> Opti
         _ => {
             st.at = Shows::Browse;
             st.page = None;
+            st.pictures.leave_page();
             return None;
         }
     };
@@ -687,15 +829,16 @@ pub fn store_page(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) -> Opti
     card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         name_line(ui, listed, 19.0);
-        ui.label(words(&listed.author_line, 13.0, theme().secondary_label));
+        // (By opens its author's page once it's installed; Last update, its releases)
+        link_line(ui, &listed.author_line, page.author_url.as_deref());
         downloads_line(ui, &listed.downloads_text, None);
-        for said in [&page.version_line, &page.updated_line].into_iter().flatten() {
+        if let Some(said) = &page.version_line {
             ui.label(words(said, 13.0, theme().secondary_label));
         }
-        let link = egui::Label::new(words(&page.repo_line, 13.0, theme().accent1)).sense(Sense::click());
-        if ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            crate::help_pages::open_url(&page.repo_url);
+        if let Some(said) = &page.updated_line {
+            link_line(ui, said, page.updated_url.as_deref());
         }
+        link_line(ui, &page.repo_line, Some(&page.repo_url));
         ui.add_space(4.0);
         ui.label(words(&listed.description, 14.0, theme().settings_label));
         for said in [&page.restricted_note, &page.note].into_iter().flatten() {
@@ -703,21 +846,35 @@ pub fn store_page(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) -> Opti
         }
         line(ui);
         let getting = |label| if st.fetching { "Downloading\u{2026}" } else { label };
-        let Some(on) = page.on else {
-            if button_row(ui, getting("Install"), false) {
-                st.install(plugins, listed.id.clone());
+        match page.on {
+            None => {
+                if button_row(ui, getting("Install"), false) {
+                    st.install(plugins, listed.id.clone());
+                }
             }
-            return;
-        };
-        if listed.update && button_row(ui, getting("Update"), false) {
-            st.install(plugins, listed.id.clone());
+            Some(on) => {
+                if listed.update && button_row(ui, getting("Update"), false) {
+                    st.install(plugins, listed.id.clone());
+                }
+                if switch_row(ui, "On", on) {
+                    plugins.set_on(listed.id.clone(), !on);
+                    st.changed(plugins);
+                }
+                if button_row(ui, "Remove", true) {
+                    removing = Some(listed.id.clone());
+                }
+            }
         }
-        if switch_row(ui, "On", on) {
-            plugins.set_on(listed.id.clone(), !on);
-            st.changed(plugins);
+        // the address Install from URL takes, to pass on; where to support its author
+        let copied = st.copied.as_deref() == Some(listed.id.as_str());
+        if button_row(ui, if copied { "Link copied" } else { "Copy link" }, false) {
+            ui.ctx().copy_text(page.repo_url.clone());
+            st.copied = Some(listed.id.clone());
         }
-        if button_row(ui, "Remove", true) {
-            removing = Some(listed.id.clone());
+        if let Some(url) = &page.funding_url
+            && button_row(ui, "Support the author", false)
+        {
+            crate::help_pages::open_url(url);
         }
     });
     if let Some(can) = &page.can_do {
@@ -729,12 +886,12 @@ pub fn store_page(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) -> Opti
     if !page.notes.is_empty() {
         card(ui, |ui| {
             lettered(ui, "What\u{2019}s New", semibold(14.0), theme().settings_label);
-            readme(ui, &page.notes);
+            readme(ui, &page.notes, &mut st.pictures);
         });
     }
     if let Some(none) = &page.no_readme {
         ui.label(words(none, 13.0, theme().secondary_label));
     }
-    ui.scope(|ui| readme(ui, &page.readme));
+    ui.scope(|ui| readme(ui, &page.readme, &mut st.pictures));
     removing
 }

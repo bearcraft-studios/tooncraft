@@ -558,12 +558,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if card.is_some() {
         open_new_project(&session);
     }
+    // (the plugin store's pictures are read on a thread, one after the other, as frames ask for them)
+    let pictures_in = std::cell::Cell::new(true);
     let mut frame = |ui: &mut egui::Ui| {
         ui::editor(ui, &session, &mut state);
+        pictures_in.set(state.settings.plugins.store.pictures.settled());
         if let Some(card) = &card {
             crate::backup::show(ui, &session, card, egui::Pos2::ZERO);
         }
     };
+    if scene.starts_with("plugins") {
+        let started = std::time::Instant::now();
+        // (the sheet comes in over a few frames: its cards ask for their pictures once drawn)
+        for _ in 0..6 {
+            textures.append(ctx.run_ui(input(), &mut frame).textures_delta);
+        }
+        loop {
+            textures.append(ctx.run_ui(input(), &mut frame).textures_delta);
+            if pictures_in.get() || started.elapsed().as_secs() > 60 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     // a pointer's frames (a press held, moved and let go), each a second after the last
     for events in pointer_frames {
         let mut f = input();

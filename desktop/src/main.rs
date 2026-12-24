@@ -63,6 +63,7 @@ mod slider_preview;
 mod snapshot;
 mod sound;
 mod store_net;
+mod store_pictures;
 mod system_clipboard;
 mod text;
 mod timeline;
