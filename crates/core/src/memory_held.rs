@@ -91,7 +91,7 @@ impl Session {
     /// What the app holds now (to measure, and for the log).
     pub fn memory_held(&self) -> MemoryHeld {
         let (resident, resident_own, resident_files) = resident();
-        let save_packs = self.shared.saving.try_lock().and_then(|s| s.as_ref().map(|(_, p)| p.bytes() as u64));
+        let save_packs = self.shared.saving.try_lock().and_then(|s| s.as_ref().map(|last| last.packs.bytes() as u64));
         let mut held = self.with(|st| {
             let (sound_files, sound_samples) = st.editor.sound_bytes();
             MemoryHeld {

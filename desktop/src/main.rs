@@ -139,7 +139,11 @@ fn main() {
         mouse_device: None,
         held_move: None,
     };
-    match event_loop.run_app(&mut app) {
+    let ran = event_loop.run_app(&mut app);
+    // (the window goes first: nobody waits for the files of the projects left)
+    app.screen = None;
+    tooncraft_core::finishing::app_ends();
+    match ran {
         // (the next run's log can tell the app closed as it should)
         Ok(()) => tooncraft_core::applog::log_app_closed(),
         Err(e) => log::error!("the window's event loop stopped: {e}"),
@@ -362,14 +366,21 @@ impl App {
     fn leave(&mut self, to: leaving::To) {
         let Some(session) = self.session.clone() else { return };
         let wake = self.wake.clone();
+        // (the app closed opens the project again next time; one ended as it left for the projects
+        // screen shows that)
+        let library = self.library.clone().filter(|_| to == leaving::To::Projects);
         self.leaving.start(
             to,
-            move || match session.close_project() {
-                Ok(()) => true,
-                Err(e) => {
-                    log::error!("saving the project: {e}");
-                    false
+            move || {
+                if let Some(library) = &library {
+                    library.leaving();
                 }
+                let Err(e) = session.close_project() else { return true };
+                log::error!("saving the project: {e}");
+                if let Some(library) = &library {
+                    library.stays();
+                }
+                false
             },
             move || {
                 let _ = wake.send_event(());

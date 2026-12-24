@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 
 /// An archive: its entries by name.
@@ -16,6 +16,8 @@ pub struct ZipReader<'a> {
     entries: Vec<Entry>,
     /// Where each name's (first) entry is.
     by_name: HashMap<String, usize>,
+    /// What its list comes to (see [`ZipReader::known_by`]).
+    list: u64,
 }
 
 /// A file an archive is read from a piece at a time.
@@ -136,13 +138,25 @@ impl<'a> ZipReader<'a> {
         };
         // the list: from its start up to the end records
         let end = from + in_tail as u64;
-        let list = bytes.at(at, usize::try_from(end.checked_sub(at)?).ok()?)?;
-        let entries = central_entries(&list, 0, count)?;
+        let listed = bytes.at(at, usize::try_from(end.checked_sub(at)?).ok()?)?;
+        let entries = central_entries(&listed, 0, count)?;
+        let list = sum_of(&listed);
         let mut by_name = HashMap::with_capacity(entries.len());
         for (i, e) in entries.iter().enumerate() {
             by_name.entry(e.name.clone()).or_insert(i);
         }
-        Some(ZipReader { bytes, entries, by_name })
+        Some(ZipReader { bytes, entries, by_name, list })
+    }
+
+    /// What tells this archive from any other that was ever in its place: its length, and a sum of
+    /// its list, which says every entry's name, size, check, place and time.
+    pub fn known_by(&self) -> (u64, u64) {
+        (self.bytes.len(), self.list)
+    }
+
+    /// The check of entry `name`'s contents, as the list says it.
+    pub fn check_of(&self, name: &str) -> Option<u32> {
+        self.entry(name).map(|e| e.crc)
     }
 
     /// Whether reading an entry asks the file for it (rather than memory holding it already).
@@ -192,16 +206,7 @@ impl<'a> ZipReader<'a> {
     /// read.
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
         let e = self.entry(name)?;
-        if e.size > MAX_ENTRY || e.compressed > MAX_ENTRY || e.flags & 1 != 0 {
-            return None;
-        }
-        let head = self.bytes.at(e.local, 30)?;
-        if u32le(&head, 0)? != 0x0403_4B50 {
-            return None;
-        }
-        let name_len = u64::from(u16le(&head, 26)?);
-        let extra = u64::from(u16le(&head, 28)?);
-        let start = e.local.checked_add(30 + name_len + extra)?;
+        let start = self.contents_at(e)?;
         let (compressed, size) = (usize::try_from(e.compressed).ok()?, usize::try_from(e.size).ok()?);
         let raw = self.bytes.at(start, compressed)?;
         let data = match (e.method, raw) {
@@ -212,6 +217,63 @@ impl<'a> ZipReader<'a> {
         };
         (data.len() == size && crc32(&data) == e.crc).then_some(data)
     }
+
+    /// Where entry `e`'s contents start; none when it is of a kind not read.
+    fn contents_at(&self, e: &Entry) -> Option<u64> {
+        if e.size > MAX_ENTRY || e.compressed > MAX_ENTRY || e.flags & 1 != 0 {
+            return None;
+        }
+        let head = self.bytes.at(e.local, 30)?;
+        if u32le(&head, 0)? != 0x0403_4B50 {
+            return None;
+        }
+        let name_len = u64::from(u16le(&head, 26)?);
+        let extra = u64::from(u16le(&head, 28)?);
+        e.local.checked_add(30 + name_len + extra)
+    }
+
+    /// Hands the contents of entry `name` to `take`, a block of [`BLOCK`] bytes at most at a time
+    /// (never a large entry whole), and fails when they aren't what the list says they are: what was
+    /// handed over is then not to be kept.
+    pub fn blocks(&self, name: &str, take: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+        let damaged = || std::io::Error::new(std::io::ErrorKind::InvalidData, "a part of the project file is damaged");
+        let e = self.entry(name).ok_or_else(damaged)?;
+        if e.method != 0 {
+            let data = self.read(name).ok_or_else(damaged)?;
+            return data.chunks(BLOCK).try_for_each(take);
+        }
+        if e.size != e.compressed {
+            return Err(damaged());
+        }
+        let start = self.contents_at(e).ok_or_else(damaged)?;
+        let mut crc = Crc::default();
+        let mut done = 0u64;
+        while done < e.size {
+            let n = (e.size - done).min(BLOCK as u64);
+            let block =
+                usize::try_from(n).ok().and_then(|n| self.bytes.at(start.checked_add(done)?, n)).ok_or_else(damaged)?;
+            crc.add(&block);
+            take(&block)?;
+            done += n;
+        }
+        if crc.sum() == e.crc { Ok(()) } else { Err(damaged()) }
+    }
+}
+
+/// How much of an entry [`ZipReader::blocks`] hands over at a time.
+pub const BLOCK: usize = 1 << 20;
+
+/// A sum of `bytes` to tell them from others: no guard against bytes made to have it, but the same
+/// for the same bytes in every version of the app (it is kept in files).
+fn sum_of(bytes: &[u8]) -> u64 {
+    let mix = |h: u64, v: u64| {
+        let h = (h ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^ (h >> 29)
+    };
+    let (words, rest) = bytes.as_chunks::<8>();
+    let h = words.iter().fold(0x5CA1_AB1E_u64, |h, w| mix(h, u64::from_le_bytes(*w)));
+    let last = rest.iter().fold(0u64, |v, b| (v << 8) | u64::from(*b));
+    mix(mix(h, last), bytes.len() as u64)
 }
 
 /// The end record is in the last 64 KiB of an archive (its comment can be that long).
@@ -313,6 +375,21 @@ fn u64le(b: &[u8], at: usize) -> Option<u64> {
 /// everywhere, when asked).
 pub struct ZipWriter {
     out: Vec<u8>,
+    heads: Heads,
+}
+
+/// Writes an archive as [`ZipWriter`] does (the same bytes), handed on to `to` as it goes rather
+/// than held whole in memory.
+pub struct ZipStream<'w> {
+    to: &'w mut dyn Write,
+    /// How many bytes went to `to`.
+    at: u64,
+    heads: Heads,
+}
+
+/// What an archive being written keeps of the entries written: its list, and what every entry's
+/// headers say alike.
+struct Heads {
     central: Vec<u8>,
     count: u64,
     /// The modification time and date every entry carries (DOS format).
@@ -327,44 +404,30 @@ const MADE_BY: u16 = 0x032D;
 /// A folder's attributes: Unix 040755 and the DOS folder bit.
 const FOLDER: u32 = 0x41ED_0010;
 
-impl ZipWriter {
-    /// A writer stamping each entry with `unix_seconds` (UTC).
-    pub fn new(unix_seconds: i64) -> ZipWriter {
+/// `name` as a folder's entry is called.
+fn folder_name(name: &str) -> Cow<'_, str> {
+    if name.ends_with('/') { Cow::Borrowed(name) } else { Cow::Owned(format!("{name}/")) }
+}
+
+impl Heads {
+    fn new(unix_seconds: i64) -> Heads {
         let (time, date) = dos_time(unix_seconds);
-        ZipWriter { out: Vec::new(), central: Vec::new(), count: 0, time, date, zip64: false }
+        Heads { central: Vec::new(), count: 0, time, date, zip64: false }
     }
 
-    /// Writes the Zip64 fields on every entry and the end, needed or not.
-    #[cfg(test)]
-    pub fn always_zip64(mut self) -> ZipWriter {
-        self.zip64 = true;
-        self
-    }
-
-    /// Adds folder `name` (ending in `/`).
-    pub fn folder(&mut self, name: &str) {
-        let name = if name.ends_with('/') { name.to_owned() } else { format!("{name}/") };
-        self.entry(&name, &[], FOLDER);
-    }
-
-    /// Adds `data` as file `name`, stored.
-    pub fn file(&mut self, name: &str, data: &[u8]) {
-        self.entry(name, data, 0);
-    }
-
-    fn entry(&mut self, name: &str, data: &[u8], attributes: u32) {
+    /// The header of the entry `name` whose `size` bytes (checked by `crc`) follow it, `local` bytes
+    /// into the archive; the entry is put on the list.
+    fn entry(&mut self, name: &str, size: u64, crc: u32, local: u64, attributes: u32) -> Vec<u8> {
         let name = name.as_bytes();
-        let local = self.out.len() as u64;
-        let size = data.len() as u64;
-        let crc = crc32(data);
         let big = self.zip64 || size >= u64::from(FULL32) || local >= u64::from(FULL32);
         let clip = |v: u64| if big { FULL32 } else { v as u32 };
+        let (time, date) = (self.time, self.date);
         let common = |h: &mut Vec<u8>| {
             h.extend_from_slice(&NEEDED.to_le_bytes());
             h.extend_from_slice(&0x0800u16.to_le_bytes()); // names in UTF-8
             h.extend_from_slice(&0u16.to_le_bytes()); // stored
-            h.extend_from_slice(&self.time.to_le_bytes());
-            h.extend_from_slice(&self.date.to_le_bytes());
+            h.extend_from_slice(&time.to_le_bytes());
+            h.extend_from_slice(&date.to_le_bytes());
             h.extend_from_slice(&crc.to_le_bytes());
             h.extend_from_slice(&clip(size).to_le_bytes());
             h.extend_from_slice(&clip(size).to_le_bytes());
@@ -382,15 +445,11 @@ impl ZipWriter {
             h.extend_from_slice(&size.to_le_bytes());
             h.extend_from_slice(&size.to_le_bytes());
         }
-        self.out.extend_from_slice(&h);
-        self.out.extend_from_slice(data);
         // the central entry: both sizes and the offset in its Zip64 field
         let c = &mut self.central;
         c.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
         c.extend_from_slice(&MADE_BY.to_le_bytes());
-        let mut rest = Vec::with_capacity(26);
-        common(&mut rest);
-        c.extend_from_slice(&rest);
+        common(c);
         c.extend_from_slice(&(if big { 28u16 } else { 0 }).to_le_bytes());
         c.extend_from_slice(&0u16.to_le_bytes()); // comment
         c.extend_from_slice(&0u16.to_le_bytes()); // disk
@@ -406,18 +465,17 @@ impl ZipWriter {
             c.extend_from_slice(&local.to_le_bytes());
         }
         self.count += 1;
+        h
     }
 
-    /// The finished archive.
-    pub fn finish(mut self) -> Vec<u8> {
-        let start = self.out.len() as u64;
+    /// The list and the records that end the archive, `start` bytes into it.
+    fn end(mut self, start: u64) -> Vec<u8> {
         let size = self.central.len() as u64;
-        self.out.append(&mut self.central);
+        let mut o = std::mem::take(&mut self.central);
         let big =
             self.zip64 || self.count >= u64::from(FULL16) || start >= u64::from(FULL32) || size >= u64::from(FULL32);
         if big {
-            let record = self.out.len() as u64;
-            let o = &mut self.out;
+            let record = start + o.len() as u64;
             o.extend_from_slice(&0x0606_4B50u32.to_le_bytes());
             o.extend_from_slice(&44u64.to_le_bytes());
             o.extend_from_slice(&MADE_BY.to_le_bytes());
@@ -435,7 +493,6 @@ impl ZipWriter {
             o.extend_from_slice(&1u32.to_le_bytes());
         }
         let count = if big { FULL16 } else { self.count as u16 };
-        let o = &mut self.out;
         o.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
         o.extend_from_slice(&[0; 4]);
         o.extend_from_slice(&count.to_le_bytes());
@@ -443,7 +500,97 @@ impl ZipWriter {
         o.extend_from_slice(&(if big { FULL32 } else { size as u32 }).to_le_bytes());
         o.extend_from_slice(&(if big { FULL32 } else { start as u32 }).to_le_bytes());
         o.extend_from_slice(&0u16.to_le_bytes());
+        o
+    }
+}
+
+impl ZipWriter {
+    /// A writer stamping each entry with `unix_seconds` (UTC).
+    pub fn new(unix_seconds: i64) -> ZipWriter {
+        ZipWriter { out: Vec::new(), heads: Heads::new(unix_seconds) }
+    }
+
+    /// Writes the Zip64 fields on every entry and the end, needed or not.
+    #[cfg(test)]
+    pub fn always_zip64(mut self) -> ZipWriter {
+        self.heads.zip64 = true;
+        self
+    }
+
+    /// Adds folder `name` (ending in `/`).
+    pub fn folder(&mut self, name: &str) {
+        self.entry(&folder_name(name), &[], FOLDER);
+    }
+
+    /// Adds `data` as file `name`, stored.
+    pub fn file(&mut self, name: &str, data: &[u8]) {
+        self.entry(name, data, 0);
+    }
+
+    fn entry(&mut self, name: &str, data: &[u8], attributes: u32) {
+        let local = self.out.len() as u64;
+        let head = self.heads.entry(name, data.len() as u64, crc32(data), local, attributes);
+        self.out.extend_from_slice(&head);
+        self.out.extend_from_slice(data);
+    }
+
+    /// The finished archive.
+    pub fn finish(mut self) -> Vec<u8> {
+        let end = self.heads.end(self.out.len() as u64);
+        self.out.extend_from_slice(&end);
         self.out
+    }
+}
+
+impl<'w> ZipStream<'w> {
+    /// A writer to `to` stamping each entry with `unix_seconds` (UTC).
+    pub fn new(to: &'w mut dyn Write, unix_seconds: i64) -> ZipStream<'w> {
+        ZipStream { to, at: 0, heads: Heads::new(unix_seconds) }
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.to.write_all(bytes)?;
+        self.at += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Adds folder `name` (ending in `/`).
+    pub fn folder(&mut self, name: &str) -> std::io::Result<()> {
+        let head = self.heads.entry(&folder_name(name), 0, 0, self.at, FOLDER);
+        self.put(&head)
+    }
+
+    /// Adds `data` as file `name`, stored.
+    pub fn file(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        let head = self.heads.entry(name, data.len() as u64, crc32(data), self.at, 0);
+        self.put(&head)?;
+        self.put(data)
+    }
+
+    /// Adds file `name` as `from` holds it, a block at a time, `go_on` asked before each: once it
+    /// says no the archive is given up ([`std::io::ErrorKind::Interrupted`]).
+    pub fn copied(
+        &mut self,
+        name: &str,
+        from: &ZipReader<'_>,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> std::io::Result<()> {
+        let (Some(size), Some(crc)) = (from.size(name), from.check_of(name)) else {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        };
+        let head = self.heads.entry(name, size, crc, self.at, 0);
+        self.put(&head)?;
+        from.blocks(name, &mut |block| {
+            if !go_on(block.len() as u64) {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            self.put(block)
+        })
+    }
+
+    /// Ends the archive.
+    pub fn finish(self) -> std::io::Result<()> {
+        self.to.write_all(&self.heads.end(self.at))
     }
 }
 
@@ -460,26 +607,77 @@ fn dos_time(unix_seconds: i64) -> (u16, u16) {
 
 /// The CRC-32 zip and PNG use.
 pub fn crc32(data: &[u8]) -> u32 {
-    const fn table() -> [u32; 256] {
-        let mut t = [0u32; 256];
+    let mut crc = Crc::default();
+    crc.add(data);
+    crc.sum()
+}
+
+/// A CRC-32 taken of bytes as they come. Eight bytes at a time: a project of hundreds of MB is
+/// checked whole at each open and each whole save.
+#[derive(Clone, Copy, Debug)]
+pub struct Crc(u32);
+
+impl Default for Crc {
+    fn default() -> Crc {
+        Crc(!0)
+    }
+}
+
+/// What each value of a byte comes to in a CRC-32, followed by 0 to 7 zero bytes.
+static CRC_TABLES: [[u32; 256]; 8] = crc_tables();
+
+#[allow(clippy::indexing_slicing)] // const evaluation: every index is below its array's length
+const fn crc_tables() -> [[u32; 256]; 8] {
+    let mut t = [[0u32; 256]; 8];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
+        }
+        t[0][i] = c;
+        i += 1;
+    }
+    let mut n = 1;
+    while n < 8 {
         let mut i = 0;
         while i < 256 {
-            let mut c = i as u32;
-            let mut k = 0;
-            while k < 8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-                k += 1;
-            }
-            #[allow(clippy::indexing_slicing)] // const evaluation: i is below 256
-            {
-                t[i] = c;
-            }
+            let c = t[n - 1][i];
+            t[n][i] = (c >> 8) ^ t[0][(c & 0xFF) as usize];
             i += 1;
         }
-        t
+        n += 1;
     }
-    const TABLE: [u32; 256] = table();
-    !data.iter().fold(!0u32, |c, &b| TABLE.get(usize::from((c as u8) ^ b)).copied().unwrap_or(0) ^ (c >> 8))
+    t
+}
+
+impl Crc {
+    /// Takes `data` in, after what it took before.
+    pub fn add(&mut self, data: &[u8]) {
+        let [t0, t1, t2, t3, t4, t5, t6, t7] = &CRC_TABLES;
+        let of = |t: &[u32; 256], b: u8| t.get(usize::from(b)).copied().unwrap_or(0);
+        let (words, rest) = data.as_chunks::<8>();
+        let mut c = self.0;
+        for &[b0, b1, b2, b3, b4, b5, b6, b7] in words {
+            let [c0, c1, c2, c3] = c.to_le_bytes();
+            c = of(t7, b0 ^ c0)
+                ^ of(t6, b1 ^ c1)
+                ^ of(t5, b2 ^ c2)
+                ^ of(t4, b3 ^ c3)
+                ^ of(t3, b4)
+                ^ of(t2, b5)
+                ^ of(t1, b6)
+                ^ of(t0, b7);
+        }
+        self.0 = rest.iter().fold(c, |c, &b| of(t0, (c as u8) ^ b) ^ (c >> 8));
+    }
+
+    /// The check of all it took.
+    pub fn sum(self) -> u32 {
+        !self.0
+    }
 }
 
 #[cfg(test)]
@@ -596,6 +794,66 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         assert!(ZipReader::in_file(&ZipFile::open(&path).unwrap()).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Written a piece at a time the archive is the same bytes; an entry copied from another is
+    /// too, and one that is damaged there is never copied for whole.
+    #[test]
+    fn an_archive_written_as_it_goes_is_the_same_bytes() {
+        let whole = archive(false);
+        let from = ZipReader::new(&whole).unwrap();
+        for copied in [false, true] {
+            let mut out = Vec::new();
+            let mut w = ZipStream::new(&mut out, 1_763_028_000);
+            for name in from.names() {
+                if name.ends_with('/') {
+                    w.folder(name).unwrap();
+                } else if copied {
+                    w.copied(name, &from, &mut |_| true).unwrap();
+                } else {
+                    w.file(name, &from.read(name).unwrap()).unwrap();
+                }
+            }
+            w.finish().unwrap();
+            assert!(out == whole, "copied: {copied}");
+        }
+        // called off, or damaged: an error, never a part of it taken for whole
+        let mut out = Vec::new();
+        let mut w = ZipStream::new(&mut out, 0);
+        let off = w.copied("P/Textures/T", &from, &mut |_| false).unwrap_err();
+        assert_eq!(off.kind(), std::io::ErrorKind::Interrupted);
+        let mut bad = whole.clone();
+        let middle = bad.len() / 2;
+        bad[middle] ^= 0xFF;
+        let bad = ZipReader::new(&bad).unwrap();
+        let mut out = Vec::new();
+        let mut w = ZipStream::new(&mut out, 0);
+        assert_eq!(w.copied("P/Textures/T", &bad, &mut |_| true).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    /// Two archives are known apart by what they list; the check of bytes taken in pieces is that of
+    /// the whole.
+    #[test]
+    fn archives_are_told_apart_and_checks_add_up() {
+        let of = |data: &[u8]| {
+            let mut w = ZipWriter::new(0);
+            w.file("a", data);
+            let bytes = w.finish();
+            ZipReader::new(&bytes).unwrap().known_by()
+        };
+        assert_eq!(of(b"one"), of(b"one"));
+        assert_ne!(of(b"one"), of(b"two"));
+        // (kept in files: the same in every version)
+        assert_eq!(sum_of(b""), sum_of(&[]));
+        assert_ne!(sum_of(&[0]), sum_of(&[0, 0]));
+        let data: Vec<u8> = (0..70_001u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let slow = !data.iter().fold(!0u32, |c, &b| CRC_TABLES[0][usize::from((c as u8) ^ b)] ^ (c >> 8));
+        for cut in [0, 1, 7, 8, 9, 4_099, data.len()] {
+            let mut crc = Crc::default();
+            crc.add(&data[..cut]);
+            crc.add(&data[cut..]);
+            assert_eq!(crc.sum(), slow, "cut at {cut}");
+        }
     }
 
     #[test]

@@ -11,9 +11,10 @@
 //! due while a pointer is down or the animation plays waits until they end (it is looked at again
 //! every second), so a stroke is never saved half drawn and drawing and playback are rarely shared
 //! with one; but for [`LONGEST_PUT_OFF_SECONDS`] at most, so an animation left playing (or a
-//! finger left resting on the screen) can't keep the work unsaved until the app is ended. Every
-//! save is whole: the file is written beside the project's and then moved over it, so a save cut
-//! short (the app killed mid-write) leaves the last one as it was. Saves never overlap: one waits
+//! finger left resting on the screen) can't keep the work unsaved until the app is ended. A save of a
+//! big project writes only what changed, into a file kept beside the project's (see
+//! [`crate::changes`]). Every save is whole: what it writes is written beside and then moved into
+//! place, so a save cut short (the app killed mid-write) leaves the last one as it was. Saves never overlap: one waits
 //! for the one before it to end. A save is due at once, too, whenever another clip opens (an
 //! animation clip entered or left) and after an import put something in, as the project is saved
 //! then. The interfaces call [`crate::Session::autosave`] off their own threads, so packing a big
@@ -50,6 +51,19 @@ pub struct LeavingNotice {
 #[uniffi::export]
 pub fn leaving_notice() -> LeavingNotice {
     LeavingNotice { after_ms: 300, text: "Saving…".to_owned() }
+}
+
+#[uniffi::export]
+impl Session {
+    /// The words of [`LeavingNotice`] now: how far the save is as well, once it has got anywhere (the
+    /// interface asks again while the notice shows).
+    pub fn leaving_text(&self) -> String {
+        let text = leaving_notice().text;
+        match self.shared.save_done.load(std::sync::atomic::Ordering::Relaxed) / 10 {
+            0 => text,
+            done => format!("{text} {done}%"),
+        }
+    }
 }
 
 /// The clock: when the next save is due (the session's clock), while a project file is open.

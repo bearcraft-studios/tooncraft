@@ -43,7 +43,7 @@ static OPEN: Mutex<BTreeMap<PathBuf, Open>> = Mutex::new(BTreeMap::new());
 pub(crate) struct Hold(PathBuf);
 
 /// What a project's file is known by, however its folder is spelled.
-fn known_by(project: &Path) -> PathBuf {
+pub(crate) fn known_by(project: &Path) -> PathBuf {
     let folder = project.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     match (std::fs::canonicalize(folder), project.file_name()) {
         (Ok(folder), Some(name)) => folder.join(name),
@@ -114,8 +114,11 @@ fn ask_waiting(lock: &Path) -> Asked {
 }
 
 impl Hold {
-    /// Holds the project at `project` for this app; refused while another window has it open.
+    /// Holds the project at `project` for this app; refused while another window has it open. What
+    /// this app still does with its file since it was left is called off first (see
+    /// [`crate::finishing`]).
     pub(crate) fn take(project: &Path) -> Result<Hold, FileError> {
+        crate::finishing::let_go(project);
         let key = known_by(project);
         let until = Instant::now() + ENDING;
         loop {
@@ -192,8 +195,10 @@ pub(crate) fn free(project: &Path) -> Result<(), FileError> {
 }
 
 /// What is at `path` (a project, or a folder of them at any depth) is free for this window:
-/// refused, by the first project of it open in another, if there is one.
+/// refused, by the first project of it open in another, if there is one. What this app still does
+/// with projects there since they were left is called off (see [`crate::finishing`]).
 pub(crate) fn all_free(path: &Path) -> Result<(), FileError> {
+    crate::finishing::let_go(path);
     if !path.is_dir() {
         return free(path);
     }

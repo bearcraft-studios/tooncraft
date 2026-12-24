@@ -279,8 +279,9 @@ pub(crate) fn write(
     numbers.sort_unstable();
     let next = numbers.last().map_or(1, |n| n.saturating_add(1));
     let to = folder.join(format!("Backup {next}.{ext}"));
-    // (copied a piece at a time: a big project's file is never held whole)
-    copy_whole(file, &to)?;
+    // (copied a piece at a time, the changes kept beside it put in: a big project's file is never
+    // held whole)
+    crate::copy_project_while(file, &to, |_| true)?;
     // the newest `keep` stay (the new one among them)
     numbers.push(next);
     let extra = numbers.len().saturating_sub(keep.max(1));

@@ -363,7 +363,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             // leaving (the system's Back) and a save that failed, here too: both show with the bars
             // below, which fullscreen leaves out, so the editor took strokes while its project was
             // saved and let go of (they were lost), and saves failed for as long as it lasted unsaid
-            if (vm.leaving) LeavingBox(vm.leavingShown)
+            if (vm.leaving) LeavingBox(vm.leavingShown, s::leavingText)
             SaveTroubleAlert(vm, w, h)
             return@BoxWithConstraints
         }
@@ -569,7 +569,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         HelpPages(vm, w, h)
         // leaving waits on the project's save: no input meanwhile, and (a slow save) a notice saying so
-        if (vm.leaving) LeavingBox(vm.leavingShown)
+        if (vm.leaving) LeavingBox(vm.leavingShown, s::leavingText)
         // a save that failed, told once; a leave's offers to leave without saving
         SaveTroubleAlert(vm, w, h)
         // no GPU device for the canvas, either way, told once
@@ -1361,14 +1361,20 @@ private fun SaveTroubleAlert(vm: CanvasViewModel, w: Float, h: Float) {
 
 /** A notice over the top of the canvas: whole for the core's hold time, then fading over its own
  *  time on the system's ease in and out; [count] tells one notice from the next of the same words. */
-/** Over the editor while leaving it waits on its save: takes every touch; once [shown], says it is saving, where notices show. */
+/** Over the editor while leaving it waits on its save: takes every touch; once [shown], says it is saving and how far it is ([says]: the core's words now), where notices show. */
 @Composable
-private fun LeavingBox(shown: Boolean) {
+private fun LeavingBox(shown: Boolean, says: () -> String) {
     val t = Look.theme
     val z = Look.sizes
-    val text = remember { io.github.artcraftandroid.tooncraft.core.leavingNotice().text }
     Box(Modifier.fillMaxSize().blockTouches())
     if (!shown) return
+    var text by remember { mutableStateOf(says()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            text = says()
+            kotlinx.coroutines.delay(200)
+        }
+    }
     Box(Modifier.fillMaxWidth().offset(0.dp, (z.topBar + z.noticeY - z.noticeHeight / 2f).dp), contentAlignment = Alignment.TopCenter) {
         Box(
             Modifier.height(z.noticeHeight.dp)

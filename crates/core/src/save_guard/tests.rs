@@ -159,10 +159,10 @@ fn an_emptied_project_never_takes_the_place_of_the_copy_with_drawings() {
     drop(drawn_file(&path, 1));
     std::fs::write(&previous, b"the copy with drawings").unwrap();
     // the file holds nothing drawn and a copy is kept: the copy stays
-    keep_previous(&path, false);
+    keep_previous(&path, false, &|_| true);
     let stayed = std::fs::read(&previous).unwrap();
     // must-fail: a file with drawings does take its place
-    keep_previous(&path, true);
+    keep_previous(&path, true, &|_| true);
     let replaced = std::fs::read(&previous).unwrap();
     let file = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_dir_all(&dir);

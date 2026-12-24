@@ -781,7 +781,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         }
     }
     if let Some(since) = state.leaving {
-        crate::leaving::notice(ui, canvas, since);
+        crate::leaving::notice(ui, canvas, since, &session.leaving_text());
     }
     if let Some(m) = state.log_trouble.clone()
         && crate::projects::top_alert(ui, screen, tooncraft_core::projects::SHARE_LOG, &m, &[("OK", false)]).is_some()

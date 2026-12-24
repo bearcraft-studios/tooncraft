@@ -1,7 +1,7 @@
 //! Files handed out where the user says (a finished export, projects exported), copied there on a
 //! thread of their own: the window goes on being drawn, its progress moving, however slow the
-//! drive. A copy is put in its place whole or not at all ([`copy_whole_while`]); one let go of
-//! ([`Copying`] dropped) stops at its next block and leaves nothing. A window closed meanwhile
+//! drive. A copy is put in its place whole or not at all ([`copy_project_while`]); one let
+//! go of ([`Copying`] dropped) stops at its next block and leaves nothing. A window closed meanwhile
 //! waits for it ([`Copying::when_over`]); an app that ends all the same calls it off ([`end_all`]).
 
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tooncraft_core::copy_whole_while;
+use tooncraft_core::copy_project_while;
 
 /// How long the app's end waits for copies called off to take away what they wrote (a drive that
 /// answers no more would hold it for ever).
@@ -76,7 +76,7 @@ impl Copying {
             let s = Over(s);
             let tell = tell;
             before.into_iter().for_each(|t| drop(t.join()));
-            let copied = copy_whole_while(&from, &to, |f| {
+            let copied = copy_project_while(&from, &to, |f| {
                 s.0.fraction.store(f.to_bits(), Ordering::Release);
                 #[cfg(test)]
                 if f > 0.0

@@ -20,13 +20,19 @@ use crate::symbol::SharedClip;
 #[derive(Clone, Debug)]
 pub struct SavedThumbnail {
     from: Vec<(SharedClip, (u32, u32))>,
-    png: Vec<u8>,
+    png: Arc<Vec<u8>>,
 }
 
 impl SavedThumbnail {
     /// `png`, clip `clip`'s thumbnail on a canvas of `size` as `p` holds it now (`shared`: the
     /// clip as `p` shares it, a symbol's; a scene's is copied).
-    fn new(p: &Project, clip: &Clip, shared: Option<&SharedClip>, size: (u32, u32), png: Vec<u8>) -> SavedThumbnail {
+    fn new(
+        p: &Project,
+        clip: &Clip,
+        shared: Option<&SharedClip>,
+        size: (u32, u32),
+        png: Arc<Vec<u8>>,
+    ) -> SavedThumbnail {
         let own = shared.cloned().unwrap_or_else(|| SharedClip::from(clip.clone()));
         let mut from = vec![(own, size)];
         from.extend(shown_in(p, clip).map(|s| (s.clip.clone(), (s.width, s.height))));
@@ -48,7 +54,7 @@ impl SavedThumbnail {
     }
 
     /// The PNG's bytes.
-    pub fn png(&self) -> &[u8] {
+    pub fn png(&self) -> &Arc<Vec<u8>> {
         &self.png
     }
 }
@@ -179,7 +185,7 @@ impl Thumbnails {
     ) -> Arc<SavedThumbnail> {
         drew_one();
         self.drawn += 1;
-        self.made(uuid, p, clip, shared, size, png)
+        self.made(uuid, p, clip, shared, size, Arc::new(png))
     }
 
     /// `png` kept as the thumbnail of clip `uuid` (as for [`SavedThumbnail::new`]).
@@ -190,7 +196,7 @@ impl Thumbnails {
         clip: &Clip,
         shared: Option<&SharedClip>,
         size: (u32, u32),
-        png: Vec<u8>,
+        png: Arc<Vec<u8>>,
     ) -> Arc<SavedThumbnail> {
         let t = Arc::new(SavedThumbnail::new(p, clip, shared, size, png));
         self.keep(uuid, Arc::clone(&t));
@@ -213,7 +219,7 @@ impl Thumbnails {
                     None => continue,
                 },
             };
-            out.made(&p.file.uuid(Kind::Object, *new), p, clip, shared, size, png.clone());
+            out.made(&p.file.uuid(Kind::Object, *new), p, clip, shared, size, Arc::clone(png));
         }
         out
     }

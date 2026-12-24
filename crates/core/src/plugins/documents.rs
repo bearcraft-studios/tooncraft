@@ -68,19 +68,16 @@ impl DocumentAccess for Projects {
             None => documents.iter().find(|d| open.as_deref().is_some_and(|o| same(o, &d.path))),
         };
         let d = found.ok_or_else(|| DocumentError::NotFound("no such project".to_owned()))?;
-        // what Share hands out: the project file as last saved (written whole, never half)
-        let bytes = std::fs::read(&d.path).map_err(|e| DocumentError::Failed(e.to_string()))?;
-        // (saved again while it was read: the next time)
-        let now = std::fs::metadata(&d.path).map_err(|e| DocumentError::Failed(e.to_string()))?;
-        let read_as = format!(
-            "{}-{}",
-            now.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos()),
-            now.len()
-        );
-        if read_as != d.revision {
-            return Err(DocumentError::Busy("it was being saved".to_owned()));
+        // what Share hands out: the project file as last saved (written whole, never half), called off
+        // when it is saved again meanwhile (the next time)
+        let as_listed = |_: f32| {
+            std::fs::metadata(&d.path).is_ok_and(|now| crate::library::revision_of(&d.path, &now) == d.revision)
+        };
+        match crate::copy_project_while(&d.path, to, as_listed) {
+            Ok(true) => {}
+            Ok(false) => return Err(DocumentError::Busy("it was being saved".to_owned())),
+            Err(e) => return Err(DocumentError::Failed(e.to_string())),
         }
-        crate::write_whole(to, &bytes).map_err(|e| DocumentError::Failed(e.to_string()))?;
         Ok(Exported { revision: d.revision.clone(), extension: projfile::EXTENSION.to_owned() })
     }
 

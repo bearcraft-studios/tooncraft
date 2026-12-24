@@ -13,6 +13,7 @@
 //! beyond the first, keys we don't use, other tables and files) is kept as it was read and written
 //! back untouched (see `kept`); [`Opened::skipped`] says what of it isn't shown.
 
+pub mod changes;
 mod ids;
 pub(crate) mod json;
 mod kept;
@@ -305,10 +306,10 @@ pub fn read(bytes: &[u8]) -> Result<Opened, Error> {
 /// Reads the project file at `path`, a piece at a time: only what the project needs is read
 /// (never the whole file at once), the memory for each piece asked for first. A refusal fails the
 /// read ([`Error::Memory`]): a project is never opened with parts of it left out for want of
-/// memory.
+/// memory. What changed since the file was written whole, kept beside it (see [`changes`]), is part
+/// of the project.
 pub fn read_path(path: &Path) -> Result<Opened, Error> {
-    let file = zip::ZipFile::open(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-    within_memory(|| read::project(&zip_source(zip::ZipReader::in_file(&file))?))
+    changes::read_known(path).map(|read| read.opened)
 }
 
 /// Reads what the projects screen shows of the project file in `bytes`: its record and the
@@ -317,10 +318,10 @@ pub fn peek(bytes: &[u8]) -> Result<Summary, Error> {
     within_memory(|| read::summary(&zip_source(zip::ZipReader::new(bytes))?))
 }
 
-/// [`peek`] at the project file at `path`, reading only the pieces it needs.
+/// [`peek`] at the project file at `path` (and what changed since, kept beside it), reading only the
+/// pieces it needs.
 pub fn peek_path(path: &Path) -> Result<Summary, Error> {
-    let file = zip::ZipFile::open(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-    within_memory(|| read::summary(&zip_source(zip::ZipReader::in_file(&file))?))
+    changes::peek(path)
 }
 
 /// What `read` comes to, unless the system refused memory to it meanwhile.
@@ -455,11 +456,28 @@ pub fn write_reusing(
     unix_seconds: i64,
     before: &Packs,
 ) -> Result<(Vec<u8>, Packs), Error> {
+    prepare(project, state, unix_seconds, before, &|_| true).map(|(file, packs)| (file.to_vec(), packs))
+}
+
+/// As [`write_reusing`], the file's parts put together and not written yet: a save writes them whole,
+/// or only those that differ from the file on the disk (see [`changes`]).
+///
+/// `draw` is asked before each clip, told how far the clips are (0..1), whether a thumbnail may still
+/// be drawn (each takes a phone up to a second): once it says no, the clips that need a new one are
+/// left without ([`changes::Prepared::owed`]), for a later save to draw. The picture standing for the
+/// project on the projects screen is always drawn.
+pub fn prepare(
+    project: &Project,
+    state: &EditState,
+    unix_seconds: i64,
+    before: &Packs,
+    draw: &dyn Fn(f32) -> bool,
+) -> Result<(changes::Prepared, Packs), Error> {
     let mut packs = Packs::for_project(project, before);
-    let (bytes, thumbnails) = write::project_with(project, state, unix_seconds, &packs)?;
+    let (file, thumbnails) = write::project_with(project, state, unix_seconds, &packs, draw)?;
     // (the thumbnails this save wrote anew or took from the save before, for the next)
     packs.thumbnails = thumbnails;
-    Ok((bytes, packs))
+    Ok((file, packs))
 }
 
 /// Writes `project` as [`write`] does but cleaned up: the files kept from the file it was read

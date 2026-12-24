@@ -51,6 +51,7 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("canvas.backup_*", "the app's own saving"),
     ("canvas.leave_unsaved", "the app's own saving"),
     ("canvas.close_project", "the app's own saving"),
+    ("canvas.leaving_text", "the app's own saving"),
     ("canvas.project_file", "the app's own saving"),
     ("canvas.project_path", "a place on disk, which plugins reach only through their own folders"),
     ("canvas.rename_project", "the project's file, the person's"),

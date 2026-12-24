@@ -123,8 +123,14 @@ impl Inner {
             let saved = projfile::peek(&bytes).ok()?.opened;
             Some((b, bytes, saved))
         });
+        // the changes beside the file are to the copy kept, when the file that can't be read was put
+        // together from the two as the project was left: with them it is the project as last saved,
+        // newer than any backup (and they go with it again once it is in the file's place)
+        let changes = projfile::changes::beside(&path);
+        let last_saved =
+            kept.is_some() && projfile::changes::standing_of(&previous, &changes) == projfile::changes::Standing::Goes;
         let (from, bytes) = match (kept, backed) {
-            (Some(k), Some((b, bytes, saved))) if saved >= k.opened => (b, bytes),
+            (Some(k), Some((b, bytes, saved))) if saved >= k.opened && !last_saved => (b, bytes),
             (Some(_), _) => (previous.clone(), std::fs::read(&previous).map_err(|_| NOT_RESTORED)?),
             (None, Some((b, bytes, _))) => (b, bytes),
             (None, None) => return Err(NOT_RESTORED),

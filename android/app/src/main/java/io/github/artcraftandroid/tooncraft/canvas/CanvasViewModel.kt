@@ -617,24 +617,42 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
      * The editor's project saved and let go of, then [then] on the saver's thread and [done] with
      * what it gave, the projects screen showing; the editor takes no input from here until then.
      * Never left with changes that couldn't be saved: the editor stays, and its alert offers to
-     * leave without saving.
+     * leave without saving. The library is told at once, whatever the saver still does: an app
+     * ended meanwhile starts on the projects screen, never in this project again.
      */
-    private fun <T> leaveEditor(then: () -> T, done: (T) -> Unit) = leave.start(
-        close = {
-            try {
-                session.closeProject()
-                true
-            } catch (e: FileException) {
-                Log.e(TAG, "saving the project", e)
-                saveFailed()
-                false
-            }
-        },
-        then = then,
-    ) { result ->
-        library.closed()
-        showingProjects = true
-        done(result)
+    private fun <T> leaveEditor(then: () -> T, done: (T) -> Unit) {
+        val told = Thread({ library.leaving() }, "tooncraft-leaving").apply { start() }
+        leave.start(
+            close = {
+                val saved = try {
+                    asTheScreenWaits { session.closeProject() }
+                    true
+                } catch (e: FileException) {
+                    Log.e(TAG, "saving the project", e)
+                    saveFailed()
+                    false
+                }
+                told.join()
+                if (!saved) library.stays()
+                saved
+            },
+            then = then,
+        ) { result ->
+            library.closed()
+            showingProjects = true
+            done(result)
+        }
+    }
+
+    /** [work] on the saver's thread at the screen's priority rather than below it: something waits for it. */
+    private fun <T> asTheScreenWaits(work: () -> T): T {
+        val was = Process.getThreadPriority(Process.myTid())
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+        try {
+            return work()
+        } finally {
+            Process.setThreadPriority(was)
+        }
     }
 
     /** Back to the projects screen, once the project is saved and let go of. */
@@ -676,15 +694,11 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
      * soon after). Done once the file is written (or couldn't be): see [LeavingSave].
      */
     fun save(): java.util.concurrent.Future<*> = saver.submit {
-        val was = Process.getThreadPriority(Process.myTid())
-        Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
         try {
-            session.save()
+            asTheScreenWaits { session.save() }
         } catch (e: FileException) {
             Log.e(TAG, "saving the project", e)
             saveFailed()
-        } finally {
-            Process.setThreadPriority(was)
         }
     }
 
@@ -918,7 +932,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         for (f in files) {
             val copy = File(dir, f.fileName)
             try {
-                File(f.path).copyTo(copy, overwrite = true)
+                // (the core's copy: the changes a big project keeps beside its file go into it)
+                io.github.artcraftandroid.tooncraft.core.copyProject(f.path, copy.path)
                 uris.add(FileProvider.getUriForFile(context, context.packageName + ".files", copy))
             } catch (e: Exception) {
                 io.github.artcraftandroid.tooncraft.RunLog.failed("exporting a file", e)

@@ -115,25 +115,28 @@ pub fn only_letting_go(raw: &mut egui::RawInput) {
     raw.hovered_files.clear();
 }
 
-/// The notice that the project is being saved, where the canvas's notices show, once it has been
-/// for as long as the core says.
-pub fn notice(ui: &Ui, canvas: Rect, since: Instant) {
-    let notice = tooncraft_core::autosave::leaving_notice();
-    let after = Duration::from_millis(notice.after_ms);
+/// How often the notice looks how far the save is.
+const LOOK: Duration = Duration::from_millis(200);
+
+/// The notice that the project is being saved, and how far that is (`text`: the core's words), where
+/// the canvas's notices show, once it has been for as long as the core says.
+pub fn notice(ui: &Ui, canvas: Rect, since: Instant, text: &str) {
+    let after = Duration::from_millis(tooncraft_core::autosave::leaving_notice().after_ms);
     let gone = since.elapsed();
     if gone < after {
         ui.ctx().request_repaint_after(after.saturating_sub(gone));
         return;
     }
+    ui.ctx().request_repaint_after(LOOK);
     let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("leaving")));
     let font = FontId::proportional(chrome::NOTICE_TEXT);
-    let words = p.layout_no_wrap(notice.text.clone(), font.clone(), Color32::WHITE).size().x;
+    let words = p.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
     let r = Rect::from_center_size(
         pos2(canvas.center().x, canvas.top() + chrome::NOTICE_Y),
         vec2(words + 2.0 * chrome::NOTICE_PADDING, chrome::NOTICE_HEIGHT),
     );
     p.rect_filled(r, chrome::NOTICE_RADIUS, c(theme().background0));
-    p.text(r.center(), Align2::CENTER_CENTER, &notice.text, font, c(theme().foreground));
+    p.text(r.center(), Align2::CENTER_CENTER, text, font, c(theme().foreground));
 }
 
 #[cfg(test)]

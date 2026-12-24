@@ -7,11 +7,12 @@
 //! while unpainted, and every other record, row, table and file as it was, while the object of
 //! ours it belongs to is still there.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+use super::changes::Prepared;
 use super::ids::{FileIds, Kind, is_plain, random_uuid};
 use super::json::{date, first_number, i64_at, int, num, object, str_at};
 use super::kept::{self, EditView, Extra, Kept, MetaD, Owner, ProjectKept, RawTable, Record, SceneTable, Snap};
@@ -21,7 +22,6 @@ use super::read::{
 use super::sqlite::{Schema, Value as Cell};
 use super::sqlitewrite::{self, NewTable};
 use super::thumbnails::Thumbnails;
-use super::zip::ZipWriter;
 use super::{EditState, Error, png};
 use crate::audio::{AudioUse, Sound, SoundType};
 use crate::blending::{self, Blend};
@@ -752,6 +752,9 @@ fn legacy_database(uuid: &str, clip: &Value) -> Vec<u8> {
     ])
 }
 
+/// The bytes of a file of the project's folder, and whether they were made by this save.
+type FileBytes = (Arc<Vec<u8>>, bool);
+
 struct Writer<'a> {
     p: &'a Project,
     ids: &'a FileIds,
@@ -774,7 +777,7 @@ struct Writer<'a> {
     protected: HashSet<String>,
     /// The rows of `res_shared_textures` for our layers, and the picture files.
     shared: Vec<Vec<Cell>>,
-    textures: BTreeMap<String, Cow<'a, [u8]>>,
+    textures: BTreeMap<String, Arc<Vec<u8>>>,
     /// Files kept from the file read that nothing names any more are left out (Clean Up).
     clean: bool,
     /// The UUIDs the project database lists: scenes, clips, videos, sounds, pictures.
@@ -785,6 +788,8 @@ struct Writer<'a> {
     packs: Option<&'a Packs>,
     /// The thumbnails drawn here or taken from `packs`, for the next save.
     thumbnails: Thumbnails,
+    /// Asked before each clip whether a thumbnail may still be drawn (see [`super::prepare`]).
+    draw: Option<&'a dyn Fn(f32) -> bool>,
 }
 
 /// A layer's picture packed for the file: where its painted part sits, its size, and the picture
@@ -978,6 +983,7 @@ impl<'a> Writer<'a> {
             dropped: Vec::new(),
             packs: None,
             thumbnails: Thumbnails::default(),
+            draw: None,
         };
         w.skip = w.left_out();
         w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
@@ -1486,7 +1492,7 @@ impl<'a> Writer<'a> {
     fn keep_texture(&mut self, texture: &str) {
         let kept = self.kept;
         if let Some(bytes) = kept.project.as_ref().and_then(|pk| pk.textures.get(texture)) {
-            self.textures.entry(texture.to_owned()).or_insert(Cow::Borrowed(&bytes[..]));
+            self.textures.entry(texture.to_owned()).or_insert_with(|| Arc::clone(bytes));
         }
     }
 
@@ -1581,7 +1587,7 @@ impl<'a> Writer<'a> {
     fn put_picture(&mut self, l: &DrawingLayer, owner: &str) -> Result<Option<crate::geom::IRect>, Error> {
         let packs = self.packs;
         let (at, size, container) = match packs.and_then(|p| p.by_stamp.get(&l.pixels.stamp())) {
-            Some(p) => (p.at, p.size, Cow::Borrowed(p.bytes.as_slice())),
+            Some(p) => (p.at, p.size, Arc::clone(&p.bytes)),
             None => {
                 let Some((r, mut px)) = l.pixels.cropped() else { return Ok(None) };
                 let (w, h) = (r.width(), r.height());
@@ -1591,7 +1597,7 @@ impl<'a> Writer<'a> {
                 swap_red_blue(&mut px);
                 let container = texture::encode(&Texture { width: tw, height: th, pixels: px })
                     .ok_or_else(|| Error::Io(format!("layer \"{}\" couldn't be packed", l.name)))?;
-                ((r.x0, r.y0), (w, h), Cow::Owned(container))
+                ((r.x0, r.y0), (w, h), Arc::new(container))
             }
         };
         let ((x, y), (w, h)) = (at, size);
@@ -3266,14 +3272,24 @@ impl<'a> Writer<'a> {
         sqlitewrite::write(&tables)
     }
 
-    /// Writes the project file; the kept files it left out (Clean Up), by their paths.
-    fn run(mut self, state: &EditState, unix_seconds: i64) -> Result<(Vec<u8>, Vec<String>, Thumbnails), Error> {
+    /// The UUID of the scene whose picture stands for the project on the projects screen (as
+    /// [`super::read::summary`] finds it).
+    fn cover(&self, scenes: &[String]) -> Option<String> {
+        let kept = self.kept.project.as_ref().and_then(|pk| str_at(&pk.record, "tC"));
+        kept.and_then(|c| scenes.iter().find(|s| *s == c)).or_else(|| scenes.first()).cloned()
+    }
+
+    /// Puts the project file together; the kept files it left out (Clean Up), by their paths.
+    fn run(mut self, state: &EditState, unix_seconds: i64) -> Result<(Prepared, Vec<String>, Thumbnails), Error> {
         let (p, ids, kept) = (self.p, self.ids, self.kept);
         let scenes: Vec<String> = p.scenes.iter().map(|c| ids.uuid(Kind::Object, c.id)).collect();
         let (tw, th) = thumbnail_size(p.width, p.height);
         let pk = kept.project.as_ref();
-        // every file but `data` by its path in the project folder (folders without contents)
-        let mut files: BTreeMap<String, Option<Cow<'a, [u8]>>> = BTreeMap::new();
+        // every file but `data` by its path in the project folder (folders without contents), and
+        // whether it was made here (else its bytes are the project's own, or the saves' before)
+        let mut files: BTreeMap<String, Option<FileBytes>> = BTreeMap::new();
+        let made = |bytes: Vec<u8>| Some((Arc::new(bytes), true));
+        let mut owed = 0;
         let symbols: Vec<String> = p.symbols.iter().map(|s| ids.uuid(Kind::Object, s.clip.id)).collect();
         let clips = p
             .scenes
@@ -3281,19 +3297,27 @@ impl<'a> Writer<'a> {
             .map(|c| (c, None, (p.width, p.height)))
             .chain(p.symbols.iter().map(|s| (&*s.clip, Some(&s.clip), (s.width, s.height))));
         let before = self.packs.map(|packs| &packs.thumbnails);
-        for ((clip, shared, size), uuid) in clips.zip(scenes.iter().chain(&symbols)) {
+        let cover = self.cover(&scenes);
+        let of = (scenes.len() + symbols.len()).max(1) as f32;
+        for (i, ((clip, shared, size), uuid)) in clips.zip(scenes.iter().chain(&symbols)).enumerate() {
+            let may_draw = self.draw.is_none_or(|draw| draw(i as f32 / of));
             let (db, changed) = self.scene(clip, size)?;
-            files.insert(format!("Animations/{uuid}.tsanim"), Some(Cow::Owned(db)));
+            files.insert(format!("Animations/{uuid}.tsanim"), made(db));
             // a clip saved unchanged keeps its thumbnail; one changed since the file was read
             // keeps the one the save before wrote while it shows the same (drawn on the
             // processor, a thumbnail takes a phone a second: a pack of clips taken in held each
             // save for minutes)
             let png = match pk.and_then(|pk| pk.thumbnails.get(uuid)).filter(|_| !changed) {
-                Some(png) => Cow::Borrowed(png.as_slice()),
+                Some(png) => Arc::clone(png),
                 None => match before.and_then(|b| b.current(uuid, p, clip, shared, size)) {
                     Some(t) => {
-                        self.thumbnails.keep(uuid, std::sync::Arc::clone(t));
-                        Cow::Borrowed(t.png())
+                        self.thumbnails.keep(uuid, Arc::clone(t));
+                        Arc::clone(t.png())
+                    }
+                    // (left out, never the old one kept: read back, that would pass for the clip's)
+                    None if !may_draw && cover.as_ref() != Some(uuid) => {
+                        owed += 1;
+                        continue;
                     }
                     None => {
                         let (tw, th) = if shared.is_some() { thumbnail_size(size.0, size.1) } else { (tw, th) };
@@ -3301,38 +3325,33 @@ impl<'a> Writer<'a> {
                         let shown = p.with_symbols_at(clip, frame, size);
                         let png = png::encode(tw, th, &render_frame_on(&shown, &p.file, size, frame, tw, th))
                             .unwrap_or_default();
-                        Cow::Owned(self.thumbnails.drew(uuid, p, clip, shared, size, png).png().to_vec())
+                        Arc::clone(self.thumbnails.drew(uuid, p, clip, shared, size, png).png())
                     }
                 },
             };
-            files.insert(format!("Thumbnails/{uuid}.png"), Some(png));
+            files.insert(format!("Thumbnails/{uuid}.png"), Some((png, false)));
         }
         let data = self.data(state, &scenes, &symbols);
         for (uuid, bytes) in std::mem::take(&mut self.textures) {
-            files.insert(format!("Textures/{uuid}"), Some(bytes));
+            files.insert(format!("Textures/{uuid}"), Some((bytes, false)));
         }
         for sound in p.sounds.iter().filter(|s| s.video.is_none()) {
             let uuid = ids.uuid(Kind::Object, sound.id);
-            files.insert(
-                format!("Audio/{uuid}.{}", sound.kind.extension()),
-                Some(Cow::Borrowed(sound.bytes.as_slice())),
-            );
+            files.insert(format!("Audio/{uuid}.{}", sound.kind.extension()), Some((Arc::clone(&sound.bytes), false)));
             if let Some(meta) = self.sound_meta(sound) {
-                files.insert(format!("Audio/{uuid}"), Some(Cow::Owned(meta)));
+                files.insert(format!("Audio/{uuid}"), made(meta));
             }
         }
         for video in &p.videos {
             let uuid = ids.uuid(Kind::Object, video.id);
-            files.insert(format!("Videos/{uuid}.mov"), Some(Cow::Borrowed(video.bytes.as_slice())));
+            files.insert(format!("Videos/{uuid}.mov"), Some((Arc::clone(&video.bytes), false)));
             if let Some(meta) = self.video_meta(video) {
-                files.insert(format!("Videos/{uuid}"), Some(Cow::Owned(meta)));
+                files.insert(format!("Videos/{uuid}"), made(meta));
             }
         }
         if let Some(pk) = pk {
             for (uuid, clip) in &pk.legacy_clips {
-                files
-                    .entry(format!("Animations/{uuid}.tsanim"))
-                    .or_insert_with(|| Some(Cow::Owned(legacy_database(uuid, clip))));
+                files.entry(format!("Animations/{uuid}.tsanim")).or_insert_with(|| made(legacy_database(uuid, clip)));
             }
             for (path, bytes) in &pk.files {
                 // a deleted sound's or video's facts go with it
@@ -3350,7 +3369,7 @@ impl<'a> Writer<'a> {
                     self.dropped.push(path.clone());
                     continue;
                 }
-                files.entry(path.clone()).or_insert(Some(Cow::Borrowed(bytes.as_slice())));
+                files.entry(path.clone()).or_insert_with(|| Some((Arc::clone(bytes), false)));
             }
             for dir in &pk.folders {
                 files.entry(format!("{dir}/")).or_insert(None);
@@ -3373,16 +3392,16 @@ impl<'a> Writer<'a> {
         files.retain(|k, v| v.is_none() || !folders.contains(k.as_str()));
         // the folder is named after the project
         let folder = if is_plain(&ids.project) { ids.project.clone() } else { random_uuid() };
-        let mut zip = ZipWriter::new(unix_seconds);
-        zip.folder(&folder);
-        zip.file(&format!("{folder}/data"), &data);
-        for (path, content) in &files {
+        let mut out = Prepared::new(folder, unix_seconds);
+        out.owed = owed;
+        out.file("data".to_owned(), Arc::new(data), true);
+        for (path, content) in files {
             match content {
-                None => zip.folder(&format!("{folder}/{path}")),
-                Some(bytes) => zip.file(&format!("{folder}/{path}"), bytes),
+                None => out.folder(path.trim_end_matches('/').to_owned()),
+                Some((bytes, made)) => out.file(path, bytes, made),
             }
         }
-        Ok((zip.finish(), self.dropped, self.thumbnails))
+        Ok((out, self.dropped, self.thumbnails))
     }
 }
 
@@ -3584,21 +3603,24 @@ pub(super) fn render_frame_on(
 
 /// Writes the project file.
 pub(super) fn project(p: &Project, state: &EditState, unix_seconds: i64) -> Result<Vec<u8>, Error> {
-    Writer::new(p, unix_seconds).run(state, unix_seconds).map(|(bytes, _, _)| bytes)
+    Writer::new(p, unix_seconds).run(state, unix_seconds).map(|(file, _, _)| file.to_vec())
 }
 
 /// As [`project`], with the pictures packed by `packs` (made by [`Packs::for_project`]) and the
 /// thumbnails it holds that still show their clips as they are; also every thumbnail written that
-/// wasn't the file's own (drawn here or taken from `packs`), for the next save.
+/// wasn't the file's own (drawn here or taken from `packs`), for the next save. `draw`: see
+/// [`super::prepare`].
 pub(super) fn project_with(
     p: &Project,
     state: &EditState,
     unix_seconds: i64,
     packs: &Packs,
-) -> Result<(Vec<u8>, Thumbnails), Error> {
+    draw: &dyn Fn(f32) -> bool,
+) -> Result<(Prepared, Thumbnails), Error> {
     let mut w = Writer::new(p, unix_seconds);
     w.packs = Some(packs);
-    w.run(state, unix_seconds).map(|(bytes, _, thumbnails)| (bytes, thumbnails))
+    w.draw = Some(draw);
+    w.run(state, unix_seconds).map(|(file, _, thumbnails)| (file, thumbnails))
 }
 
 /// As [`project`], leaving out the files kept from the file read that nothing in the project names
@@ -3610,5 +3632,5 @@ pub(super) fn project_cleaned(
 ) -> Result<(Vec<u8>, Vec<String>), Error> {
     let mut w = Writer::new(p, unix_seconds);
     w.clean = true;
-    w.run(state, unix_seconds).map(|(bytes, dropped, _)| (bytes, dropped))
+    w.run(state, unix_seconds).map(|(file, dropped, _)| (file.to_vec(), dropped))
 }

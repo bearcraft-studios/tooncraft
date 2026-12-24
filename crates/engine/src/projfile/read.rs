@@ -2748,7 +2748,7 @@ fn other_files(src: &dyn Source, scenes: &[String], sounds: &HashSet<String>, pk
                 match legacy_clip(&bytes).filter(|_| is_plain(clip)) {
                     Some(json) => pk.legacy_clips.push((clip.to_owned(), json)),
                     None => {
-                        pk.files.insert(entry, bytes);
+                        pk.files.insert(entry, std::sync::Arc::new(bytes));
                     }
                 }
                 continue;
@@ -2759,7 +2759,7 @@ fn other_files(src: &dyn Source, scenes: &[String], sounds: &HashSet<String>, pk
             && ours.contains(scene)
         {
             if let Some(bytes) = src.file(&entry) {
-                pk.thumbnails.insert(scene.to_owned(), bytes);
+                pk.thumbnails.insert(scene.to_owned(), std::sync::Arc::new(bytes));
             }
             continue;
         }
@@ -2767,7 +2767,7 @@ fn other_files(src: &dyn Source, scenes: &[String], sounds: &HashSet<String>, pk
             continue;
         }
         if let Some(bytes) = src.file(&entry) {
-            pk.files.insert(entry, bytes);
+            pk.files.insert(entry, std::sync::Arc::new(bytes));
         }
     }
 }

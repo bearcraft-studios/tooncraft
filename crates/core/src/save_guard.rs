@@ -73,42 +73,38 @@ pub(crate) fn previous_of(path: &Path) -> PathBuf {
 /// [`previous_of`] it, by a second name for the same file (no copy made; the save then puts a new
 /// file in its place). Not while the file holds nothing drawn and a copy is kept already
 /// (`file_painted`), so that a project emptied never takes the place of the copy with drawings.
-pub(crate) fn keep_previous(path: &Path, file_painted: bool) {
+/// Where a copy has to be made `go_on` hears how far it is (0..1), and calls it off: the copy kept
+/// before stays.
+pub(crate) fn keep_previous(path: &Path, file_painted: bool, go_on: &dyn Fn(f32) -> bool) {
     static TOLD: AtomicBool = AtomicBool::new(false);
     let previous = previous_of(path);
     if !path.is_file() || (!file_painted && previous.is_file()) {
         return;
     }
-    let _ = std::fs::remove_file(&previous);
     // a link costs nothing; where the system refuses one (Android doesn't let apps make them), a
     // copy of the file
-    if let Err(e) = link(path, &previous).or_else(|_| copy_beside(path, &previous))
+    if let Err(e) = link(path, &previous).or_else(|_| crate::copy_whole_while(path, &previous, go_on).map(|_| ()))
         && !TOLD.swap(true, Ordering::Relaxed)
     {
         log::warn!("the project's last save couldn't be kept beside it as a copy: {e} (told once)");
     }
 }
 
-/// A hard link of the file at `path` made at `to`.
+/// A hard link of the file at `path` made at `to`, in place of what was there.
 fn link(path: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if NO_LINKS.with(std::cell::Cell::get) {
         return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
     }
-    std::fs::hard_link(path, to)
-}
-
-/// The file at `path` copied to `to`, through a file beside it (`to.saving`, gone if the copy
-/// fails): `to` is whole or as it was.
-fn copy_beside(path: &Path, to: &Path) -> std::io::Result<()> {
     let mut beside = to.as_os_str().to_owned();
     beside.push(".saving");
     let beside = PathBuf::from(beside);
-    let copied = std::fs::copy(path, &beside).and_then(|_| std::fs::rename(&beside, to));
-    if copied.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    copied
+    let _ = std::fs::remove_file(&beside);
+    std::fs::hard_link(path, &beside)?;
+    let put = std::fs::rename(&beside, to);
+    // (renamed over another link of the same file it stays: nothing to do)
+    let _ = std::fs::remove_file(&beside);
+    put
 }
 
 #[cfg(test)]
@@ -121,24 +117,38 @@ thread_local! {
 /// in its place when there is one and it reads (never for a file too big for the memory free).
 /// The file that couldn't be read is moved aside (`name.tsproj.damaged`) and the copy put in its
 /// place, so that the next save starts from it.
-pub(crate) fn read_previous(path: &Path, why: &FileError, free: Option<u64>) -> Option<projfile::Opened> {
+pub(crate) fn read_previous(
+    path: &Path,
+    why: &FileError,
+    free: Option<u64>,
+) -> Option<(projfile::Opened, crate::changes::LastSave)> {
     let previous = previous_of(path);
     if matches!(why, FileError::NotEnoughMemory { .. }) || !previous.is_file() {
         return None;
     }
-    let opened = crate::read_project_within(&previous, free).ok()?;
+    let mut opened = crate::read_project_within(&previous, free).ok()?;
     if path.exists() {
         let _ = std::fs::rename(path, damaged_of(path));
     }
     if std::fs::hard_link(&previous, path).is_err() {
         let _ = crate::copy_whole(&previous, path);
     }
+    // (the next save writes the file whole)
+    let mut last = crate::changes::LastSave::of(path.to_path_buf());
+    // (the changes beside the file are to that copy when the file that couldn't be read had only just
+    // taken its place: they hold the work since, and are put into the file once the project is left)
+    if projfile::changes::standing(path) == projfile::changes::Standing::Goes
+        && let Ok(with) = crate::read_project_within(path, free)
+    {
+        opened = with;
+        (last.changes, last.place) = (true, false);
+    }
     log::warn!(
         "the project file couldn't be read ({}); the copy kept at the save before opened in its place: {}",
         crate::applog::work::hidden(&why.to_string(), &path.to_string_lossy()),
         Counts::of(&opened.project).line()
     );
-    Some(opened)
+    Some((opened, last))
 }
 
 /// Where the project file at `path` is put by when it can't be read and another takes its place.
@@ -148,8 +158,10 @@ pub(crate) fn damaged_of(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The project file at `path` taken away: its kept copy (and a damaged file moved aside) go with it.
+/// The project file at `path` taken away: its kept copy (and a damaged file moved aside), and the
+/// changes beside it, go with it.
 pub(crate) fn forget_previous(path: &Path) {
+    crate::changes::forget(path);
     let _ = std::fs::remove_file(previous_of(path));
     let _ = std::fs::remove_file(damaged_of(path));
 }

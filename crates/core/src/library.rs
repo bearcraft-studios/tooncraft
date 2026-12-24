@@ -23,7 +23,7 @@ use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, MAX_FPS, MAX_SIDE, MI
 use tooncraft_engine::projfile::{self, EditState, Summary};
 use tooncraft_engine::psdfile::build::Progress;
 
-use crate::{FileError, Thumbnail, held, unix_now_ms, write_whole};
+use crate::{FileError, Thumbnail, changes, held, unix_now_ms, write_whole};
 
 mod damaged;
 pub use damaged::{DamagedMenu, DamagedPlace, RestoreOutcome, damaged_notice_seconds, damaged_popover_place};
@@ -476,6 +476,12 @@ fn delete_for_good(path: &Path) -> Result<(), FileError> {
     Ok(())
 }
 
+/// What a project's file is known by as it is now (its facts `meta`): another once it is saved again.
+pub(crate) fn revision_of(path: &Path, meta: &std::fs::Metadata) -> String {
+    let (at, size) = changes::stamp(path, meta);
+    format!("{at}-{size}")
+}
+
 fn is_project_file(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case(projfile::EXTENSION))
 }
@@ -492,10 +498,6 @@ fn followed(id: &str, old: &str, new: &str) -> Option<String> {
 fn millis(t: std::io::Result<SystemTime>) -> Option<i64> {
     let d = t.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
     i64::try_from(d.as_millis()).ok()
-}
-
-fn nanos(t: std::io::Result<SystemTime>) -> u128 {
-    t.ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
 }
 
 /// A file name's stem for `name`: what a file name can't hold made `_`.
@@ -568,6 +570,8 @@ struct Inner {
     backups: PathBuf,
     /// Why the project open last time wasn't opened again (see [`ProjectLibrary::reopen`]).
     reopen_notice: Option<String>,
+    /// The project being left (see [`ProjectLibrary::leaving`]).
+    left: Option<String>,
     /// The items being renamed (their ids still those before), and the names they show already
     /// (see [`ProjectLibrary::show_renamed`]).
     naming: BTreeMap<String, String>,
@@ -707,7 +711,7 @@ impl Inner {
 
     /// The summary of the project file at `path` (as it is on disk now).
     fn summary(&mut self, path: &Path, meta: &std::fs::Metadata) -> Option<Arc<Summary>> {
-        let stamp = (nanos(meta.modified()), meta.len());
+        let stamp = changes::stamp(path, meta);
         if let Some(c) = self.cache.get(path).filter(|c| c.stamp == stamp) {
             return c.summary.clone();
         }
@@ -743,8 +747,9 @@ impl Inner {
             (item.modified, item.created) = (dates.modified, dates.created);
             return item;
         }
-        let stamp = nanos(e.meta.modified());
-        item.version = (stamp as u64) ^ e.meta.len().rotate_left(32);
+        let (stamp, size) = changes::stamp(&e.path, &e.meta);
+        item.size = size;
+        item.version = (stamp as u64) ^ size.rotate_left(32);
         match self.summary(&e.path, &e.meta) {
             Some(s) => {
                 item.kind = ItemKind::Project;
@@ -936,7 +941,7 @@ impl Inner {
                 unused(&dest, &stem, Some(projfile::EXTENSION), None)
             };
             let Some(to) = to else { continue };
-            match std::fs::rename(&path, &to) {
+            match changes::rename(&path, &to) {
                 Ok(()) => {
                     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let new_id = self.id_in(into, &name);
@@ -1182,6 +1187,7 @@ impl ProjectLibrary {
             made: BTreeMap::new(),
             backups: crate::backup::folder_beside(&root),
             reopen_notice: None,
+            left: None,
             naming: BTreeMap::new(),
             went: Vec::new(),
         };
@@ -1681,7 +1687,7 @@ impl ProjectLibrary {
     fn rename_project(&self, path: &Path, dir: &Path, name: &str) -> Result<PathBuf, FileError> {
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let beside = dir.join(format!(".{file}.renaming"));
-        let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (nanos(m.modified()), m.len()));
+        let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| changes::stamp(p, &m));
         let placed = loop {
             let before = stamp(path);
             #[cfg(test)]
@@ -1708,6 +1714,9 @@ impl ProjectLibrary {
                 }
                 crate::save_guard::move_previous(path, &to);
             }
+            // (what changed since the file was written whole is in the new one; not before the old
+            // one is gone, which is nothing without it)
+            changes::written_in(path);
             break Ok(to);
         };
         if placed.is_err() {
@@ -1738,7 +1747,7 @@ impl ProjectLibrary {
     /// A copy of the project at `path` in `dir`, made (and so opened) now. It is read and written
     /// with the library let go of (a big project takes a while, and the screen lists the projects
     /// meanwhile), under a name the screen doesn't list, then given a free name with it held.
-    fn duplicate_project(&self, path: &Path, dir: &Path) -> Result<PathBuf, FileError> {
+    pub(crate) fn duplicate_project(&self, path: &Path, dir: &Path) -> Result<PathBuf, FileError> {
         #[cfg(test)]
         tests::pause_at(path);
         let mut opened = projfile::read_path(path)?;
@@ -1992,10 +2001,10 @@ impl Inner {
                     let Ok(meta) = std::fs::metadata(&path) else { continue };
                     let Some(summary) = self.summary(&path, &meta) else { continue };
                     out.push(DocumentFile {
+                        revision: revision_of(&path, &meta),
                         path,
                         document: summary.id.clone(),
                         name: summary.name.clone(),
-                        revision: format!("{}-{}", nanos(meta.modified()), meta.len()),
                         stack: stack.clone(),
                         modified_ms: millis(meta.modified()).unwrap_or(0),
                     });
@@ -2063,6 +2072,8 @@ impl ProjectLibrary {
                 .ok_or_else(|| FileError::Io { reason: "no free file name".into() })?,
         };
         write_whole(&to, &bytes).map_err(|e| io(e, &to))?;
+        // (changes to the one it replaced)
+        changes::forget(&to);
         if let Some(id) = st.id_of(&to) {
             let now = st.stamp();
             st.settings.opened.insert(id.clone(), now);
@@ -2125,9 +2136,33 @@ impl ProjectLibrary {
         }
     }
 
+    /// Leaving the editor begins, its project saved first: should the app be ended meanwhile (a save
+    /// that seemed to take for ever), its next run starts on the projects screen, never in the project
+    /// that is hard to leave. The project itself opens from there as ever.
+    pub fn leaving(&self) {
+        let mut st = self.inner.lock();
+        if let Some(last) = st.settings.last.take() {
+            st.settings.opening = None;
+            st.left = Some(last);
+            st.save_settings();
+        }
+    }
+
+    /// The editor stays after all (its project couldn't be saved): the next run opens it again.
+    pub fn stays(&self) {
+        let mut st = self.inner.lock();
+        if let Some(left) = st.left.take()
+            && st.settings.last.is_none()
+        {
+            st.settings.last = Some(left);
+            st.save_settings();
+        }
+    }
+
     /// The editor has closed its project (back to the projects screen).
     pub fn closed(&self) {
         let mut st = self.inner.lock();
+        st.left = None;
         let opening = st.settings.opening.take().is_some();
         if st.settings.last.take().is_some() || opening {
             st.save_settings();

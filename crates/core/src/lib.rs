@@ -28,6 +28,7 @@ pub mod brush_editor;
 pub mod brushes;
 pub mod canvas_cover;
 pub mod canvas_trouble;
+mod changes;
 mod choice_api;
 pub mod chrome;
 mod clips_api;
@@ -43,6 +44,7 @@ pub mod export;
 mod export_api;
 mod export_frames;
 mod export_preview;
+pub mod finishing;
 mod fonts_api;
 mod gesture_api;
 mod gpu_keep;
@@ -136,6 +138,7 @@ pub use brush_api::{
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
 };
+pub use changes::copy_project_while;
 pub use clips_api::{
     ClipAddItem, LIBRARY_SIZES, LibrarySizes, SheetTabs, clip_action_label, clip_add_label, clip_add_menu,
     library_sizes, library_sorts, library_tab_label, library_tabs, new_folder_name, sheet_tabs,
@@ -940,50 +943,124 @@ pub fn project_file_name(name: String) -> String {
 /// Writes `bytes` to `path` whole: into a file beside it first, then over it, so that a failed save
 /// leaves the old file as it was.
 pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_whole_with(path, &mut |to| to.write_all(bytes))
+}
+
+/// Writes a file to `path` as [`write_whole`] does, `write` handing its bytes on as it makes them: a
+/// big project's file is never held whole in memory for it.
+pub(crate) fn write_whole_with(
+    path: &std::path::Path,
+    write: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".saving");
-    write_through(&std::path::PathBuf::from(beside), path, bytes, true)
+    write_through(&std::path::PathBuf::from(beside), path, true, write)
 }
 
 /// Writes `bytes` to `path` through the file `beside` (a name of the caller's own), as
 /// [`write_whole`] does but without waiting for the disk to hold it (for files written many at a
 /// time, or a cache). A write that fails (the disk full) leaves nothing behind either.
 pub(crate) fn write_beside(beside: &std::path::Path, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_through(beside, path, bytes, false)
+    write_through(beside, path, false, &mut |to| to.write_all(bytes))
 }
 
-/// Writes `bytes` into `beside`, then moves it over `path` (`sync`: once the disk holds it). A write
-/// that fails leaves nothing behind: never part of a file taking room the disk hasn't got.
-fn write_through(beside: &std::path::Path, path: &std::path::Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
-    use std::io::Write;
+/// Has `write` write a file at `beside`, then moves it over `path` (`sync`: once the disk holds it). A
+/// write that fails leaves nothing behind: never part of a file taking room the disk hasn't got.
+fn write_through(
+    beside: &std::path::Path,
+    path: &std::path::Path,
+    sync: bool,
+    write: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     #[cfg(test)]
-    if let Some(n) = CUT_SHORT.with(std::cell::Cell::take) {
-        // as an app killed in mid-write leaves it: part of the file beside, the file as it was
-        let mut f = std::fs::File::create(beside)?;
-        f.write_all(bytes.get(..n).unwrap_or(bytes))?;
-        return Err(std::io::Error::other("cut short"));
-    }
-    let written = (|| {
-        let mut f = std::fs::File::create(beside)?;
-        #[cfg(test)]
-        if let Some(room) = NO_SPACE.with(std::cell::Cell::get) {
-            // a disk with only `room` bytes left: that much is written, then it is full
-            f.write_all(bytes.get(..room).unwrap_or(bytes))?;
-            if room < bytes.len() {
-                return Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "No space left on device"));
-            }
-        }
-        f.write_all(bytes)?;
-        if sync {
-            f.sync_all()?;
-        }
-        drop(f);
+    let cut = CUT_SHORT.with(std::cell::Cell::get).is_some();
+    let written = Beside::new(beside, sync).and_then(|mut to| {
+        write(&mut to)?;
+        to.done()?;
         std::fs::rename(beside, path)
-    })();
+    });
+    // (as an app killed in mid-write leaves it: part of the file beside, the file as it was)
+    #[cfg(test)]
+    if cut {
+        return written;
+    }
     if written.is_err() {
         let _ = std::fs::remove_file(beside);
     }
     written
+}
+
+/// A file being written beside the one whose place it takes. The disk is waited for a little at a
+/// time (see [`COPY_FLUSH`]) when it is to hold the file before it is moved.
+pub(crate) struct Beside {
+    file: std::io::BufWriter<std::fs::File>,
+    sync: bool,
+    written: u64,
+    held: u64,
+    #[cfg(test)]
+    cut: Option<usize>,
+}
+
+impl Beside {
+    pub(crate) fn new(at: &std::path::Path, sync: bool) -> std::io::Result<Beside> {
+        Ok(Beside {
+            file: std::io::BufWriter::with_capacity(256 << 10, std::fs::File::create(at)?),
+            sync,
+            written: 0,
+            held: 0,
+            #[cfg(test)]
+            cut: CUT_SHORT.with(std::cell::Cell::take),
+        })
+    }
+
+    /// All of it is written: the disk holds it (when it is to).
+    pub(crate) fn done(mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.file)?;
+        #[cfg(test)]
+        if self.cut.is_some() {
+            return Err(std::io::Error::other("cut short"));
+        }
+        if self.sync { self.file.get_ref().sync_all() } else { Ok(()) }
+    }
+
+    /// Fails as a test wants it to, what still goes in written: the app killed after so many bytes,
+    /// or a disk with only so many left.
+    #[cfg(test)]
+    fn tried(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "No space left on device");
+        let room = NO_SPACE.with(std::cell::Cell::get);
+        let limits = [(self.cut, std::io::Error::other("cut short")), (room, full)];
+        for (most, e) in limits {
+            let left = most.map(|most| most.saturating_sub(self.written as usize));
+            if let Some(left) = left.filter(|left| *left < bytes.len()) {
+                self.file.write_all(bytes.get(..left).unwrap_or(bytes))?;
+                self.file.flush()?;
+                self.written += left as u64;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl std::io::Write for Beside {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        #[cfg(test)]
+        self.tried(bytes)?;
+        let n = std::io::Write::write(&mut self.file, bytes)?;
+        self.written += n as u64;
+        if self.sync && self.written - self.held >= COPY_FLUSH {
+            std::io::Write::flush(&mut self.file)?;
+            self.file.get_ref().sync_data()?;
+            self.held = self.written;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.file)
+    }
 }
 
 #[cfg(test)]
@@ -1283,6 +1360,11 @@ pub const OPEN_HEAP_SHARE: (u64, u64) = (3, 5);
 /// read the heap may grow by [`OPEN_HEAP_SHARE`] of it (where it is counted), past which the read
 /// stops cleanly. Opening a project and taking one into the Library both read this way.
 pub(crate) fn read_project_within(at: &std::path::Path, free: Option<u64>) -> Result<projfile::Opened, FileError> {
+    read_known_within(at, free).map(|read| read.opened)
+}
+
+/// As [`read_project_within`], with what the next save of the file starts from.
+fn read_known_within(at: &std::path::Path, free: Option<u64>) -> Result<projfile::changes::Read, FileError> {
     let len = std::fs::metadata(at).map_or(0, |m| m.len());
     if let Some(free) = free
         && len > free / OPEN_SHARE
@@ -1293,7 +1375,7 @@ pub(crate) fn read_project_within(at: &std::path::Path, free: Option<u64>) -> Re
     }
     let limit = tooncraft_engine::memory::heap().zip(free).map(|(h, f)| h + f / OPEN_HEAP_SHARE.1 * OPEN_HEAP_SHARE.0);
     tooncraft_engine::memory::set_heap_limit(limit);
-    let read = projfile::read_path(at).map_err(FileError::from);
+    let read = projfile::changes::read_known(at).map_err(FileError::from);
     tooncraft_engine::memory::set_heap_limit(None);
     read
 }
@@ -1499,10 +1581,12 @@ pub(crate) struct Shared {
     pub(crate) state: Mutex<State>,
     pub(crate) wake: Condvar,
     started: Instant,
-    /// Held through each save of the project, so that saves never overlap; it keeps the pictures
-    /// the last save packed, and the file they went to (the next save of it packs again only what
-    /// was painted since).
-    pub(crate) saving: Mutex<Option<(std::path::PathBuf, projfile::Packs)>>,
+    /// Held through each save of the project, so that saves never overlap; it keeps what the last
+    /// save (or the open) hands the next: the pictures packed and what is known of the file, so that
+    /// the next packs again only what was painted since and writes only what changed.
+    pub(crate) saving: Mutex<Option<changes::LastSave>>,
+    /// How far the save under way is, in thousandths (see [`Session::leaving_text`]).
+    pub(crate) save_done: std::sync::atomic::AtomicU32,
     /// The timeline's pictures asked for and made (see [`pictures`]), and the worker's wake-up.
     pub(crate) pictures: Mutex<pictures::Pictures>,
     pub(crate) pictures_wake: Condvar,
@@ -1832,9 +1916,13 @@ impl Session {
         }
     }
 
-    /// Opens what was read, from the file at `file` if it came from one (saving goes back there).
-    fn open_read(&self, opened: projfile::Opened, file: Option<(std::path::PathBuf, held::Hold)>) -> OpenedProject {
-        let (file, hold) = file.unzip();
+    /// Opens what was read, from a file if it came from one (saving goes back there).
+    fn open_read(&self, opened: projfile::Opened, file: Option<(changes::LastSave, held::Hold)>) -> OpenedProject {
+        let (last, hold) = file.unzip();
+        let file = last.as_ref().map(|l| l.path.clone());
+        // (a save under way ends first; none begins until the project is there)
+        let mut saving = self.shared.saving.lock();
+        *saving = last;
         let report = OpenedProject {
             name: opened.project.name.clone(),
             scenes: u32::try_from(opened.project.scenes.len()).unwrap_or(u32::MAX),
@@ -1877,6 +1965,7 @@ impl Session {
             let (clip, gate) = (st.editor.clip().map(|c| c.id), st.backup_gate(false));
             st.backup.open(opened.state.minutes_open, now, clip, gate);
         });
+        drop(saving);
         report
     }
 }
@@ -1887,6 +1976,7 @@ impl Session {
 pub(crate) struct SaveTimes {
     pub(crate) whole: std::time::Duration,
     pub(crate) held: std::time::Duration,
+    /// How many bytes it wrote.
     pub(crate) bytes: usize,
     /// How many pictures it packed anew (the rest as the save before packed them).
     pub(crate) packed: usize,
@@ -1907,21 +1997,27 @@ pub struct SaveTrouble {
 /// The button of a failed leave's alert that leaves the project as it was last saved.
 pub const LEAVE_UNSAVED: &str = "Leave Without Saving";
 
+/// How long a save may draw thumbnails (the clip standing for the project aside, always drawn): what is
+/// left waits for the next, or until the project is left (see [`finishing`]).
+const THUMBNAILS_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+/// As [`THUMBNAILS_FOR`], for the save that leaving the project waits on.
+const THUMBNAILS_FOR_LEAVING: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The open project's file let go of as the editor is left: nothing saves over it any more, and
-/// plugins listening are told it was left.
-fn let_go_of_file(st: &mut State) {
+/// plugins listening are told it was left. What held it for this window.
+fn let_go_of_file(st: &mut State) -> Option<held::Hold> {
     if st.file.is_some()
         && let Some(plugins) = &st.plugins
     {
         plugins.closed(&st.editor.project.file.project);
     }
     st.file = None;
-    st.hold = None;
     st.saved = None;
     st.backup.close();
     st.autosave.close();
     media_import::call_off(st);
     rasterize_job::call_off(st);
+    st.hold.take()
 }
 
 /// Saves failing, and whether that has been told.
@@ -1988,7 +2084,13 @@ impl Session {
     /// [`Session::save`], saying how long it took when it wrote the file. A failure is kept for
     /// [`Session::save_trouble`].
     pub(crate) fn save_timed(&self) -> Result<Option<SaveTimes>, FileError> {
-        let saved = self.save_timed_once();
+        self.save_drawing_for(THUMBNAILS_FOR)
+    }
+
+    /// As [`Session::save_timed`], thumbnails drawn for as long as `draw` at most.
+    fn save_drawing_for(&self, draw: std::time::Duration) -> Result<Option<SaveTimes>, FileError> {
+        let saved = self.save_timed_once(draw);
+        self.save_is_at(0.0);
         match &saved {
             Ok(Some(_)) => self.shared.state.lock().save_watch.saved(),
             Ok(None) => {}
@@ -2010,15 +2112,17 @@ impl Session {
         saved
     }
 
-    fn save_timed_once(&self) -> Result<Option<SaveTimes>, FileError> {
+    fn save_timed_once(&self, draw: std::time::Duration) -> Result<Option<SaveTimes>, FileError> {
         // one save at a time: a second waits for the first to end, then finds nothing changed
         let mut saving = self.shared.saving.lock();
         let started = Instant::now();
-        let (path, project, state, minutes, given, counts, file_counts) = {
+        let (path, project, state, minutes, given, counts, file_counts, place) = {
             let mut st = self.shared.state.lock();
             let Some(path) = st.file.clone() else { return Ok(None) };
             let now = (st.editor.project_to_keep(), st.editor.edit_state());
-            if st.saved.as_ref() == Some(&now) {
+            // (only where the editor is changed: another frame looked at, another layer chosen)
+            let place = st.saved.as_ref().is_some_and(|(p, _)| *p == now.0);
+            if place && st.saved.as_ref().is_some_and(|(_, state)| *state == now.1) {
                 return Ok(None);
             }
             // never a project with nothing drawn over a file with drawings, unless the user emptied it
@@ -2040,28 +2144,30 @@ impl Session {
             }
             let given = std::mem::take(&mut st.editor.thumbnails_given);
             // the minutes since the last backup go with whatever else is saved (alone, they save nothing)
-            (path, now.0, now.1, st.backup.minutes, given, counts, file_counts)
+            (path, now.0, now.1, st.backup.minutes, given, counts, file_counts, place)
         };
         let held = started.elapsed();
+        if saving.as_ref().is_none_or(|last| last.path != path) {
+            *saving = Some(changes::LastSave::of(path.clone()));
+        }
+        let Some(last) = saving.as_mut() else { return Ok(None) };
         // thumbnails a project taken in came with: given to this save and those after (kept by
         // them while their clips show the same, whether or not this one writes the file)
         if !given.is_empty() {
-            if !saving.as_ref().is_some_and(|(p, _)| *p == path) {
-                *saving = Some((path.clone(), projfile::Packs::default()));
-            }
-            if let Some((_, packs)) = saving.as_mut() {
-                packs.give_thumbnails(given);
-            }
+            last.packs.give_thumbnails(given);
         }
-        // the pictures the last save of this file packed, to be taken as they are where unchanged,
-        // and the thumbnails it wrote, where their clips show the same
-        let none = projfile::Packs::default();
-        let before = saving.as_ref().filter(|(p, _)| *p == path).map_or(&none, |(_, packs)| packs);
+        // the pictures the last save of this file packed taken as they are where unchanged, and the
+        // thumbnails it wrote, where their clips show the same
         let edit = projfile::EditState { minutes_open: minutes, ..state.clone() };
-        let (bytes, packs) = projfile::write_reusing(&project, &edit, unix_now(), before)?;
+        let at = unix_now();
+        let may_draw = |done: f32| {
+            self.save_is_at(done * 0.3);
+            started.elapsed() < draw
+        };
+        let (file, packs) = projfile::prepare(&project, &edit, at, &last.packs, &may_draw)?;
         let (fresh, drawn) = (packs.fresh(), packs.thumbnails().drawn());
         // (kept whether or not the file is written: they are what those pictures pack to)
-        *saving = Some((path.clone(), packs));
+        last.packs = packs;
         // the folder the file lay in renamed or taken away from outside the editor (another
         // window, the system's file manager): made again, so that the work is kept where it was
         // rather than nowhere, every save failing until the project is left unsaved
@@ -2073,10 +2179,16 @@ impl Session {
         }
         // (its lock went with that folder)
         held::hold_again(&path);
-        // the file as the save before left it kept beside it: what an open falls back on
-        save_guard::keep_previous(&path, file_counts.is_none_or(|b| b.painted > 0));
-        write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
-        let packs = saving.as_mut().map(|(_, packs)| packs);
+        // the file written, or only what changed kept beside it (see `changes`)
+        let all = file.bytes();
+        let written = last
+            .put(&file, place, file_counts.is_none_or(|b| b.painted > 0), &|done| {
+                self.save_is_at(0.3 + done * 0.7);
+                true
+            })
+            .map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
+        (last.owed, last.at) = (file.owed(), at);
+        drop(file);
         let mut backed = 0;
         self.with(|st| {
             if st.file.as_ref() == Some(&path) {
@@ -2084,13 +2196,11 @@ impl Session {
                 // can be let go of when memory is short (as the file's own pictures can) and read
                 // back when next wanted; the state saved shares them
                 let mut project = project;
-                if let Some(packs) = packs {
-                    let mut made = std::collections::HashMap::new();
-                    backed = st.editor.back_pictures(packs, &mut made);
-                    packs.back(&mut project, &mut made);
-                    // (the thumbnails' clips holding those pictures as backed too)
-                    packs.back_thumbnails(&project);
-                }
+                let mut made = std::collections::HashMap::new();
+                backed = st.editor.back_pictures(&last.packs, &mut made);
+                last.packs.back(&mut project, &mut made);
+                // (the thumbnails' clips holding those pictures as backed too)
+                last.packs.back_thumbnails(&project);
                 st.saved = Some((project, state));
             }
             if let Some(plugins) = &st.plugins {
@@ -2098,21 +2208,48 @@ impl Session {
                 plugins.saved(&p.file.project, &p.name);
             }
         });
-        let times = SaveTimes { whole: started.elapsed(), held, bytes: bytes.len(), packed: fresh };
+        let bytes = usize::try_from(written).unwrap_or(usize::MAX);
+        let times = SaveTimes { whole: started.elapsed(), held, bytes, packed: fresh };
         applog::work::told(
             "save",
             false,
             &format!(
-                "the project saved: {} KB in {} ms (the session held {} ms; {} pictures packed anew, {backed} backed by them; \
-                 {drawn} thumbnails drawn; {})",
+                "the project saved: {} KB{} in {} ms (the session held {} ms; {} pictures packed anew, {backed} backed by them; \
+                 {drawn} thumbnails drawn, {} put off; {})",
                 times.bytes / 1024,
+                if last.changes { format!(" of {} KB", all / 1024) } else { String::new() },
                 times.whole.as_millis(),
                 times.held.as_millis(),
                 times.packed,
+                last.owed,
                 counts.line()
             ),
         );
         Ok(Some(times))
+    }
+
+    /// The save under way is `done` (0..1) done.
+    fn save_is_at(&self, done: f32) {
+        let done = (done.clamp(0.0, 1.0) * 1000.0) as u32;
+        self.shared.save_done.store(done, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lets go of the open project's file, just saved: what is left to do with it (see
+    /// [`finishing`]), and its hold.
+    fn let_go_saved(&self) -> (Option<finishing::Left>, Option<held::Hold>) {
+        // (no save can begin between: what is left starts from the last one)
+        let mut saving = self.shared.saving.lock();
+        let last = saving.take();
+        self.with(|st| {
+            let left = last.filter(|last| st.file.as_ref() == Some(&last.path)).map(|last| {
+                let project = st.saved.as_ref().filter(|_| last.owed > 0).map(|(project, state)| {
+                    let minutes_open = st.backup.minutes;
+                    (project.clone(), projfile::EditState { minutes_open, ..state.clone() })
+                });
+                finishing::Left { last, project }
+            });
+            (left, let_go_of_file(st))
+        })
     }
 }
 
@@ -2122,19 +2259,24 @@ impl Session {
     /// file takes on the disk before, less after.
     pub(crate) fn clean_up(&self) -> Result<u64, FileError> {
         self.save()?;
-        let _saving = self.shared.saving.lock();
+        let mut saving = self.shared.saving.lock();
         let (path, project, state, minutes) = {
             let mut st = self.shared.state.lock();
             let Some(path) = st.file.clone() else { return Ok(0) };
             (path, st.editor.project_to_keep(), st.editor.edit_state(), st.backup.minutes)
         };
-        let before = settings_api::on_disk(&path);
+        let before = settings_api::project_on_disk(&path);
         let written_state = projfile::EditState { minutes_open: minutes, ..state.clone() };
         let (bytes, dropped) = projfile::write_cleaned(&project, &written_state, unix_now())?;
         if dropped.is_empty() {
             return Ok(0);
         }
         write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
+        // (another file than the last save knew, and nothing beside it any more)
+        changes::written_in(&path);
+        if let Some(last) = saving.as_mut() {
+            (last.origin, last.changes, last.place) = (None, false, true);
+        }
         let files = project.file.without_files(&dropped);
         self.with(|st| {
             if st.file.as_ref() == Some(&path) {
@@ -2146,7 +2288,7 @@ impl Session {
                 st.saved = Some((written, state));
             }
         });
-        let after = settings_api::on_disk(&path);
+        let after = settings_api::project_on_disk(&path);
         applog::work::told("save", false, &format!("the project cleaned up: {} files left out", dropped.len()));
         Ok(before.saturating_sub(after))
     }
@@ -2672,6 +2814,7 @@ impl Session {
                 wake: Condvar::new(),
                 started,
                 saving: Mutex::new(None),
+                save_done: std::sync::atomic::AtomicU32::new(0),
                 pictures: Mutex::new(pictures::Pictures::default()),
                 pictures_wake: Condvar::new(),
                 slow: Mutex::new(SlowFrames::default()),
@@ -3985,11 +4128,24 @@ impl Session {
         } else {
             let len = std::fs::metadata(at).map_or(0, |m| m.len());
             let free = self.memory_free();
+            // (a project left a moment ago whose thumbnails are still drawn takes memory)
+            finishing::draw_no_more();
             held::Hold::take(at).and_then(|hold| {
                 // a file that can't be read: the copy kept from the save before opens in its place
-                read_project_within(at, free)
-                    .or_else(|e| save_guard::read_previous(at, &e, free).ok_or(e))
-                    .map(|opened| (opened, Some((at.to_path_buf(), hold)), usize::try_from(len).unwrap_or(usize::MAX)))
+                let read = || {
+                    read_known_within(at, free)
+                        .map(|read| changes::known(at, read))
+                        .or_else(|e| save_guard::read_previous(at, &e, free).ok_or(e))
+                };
+                let mut opened = read()?;
+                // changes beside the file that the read never saw (their file couldn't be opened for a
+                // moment): read once more, and never opened without them
+                if changes::tidy(at, opened.1.changes).is_err() {
+                    opened = read()?;
+                    changes::tidy(at, opened.1.changes)
+                        .map_err(|e| FileError::Io { reason: format!("{}: {e}", at.display()) })?;
+                }
+                Ok((opened.0, Some((opened.1, hold)), usize::try_from(len).unwrap_or(usize::MAX)))
             })
         };
         let (opened, file, bytes) = read.inspect_err(|e| {
@@ -4106,17 +4262,22 @@ impl Session {
         Ok(self.save_timed()?.is_some())
     }
 
-    /// Leaves the open project (back to the projects screen): saves it as [`Session::save`] does,
-    /// then lets go of its file, so that nothing saves over it any more. If it can't be saved, it
-    /// stays tied to its file and the reason is returned.
+    /// Leaves the open project (back to the projects screen): saves it as [`Session::save`] does (at
+    /// once when nothing changed), then lets go of its file, so that nothing saves over it any more.
+    /// If it can't be saved, it stays tied to its file and the reason is returned. Only what keeps the
+    /// work safe is waited for: the rest is done on a thread of its own (see [`finishing`]).
     pub fn close_project(&self) -> Result<(), FileError> {
         // what is in hand (moved pixels, a Liquify session) is kept before the project goes
         self.edit(Editor::finish_all);
-        if let Err(e) = self.save() {
+        self.with(settings_api::keep_settings);
+        self.flush_settings();
+        if let Err(e) = self.save_drawing_for(THUMBNAILS_FOR_LEAVING) {
             self.shared.state.lock().save_watch.leave_failed();
             return Err(e);
         }
-        self.with(let_go_of_file);
+        if let (Some(left), hold) = self.let_go_saved() {
+            finishing::start(left, hold);
+        }
         Ok(())
     }
 
@@ -4128,7 +4289,7 @@ impl Session {
         self.edit(Editor::liquify_finish);
         let had = self.with(|st| {
             let had = st.file.is_some();
-            let_go_of_file(st);
+            drop(let_go_of_file(st));
             st.save_watch = SaveWatch::default();
             had
         });

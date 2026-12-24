@@ -390,6 +390,11 @@ pub fn on_disk(path: &Path) -> u64 {
     std::fs::read_dir(path).map_or(0, |entries| entries.flatten().map(|e| on_disk(&e.path())).sum())
 }
 
+/// The room the project file at `path` takes on the disk, with the changes kept beside it.
+pub fn project_on_disk(path: &Path) -> u64 {
+    on_disk(path) + on_disk(&tooncraft_engine::projfile::changes::beside(path))
+}
+
 /// What Convert Vector Groups to Vector Layers tells when it is done.
 fn converted_groups(made: usize) -> String {
     match made {
@@ -1355,7 +1360,7 @@ impl Session {
     /// of meanwhile (the interfaces call it off their own thread when Info shows, then build the
     /// page again if they changed): whether they changed.
     pub fn settings_measure(&self) -> bool {
-        self.measure_info_with(on_disk)
+        self.measure_info_with(project_on_disk)
     }
 
     /// Clear Cache (under its [`SettingsOutcome::Working`] sheet, off the interface's thread):
@@ -1425,8 +1430,13 @@ impl Session {
         let ext = tooncraft_engine::projfile::EXTENSION;
         let Some(to) = crate::library::unused(&dir, &stem, Some(ext), Some(&path)) else { return Ok(()) };
         if to != path {
-            std::fs::rename(&path, &to)
+            // (no save under way meanwhile; the next goes on from the last under the new name)
+            let mut saving = self.shared.saving.lock();
+            crate::changes::rename(&path, &to)
                 .map_err(|e| crate::FileError::Io { reason: format!("{}: {e}", path.display()) })?;
+            if let Some(last) = saving.as_mut().filter(|last| last.path == path) {
+                last.path.clone_from(&to);
+            }
             self.with(|st| {
                 if st.file.as_ref() == Some(&path) {
                     st.file = Some(to);
