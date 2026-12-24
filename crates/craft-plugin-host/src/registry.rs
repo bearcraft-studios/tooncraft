@@ -474,15 +474,21 @@ pub fn ago(then: u64, now: u64) -> Ago {
 
 /// `stats.json` read; what doesn't read is passed over (the whole file: no downloads known).
 pub fn read_stats(bytes: &[u8]) -> Stats {
+    checked_stats(bytes).unwrap_or_default()
+}
+
+/// [`read_stats`], saying when the file isn't one of downloads at all (cut short, or another page
+/// in its place): that is never kept.
+fn checked_stats(bytes: &[u8]) -> Result<Stats, Problem> {
     if bytes.len() > MOST_LIST {
-        return Stats::default();
+        return Err(Problem::TooBig);
     }
-    let Ok(v) = serde_json::from_slice::<Value>(bytes) else { return Stats::default() };
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| Problem::Unreadable)?;
+    let plugins = v.get("plugins").and_then(Value::as_object).ok_or(Problem::Unreadable)?;
     let mut stats = Stats {
         updated: v.get("updated").and_then(Value::as_str).filter(|t| is_time(t)).map(str::to_owned),
         ..Stats::default()
     };
-    let Some(plugins) = v.get("plugins").and_then(Value::as_object) else { return stats };
     for (id, counted) in plugins.iter().take(MOST_ENTRIES) {
         if !valid_id(id) {
             continue;
@@ -495,7 +501,7 @@ pub fn read_stats(bytes: &[u8]) -> Stats {
         let asset = counted_asset(counted);
         stats.plugins.insert(id.clone(), Counted { downloads, latest, updated, asset, notes });
     }
-    stats
+    Ok(stats)
 }
 
 // Browse
@@ -1128,16 +1134,21 @@ impl Store {
     }
 
     /// The downloads file read again (asking with its `ETag`): a plugin in a folder has its newest
-    /// release in it. None if it hasn't changed, or couldn't be read.
+    /// release in it. None if it hasn't changed, or couldn't be read: one that doesn't read never
+    /// replaces the copy kept.
     pub fn stats_again(&self, now: u64, fetch: Fetch) -> Option<Stats> {
-        let kept = self.folder.join(STATS).is_file();
+        // a copy kept that doesn't read is asked for whole: its ETag would be answered 304 for good
+        let kept = read_capped(&self.folder.join(STATS), MOST_LIST).is_some_and(|b| checked_stats(&b).is_ok());
         let read = if kept { self.read_state().stats } else { Read::default() };
-        match self.read_again(&self.sources.stats, &read, fetch) {
-            Ok(Some((bytes, etag))) => {
+        let again = self
+            .read_again(&self.sources.stats, &read, fetch)
+            .and_then(|changed| changed.map(|(bytes, etag)| Ok((checked_stats(&bytes)?, bytes, etag))).transpose());
+        match again {
+            Ok(Some((stats, bytes, etag))) => {
                 if self.keep(&self.folder.join(STATS), &bytes) {
                     self.change_state(|s| s.stats = Read { at: now, etag });
                 }
-                Some(read_stats(&bytes))
+                Some(stats)
             }
             Ok(None) => {
                 self.change_state(|s| s.stats.at = now);

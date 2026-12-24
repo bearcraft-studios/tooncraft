@@ -187,7 +187,11 @@ fn a_plugin_runs_two_at_once_the_rest_wait_and_stopping_cancels_them_all() {
     assert_eq!(told.end_of(other.unwrap())["result"], 7);
     jobs.cancel_all("jane.test");
     assert!(jobs.settled("jane.test", Duration::from_secs(10)), "{:?}", jobs.list("jane.test"));
-    // the one waiting went without a word, those running ended cancelled
+    // the one waiting went without a word, those running ended cancelled (a job leaves the list just before its end
+    // is told: the ends are waited for)
+    for &job in &started[..MOST_RUNNING] {
+        assert_eq!(told.end_of(job)["error"], "cancelled");
+    }
     let ends = told.all().into_iter().filter(|(p, m)| p == "jane.test" && m["type"] == "job").count();
     assert_eq!(ends, MOST_RUNNING);
 }

@@ -459,6 +459,36 @@ fn the_list_is_kept_read_again_with_its_etag_and_shown_offline() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// A downloads file cut short never takes the place of the good one, nor its ETag; and one kept by an
+/// earlier version of the app, with its ETag, is asked for whole again.
+#[test]
+fn a_downloads_file_that_does_not_read_is_never_kept_and_one_kept_before_is_read_again() {
+    let (store, folder) = store("stats-short");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    let whole = br#"{"plugins": {"jane.a": {"downloads": 7}}}"#;
+    net.answer(LIST, 200, &[("ETag", "\"v1\"")], &list_of(vec![entry_json("jane.a", "jane/a")]));
+    net.answer(STATS, 200, &[("ETag", "\"s1\"")], whole);
+    assert_eq!(store.refresh(1000, true, &fetch).problem, None);
+    let downloads = |c: Option<Catalogue>| c.unwrap().stats.plugins.get("jane.a").map(|p| p.downloads);
+    for bad in [&whole[..20], b"", b"[]", b"{}", b"<html>"] {
+        net.answer(STATS, 200, &[("ETag", "\"s2\"")], bad);
+        assert_eq!(store.stats_again(1001, &fetch), None);
+        assert_eq!(downloads(store.refresh(1001, true, &fetch).catalogue), Some(7), "{bad:?}");
+        assert_eq!(downloads(store.kept()), Some(7));
+    }
+    // asked with the good one's ETag still, so the whole file comes once it is there
+    net.answer(STATS, 200, &[("ETag", "\"s2\"")], br#"{"plugins": {"jane.a": {"downloads": 8}}}"#);
+    assert_eq!(downloads(store.refresh(1002, true, &fetch).catalogue), Some(8));
+    // cut short on the disk under the ETag the server still has
+    std::fs::write(store.folder.join(super::STATS), &whole[..20]).unwrap();
+    assert_eq!(downloads(store.refresh(1003, true, &fetch).catalogue), Some(8));
+    assert_eq!(downloads(store.kept()), Some(8));
+    // whole again, its ETag is asked with: unchanged
+    assert_eq!(store.stats_again(1004, &fetch), None);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 const REPO_RELEASE: &str = "https://api.github.com/repos/jane/grid/releases/latest";
 const ASSET: &str = "https://github.com/jane/grid/releases/download/v1.1.0/grid.craft-plugin";
 
