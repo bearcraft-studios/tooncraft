@@ -78,7 +78,9 @@ impl MergeWork {
         let mut project = self.project.clone();
         let clip = super::open_clip_of(&self.project, self.scene, self.open)?;
         let (upper, lower) = (clip.layers.get(self.upper)?, clip.layers.get(self.lower)?);
-        let blocks: [&[AnimationLayer]; 2] = [std::slice::from_ref(upper), std::slice::from_ref(lower)];
+        // the two rows alone, in time as the stretches are (a group round them may loop them)
+        let mut rows = tooncraft_engine::project::Clip { layers: vec![upper.clone(), lower.clone()], ..clip.clone() };
+        rows.layers.iter_mut().for_each(|r| r.depth = 0);
         let mut out = Vec::new();
         for s in &self.stretches {
             if matches!(s.holds, Holds::Copies(_)) {
@@ -99,7 +101,10 @@ impl MergeWork {
                     v
                 }
                 // both rows as they show at the stretch's first frame
+                // (symbols showing the frames of their clips it shows, keyed paths as they are there)
                 _ => {
+                    let shown = self.project.with_symbols_at(&rows, s.first, self.size);
+                    let blocks: Vec<&[AnimationLayer]> = shown.layers.iter().map(std::slice::from_ref).collect();
                     let pixels = rows_picture(&blocks, &self.project.file, s.first, self.fps, self.size, self.cap);
                     DrawingLayer { pixels, ..project.new_drawing_layer("Layer 1") }
                 }

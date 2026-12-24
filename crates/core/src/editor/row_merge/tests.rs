@@ -126,3 +126,51 @@ fn what_is_left_once_one_row_runs_out_is_copied_as_it_is() {
     let copied = &e.clip().unwrap().layers[0].drawings[2].layers[0];
     assert!(copied.keyframes.channel(POSITION).is_some_and(|c| c.keys.len() == 2));
 }
+
+/// Merged pictures show a symbol at the frame of its clip that is seen there, as the canvas does:
+/// not the one shown last, nor (in a group, whose rows keep a time of their own) another's.
+#[test]
+fn a_merged_picture_shows_the_symbols_frame_seen_at_its_first_frame() {
+    use tooncraft_engine::geom::Vec2;
+    for grouped in [false, true] {
+        let mut p = Project::new("m", 40, 20, 24);
+        // the clip: one pixel, a place further right on each of its six frames
+        let mut inner = p.new_animation_layer("Inner");
+        inner.drawings = (0..6u32)
+            .map(|k| {
+                let mut d = p.new_drawing(k + 1, 1);
+                d.layers[0].pixels.paste(k.cast_signed(), 0, 1, 1, &RED);
+                d
+            })
+            .collect();
+        let clip = p.new_symbol("S", (40, 20), 24, vec![inner]);
+        let mut top = p.new_animation_layer("Top");
+        let mut d = p.new_drawing(1, 6);
+        d.layers = vec![p.new_symbol_layer("Layer 1", clip, Vec2::ZERO)];
+        top.drawings = vec![d];
+        // seen from frame 1; the row under it starts at 3, where the merged picture does
+        let mut under = p.new_animation_layer("Under");
+        let mut d = p.new_drawing(3, 4);
+        d.layers[0].pixels.paste(20, 0, 10, 20, &BLUE.repeat(200));
+        under.drawings = vec![d];
+        let mut rows = vec![top, under];
+        if grouped {
+            // the group gone from the scene after its frame 2: its rows show nothing then
+            let mut group = p.new_row_group("Group");
+            group.group = Some(tooncraft_engine::groups::Group { end: Some(2), looping: None, ..Default::default() });
+            rows.iter_mut().for_each(|r| r.depth = 1);
+            rows.insert(0, group);
+        }
+        p.scenes[0].layers = rows;
+        p.scenes[0].settle_groups();
+        let mut e = Editor::new(p);
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        let at = usize::from(grouped);
+        assert!(e.merge_rows_down(at));
+        let row = &e.clip().unwrap().layers[at];
+        let both = &row.drawings[1];
+        assert_eq!((both.start, both.end(), both.layers.len()), (3, 6, 1));
+        let red: Vec<u32> = (0..8).filter(|&x| both.layers[0].pixels.pixel(x, 0) == RED).collect();
+        assert_eq!((red, both.layers[0].pixels.pixel(25, 5)), (vec![2], BLUE), "in a group: {grouped}");
+    }
+}
