@@ -66,11 +66,30 @@ def sources_digest(name):
     return digest.hexdigest()
 
 
+def std_source(folder):
+    """The `--remap-path-prefix` that names the standard library's source as rustc does without the
+    rust-src component (/rustc/<its commit>/): with it installed, rustc names the local copy instead
+    (in the user's toolchain folder)."""
+    def rustc(*args):
+        return subprocess.run(['rustc', *args], cwd=folder, capture_output=True, text=True, check=True).stdout
+    sysroot = rustc('--print', 'sysroot').strip()
+    commit = next(line.split(':', 1)[1].strip() for line in rustc('-vV').splitlines() if line.startswith('commit-hash:'))
+    return f"--remap-path-prefix={os.path.join(sysroot, 'lib', 'rustlib', 'src', 'rust')}=/rustc/{commit}/"
+
+
 def build(name):
-    """Plugin `name`'s module, built for release."""
-    manifest = os.path.join(PLUGINS, name, 'Cargo.toml')
-    subprocess.run(['cargo', 'build', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', manifest,
-                    '--target-dir', TARGET], check=True)
+    """Plugin `name`'s module, built for release, with no local path in it: a panic's location names
+    its source file, so the repository, cargo's home and the standard library's source go in under
+    fixed names."""
+    folder = os.path.join(PLUGINS, name)
+    env = dict(os.environ)
+    cargo_home = env.get('CARGO_HOME') or os.path.join(os.path.expanduser('~'), '.cargo')
+    flags = [f'--remap-path-prefix={ROOT}=/tooncraft', f'--remap-path-prefix={cargo_home}=/cargo', std_source(folder)]
+    env.pop('RUSTFLAGS', None)
+    env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags)
+    env['CARGO_INCREMENTAL'] = '0'
+    subprocess.run(['cargo', 'build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--target-dir',
+                    TARGET], cwd=folder, check=True, env=env)
     crate = name.replace('-', '_')
     with open(os.path.join(TARGET, 'wasm32-unknown-unknown', 'release', crate + '.wasm'), 'rb') as f:
         return f.read()

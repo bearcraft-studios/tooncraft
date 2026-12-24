@@ -119,6 +119,21 @@ mod tests {
         }
     }
 
+    /// A panic's place names its source file: packed without `pack_plugin.py`'s fixed names, that
+    /// is a folder of whoever packed it, their user name with it.
+    #[test]
+    fn no_bundled_file_names_a_folder_of_the_machine_it_was_packed_on() {
+        for (name, bytes) in BUNDLED {
+            let package = read_package(bytes).unwrap_or_else(|why| panic!("{name}: {why:?}"));
+            for (path, data) in &package.files {
+                for home in [r":\Users\", ":/Users/", "/home/", ".rustup", ".cargo"] {
+                    let held = data.windows(home.len()).any(|w| w.eq_ignore_ascii_case(home.as_bytes()));
+                    assert!(!held, "{name}: {path} holds {home:?}: {REPACK}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_bundled_plugins_come_off_and_run_as_imported_ones_do() {
         let dir = crate::plugins::tests::store("bundled");
