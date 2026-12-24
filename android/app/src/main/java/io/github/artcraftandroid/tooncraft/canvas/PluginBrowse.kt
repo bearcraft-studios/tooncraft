@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.artcraftandroid.tooncraft.core.PluginOffer
 import io.github.artcraftandroid.tooncraft.core.PluginRegistryInterface
+import io.github.artcraftandroid.tooncraft.core.PluginUpdate
 import io.github.artcraftandroid.tooncraft.core.RegistryList
 import io.github.artcraftandroid.tooncraft.core.RegistryOffer
 import io.github.artcraftandroid.tooncraft.core.RegistryPage
@@ -60,6 +61,10 @@ class PluginBrowse(
     var updates by mutableStateOf(0)
         private set
 
+    /** Those of them whose plugin the list doesn't show: a row each on the Plugins page. */
+    var unlisted by mutableStateOf<List<PluginUpdate>>(emptyList())
+        private set
+
     /** Install from URL's field is open, with what is typed in it. */
     var askingUrl by mutableStateOf(false)
         private set
@@ -88,6 +93,7 @@ class PluginBrowse(
         list = read
         query = read.query
         updates = read.updates.toInt()
+        unlisted = read.unlistedUpdates
     }
 
     fun search(text: String) {
@@ -133,6 +139,9 @@ class PluginBrowse(
 
     /** Listed plugin [id]'s newest release downloaded and offered for a yes first. */
     fun install(id: String) = download { it.offer(id) }
+
+    /** Installed plugin [id]'s newest release downloaded from where it came from, and offered for a yes first. */
+    fun update(id: String) = download { it.offerUpdate(id) }
 
     fun askUrl() {
         urlText = ""
@@ -189,14 +198,17 @@ class PluginBrowse(
 
     /** A plugin turned on or off, installed or removed: what Browse and the page show read again. */
     fun changed() {
-        if (list != null) runCatching { registry.list() }.getOrNull()?.let(::shown)
+        if (list != null) runCatching { registry.list() }.getOrNull()?.let(::shown) else if (updates > 0) countUpdates()
         page?.card?.id?.let { id -> page = runCatching { registry.page(id) }.getOrNull() ?: page }
     }
 
     /** The updates known, counted off the main thread, for the Plugins page's Browse row. */
     fun countUpdates() {
         scope.launch {
-            withContext(io) { runCatching { registry.updatesKnown() }.getOrNull() }?.let { updates = it.toInt() }
+            withContext(io) { runCatching { registry.updatesKnown() to registry.unlistedUpdates() }.getOrNull() }?.let { (known, off) ->
+                updates = known.toInt()
+                unlisted = off
+            }
         }
     }
 }

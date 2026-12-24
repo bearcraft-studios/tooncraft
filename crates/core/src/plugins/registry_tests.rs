@@ -260,7 +260,8 @@ fn an_update_is_known_shown_and_installed_keeping_the_plugin_on() {
     let list = registry.list();
     assert_eq!((list.updates, list.cards[0].badge.as_deref()), (1, Some("Update")));
     // installed by a tap, after the import screen again
-    let offered = registry.offer(HELLO.to_owned());
+    let offered = registry.offer_update(HELLO.to_owned());
+    assert!(offered.offer.message.ends_with("From github.com/jane/hello."), "{}", offered.offer.message);
     assert!(offered.offer.message.contains("Version 1.1.0"), "{}", offered.offer.message);
     assert_eq!(registry.install(), None);
     let hello = plugins.plugins().into_iter().find(|p| p.id == HELLO).unwrap();
@@ -480,6 +481,10 @@ fn a_plugin_in_a_folder_of_the_list_s_repository_shows_installs_and_updates_like
     let page = registry.load_page(TOOLS.to_owned()).unwrap();
     assert!(page.card.update);
     assert_eq!(page.version_line.as_deref(), Some("Version 1.1.0 (installed: 1.0.0)"));
+    let offered = registry.offer_update(TOOLS.to_owned());
+    assert!(offered.offer.message.contains("Version 1.1.0"), "{}", offered.offer.message);
+    assert!(offered.offer.message.ends_with("From github.com/bearcraft-studios/tooncraft-plugins."));
+    registry.decline();
     assert_eq!((registry.updates_known(), registry.check_updates().as_str()), (1, "1 plugin has an update."));
     let offered = registry.offer_url(format!("https://github.com/{LIST_REPO}/tree/main/plugins/tools"));
     assert!(offered.offer.message.contains("1.1.0"), "{}", offered.offer.message);
@@ -516,7 +521,7 @@ fn a_plugin_the_app_comes_with_shows_installed_and_updates_from_its_folder() {
     // a newer one: offered with what Restricted mode does to a file the app didn't come with
     serve_folder(&net, "1.1.0", &next);
     assert_eq!(registry.refresh(true).updates, 1);
-    let offered = registry.offer(TOOLS.to_owned());
+    let offered = registry.offer_update(TOOLS.to_owned());
     assert!(offered.offer.message.contains("Restricted mode is on"), "{}", offered.offer.message);
     assert_eq!(registry.install(), None);
     let page = registry.page(TOOLS.to_owned()).unwrap();
@@ -526,5 +531,145 @@ fn a_plugin_the_app_comes_with_shows_installed_and_updates_from_its_folder() {
     drop(plugins);
     let again = start();
     assert_eq!(again.plugins()[0].version, "1.1.0");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Release `version` of `repo`, carrying a plugin of `id` by Sam.
+fn serve_sams(net: &Net, repo: &str, id: &str, version: &str) {
+    let file = plugin_file_with(id, version, json!({ "author": "Sam" }));
+    let asset = format!("https://github.com/{repo}/releases/download/v{version}/sams.craft-plugin");
+    let release = json!({
+        "tag_name": format!("v{version}"), "published_at": "2026-12-02T10:00:00Z", "body": "",
+        "assets": [{ "name": "sams.craft-plugin", "browser_download_url": asset, "size": file.len(),
+            "digest": format!("sha256:{}", craft_plugin_host::digest::sha256(&file)) }]
+    });
+    let latest = format!("https://api.github.com/repos/{repo}/releases/latest");
+    net.answer(&latest, 200, &[("ETag", &format!("\"sam-{version}\""))], release.to_string().as_bytes());
+    net.answer(&asset, 200, &[], &file);
+}
+
+fn version_of(plugins: &Plugins, id: &str) -> String {
+    plugins.plugins().into_iter().find(|p| p.id == id).unwrap().version
+}
+
+#[test]
+fn a_plugin_from_another_repository_is_never_updated_from_the_list_s_entry_of_its_id() {
+    let (registry, plugins, net, folder) = registry("update-origin");
+    serve(&net, "1.0.0", &plugin_file(HELLO, "1.0.0"));
+    registry.refresh(true);
+    // Sam's Hello, from its address: the list has a Hello of its own, Jane's
+    serve_sams(&net, "sam/hello", HELLO, "1.0.0");
+    assert_eq!(registry.offer_url("https://github.com/sam/hello".to_owned()).offer.refused, None);
+    assert_eq!(registry.install(), None);
+    // only Jane's has something newer: no update of Sam's, on the card, the page or in the count
+    serve(&net, "1.5.0", &plugin_file(HELLO, "1.5.0"));
+    let list = registry.refresh(true);
+    assert_eq!((list.updates, list.cards[0].badge.as_deref()), (0, Some("Installed")));
+    let page = registry.load_page(HELLO.to_owned()).unwrap();
+    assert!(!page.card.update);
+    assert_eq!(registry.updates_known(), 0);
+    // Sam's has too: that one, though Jane's is the newest
+    serve_sams(&net, "sam/hello", HELLO, "1.1.0");
+    let list = registry.refresh(true);
+    assert_eq!((list.updates, list.cards[0].badge.as_deref()), (1, Some("Update")));
+    assert_eq!(list.unlisted_updates, [], "its page has Update");
+    let offered = registry.offer_update(HELLO.to_owned());
+    assert!(offered.offer.message.contains("Version 1.1.0"), "{}", offered.offer.message);
+    assert!(offered.offer.message.ends_with("From github.com/sam/hello (not on the plugin list)."));
+    assert_eq!(registry.install(), None);
+    assert_eq!((version_of(&plugins, HELLO).as_str(), registry.updates_known()), ("1.1.0", 0));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_plugin_from_a_file_s_address_is_updated_only_from_the_repository_the_file_was_a_release_of() {
+    let (registry, _plugins, net, folder) = registry("file-origin");
+    serve(&net, "1.0.0", &plugin_file(HELLO, "1.0.0"));
+    serve_sams(&net, "sam/hello", HELLO, "1.0.0");
+    registry.refresh(true);
+    let jane = "https://github.com/jane/hello/releases/download/v1.0.0/hello.craft-plugin";
+    let sam = "https://github.com/sam/hello/releases/download/v1.0.0/sams.craft-plugin";
+    for (address, updates) in [(sam, 0), (jane, 1)] {
+        serve(&net, "1.0.0", &plugin_file(HELLO, "1.0.0"));
+        assert_eq!(registry.offer_url(address.to_owned()).offer.refused, None, "{address}");
+        assert_eq!(registry.install(), None);
+        serve(&net, "1.5.0", &plugin_file(HELLO, "1.5.0"));
+        let list = registry.refresh(true);
+        assert_eq!((list.updates, list.cards[0].update), (updates, updates == 1), "{address}");
+        let offered = registry.offer_update(HELLO.to_owned());
+        assert_eq!(offered.offer.refused.is_none(), updates == 1, "{address}");
+        registry.decline();
+    }
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_plugin_the_list_doesn_t_show_is_updated_from_its_own_repository() {
+    const ONION: &str = "sam.onion";
+    let (registry, plugins, net, folder) = registry("unlisted");
+    serve(&net, "1.0.0", &plugin_file(HELLO, "1.0.0"));
+    registry.refresh(true);
+    serve_sams(&net, "sam/onion", ONION, "1.0.0");
+    registry.offer_url("sam/onion".to_owned());
+    assert_eq!(registry.install(), None);
+    assert_eq!(registry.unlisted_updates(), []);
+    serve_sams(&net, "sam/onion", ONION, "1.1.0");
+    let list = registry.refresh(true);
+    let update =
+        store::PluginUpdate { id: ONION.to_owned(), name: "Hello".to_owned(), versions: "1.0.0 to 1.1.0".to_owned() };
+    assert_eq!((list.updates, list.unlisted_updates.as_slice()), (1, [update.clone()].as_slice()));
+    assert_eq!(registry.unlisted_updates(), [update]);
+    let offered = registry.offer_update(ONION.to_owned());
+    assert!(offered.offer.message.ends_with("From github.com/sam/onion (not on the plugin list)."));
+    assert_eq!(registry.install(), None);
+    assert_eq!((version_of(&plugins, ONION).as_str(), registry.updates_known()), ("1.1.0", 0));
+    // one never installed has no home to update from
+    assert!(registry.offer_update("sam.nothing".to_owned()).offer.refused.is_some());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_folder_s_address_installs_that_plugin_from_the_folder_s_release_and_keeps_its_home() {
+    let (registry, plugins, net, folder) = registry("folder-address");
+    serve_folder(&net, "1.0.0", &plugin_file(TOOLS, "1.0.0"));
+    registry.refresh(true);
+    let offered = registry.offer_url(format!("https://github.com/{LIST_REPO}/tree/main/plugins/tools"));
+    assert_eq!((offered.offer.refused, offered.id.as_str()), (None, TOOLS));
+    assert_eq!(registry.install(), None);
+    // noted as the folder's: its updates come from there
+    let kept =
+        craft_plugin_host::registry::Store::new(format!("{folder}/plugin-store"), package::app(), store::sources());
+    let origin = kept.origin(TOOLS).unwrap();
+    assert_eq!((origin.repo.as_deref(), origin.folder.as_deref()), (Some(LIST_REPO), Some("tools")));
+    serve_folder(&net, "1.1.0", &plugin_file(TOOLS, "1.1.0"));
+    assert_eq!(registry.refresh(true).updates, 1);
+    assert_eq!(registry.offer_update(TOOLS.to_owned()).offer.refused, None);
+    assert_eq!(registry.install(), None);
+    assert_eq!(version_of(&plugins, TOOLS), "1.1.0");
+    // a release whose file isn't the list repository's own is taken from nowhere
+    let away = json!({ "plugins": { TOOLS: { "latest": "1.2.0", "updated": "2026-12-21T10:00:00Z", "size": 9,
+        "url": "https://github.com/mallory/tools/releases/download/tools-1.2.0/tools.craft-plugin",
+        "sha256": "0".repeat(64) } } });
+    net.answer(STATS, 200, &[("ETag", "\"away\"")], away.to_string().as_bytes());
+    registry.refresh(true);
+    assert!(registry.offer_update(TOOLS.to_owned()).offer.refused.is_some());
+    assert!(net.asked.lock().unwrap().iter().all(|u| !u.contains("mallory")));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_downloads_file_that_doesn_t_read_isn_t_kept_in_place_of_the_last_good_one() {
+    let (registry, _plugins, net, folder) = registry("bad-stats");
+    serve_folder(&net, "1.0.0", &plugin_file(TOOLS, "1.0.0"));
+    registry.refresh(true);
+    net.answer(STATS, 200, &[("ETag", "\"broken\"")], b"<html>try again later</html>");
+    registry.refresh(true);
+    let page = registry.load_page(TOOLS.to_owned()).unwrap();
+    assert_eq!((page.version_line.as_deref(), page.card.downloads), (Some("Version 1.0.0"), 12));
+    assert_eq!(registry.offer(TOOLS.to_owned()).offer.refused, None);
+    // read again as it is good again
+    serve_folder(&net, "1.1.0", &plugin_file(TOOLS, "1.1.0"));
+    registry.refresh(true);
+    assert_eq!(registry.page(TOOLS.to_owned()).unwrap().version_line.as_deref(), Some("Version 1.1.0"));
     let _ = std::fs::remove_dir_all(folder);
 }

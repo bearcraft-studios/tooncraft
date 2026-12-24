@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Ui, pos2, vec2};
 use tooncraft_core::plugins::registry::{
-    PluginRegistry, ReadmeBlock, RegistryCard, RegistryList, RegistryNetwork, RegistryOffer, RegistryPage,
-    RegistrySort, registry_sort_names,
+    PluginRegistry, PluginUpdate, ReadmeBlock, RegistryCard, RegistryList, RegistryNetwork, RegistryOffer,
+    RegistryPage, RegistrySort, registry_sort_names,
 };
 use tooncraft_core::plugins::{PluginOffer, Plugins};
 
@@ -35,7 +35,7 @@ enum Done {
     Page(String, Option<Box<RegistryPage>>),
     Offer(RegistryOffer),
     Checked(String, RegistryList),
-    Updates(u32),
+    Updates(u32, Vec<PluginUpdate>),
 }
 
 /// The plugin store's state on the desktop: the core's store (made the first time it is needed),
@@ -60,6 +60,8 @@ pub struct StoreUi {
     pub asking_url: bool,
     pub url: String,
     pub updates: u32,
+    /// Those of them whose plugin the list doesn't show: a row each on the Plugins page.
+    pub unlisted: Vec<PluginUpdate>,
     pub choosing_sort: bool,
     /// The plugin whose link was copied from its page, which then says so.
     pub copied: Option<String>,
@@ -113,6 +115,7 @@ impl StoreUi {
     fn shown(&mut self, list: RegistryList) {
         self.query.clone_from(&list.query);
         self.updates = list.updates;
+        self.unlisted.clone_from(&list.unlisted_updates);
         self.list = Some(list);
     }
 
@@ -146,7 +149,7 @@ impl StoreUi {
                     self.shown(list);
                     self.told = Some(said);
                 }
-                Done::Updates(n) => self.updates = n,
+                Done::Updates(n, unlisted) => (self.updates, self.unlisted) = (n, unlisted),
             }
         }
     }
@@ -197,7 +200,7 @@ impl StoreUi {
         if std::mem::replace(&mut self.counted, true) || (cfg!(test) && self.folder.is_none()) {
             return;
         }
-        self.spawn(plugins, |r| Done::Updates(r.updates_known()));
+        self.spawn(plugins, |r| Done::Updates(r.updates_known(), r.unlisted_updates()));
     }
 
     fn search(&mut self, plugins: &Arc<Plugins>) {
@@ -233,6 +236,14 @@ impl StoreUi {
         if !self.fetching {
             self.fetching = true;
             self.spawn(plugins, move |r| Done::Offer(r.offer(id)));
+        }
+    }
+
+    /// An installed plugin's newest release downloaded from where it came from, to be asked about.
+    fn update(&mut self, plugins: &Arc<Plugins>, id: String) {
+        if !self.fetching {
+            self.fetching = true;
+            self.spawn(plugins, move |r| Done::Offer(r.offer_update(id)));
         }
     }
 
@@ -288,6 +299,9 @@ impl StoreUi {
         let registry = self.registry(plugins);
         if self.list.is_some() {
             self.shown(registry.list());
+        } else if self.updates > 0 {
+            self.counted = false;
+            self.count_updates(plugins);
         }
         if let Some(id) = self.page.as_ref().map(|p| p.card.id.clone()) {
             self.page = registry.page(id).or(self.page.take());
@@ -471,8 +485,13 @@ pub fn word_row(ui: &mut Ui, label: &str, word: &str, colour: u32) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let p = ui.painter();
     let mid = r.center().y;
-    p.text(pos2(r.left(), mid), Align2::LEFT_CENTER, label, medium(14.0), c(theme().settings_label));
-    p.text(pos2(r.right(), mid), Align2::RIGHT_CENTER, word, FontId::proportional(14.0), c(colour));
+    let said = p.text(pos2(r.right(), mid), Align2::RIGHT_CENTER, word, FontId::proportional(14.0), c(colour));
+    // (a plugin's name may be long: cut short before the word)
+    let ink = c(theme().settings_label);
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), medium(14.0), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((said.left() - r.left() - 12.0).max(40.0));
+    let label = p.layout_job(job);
+    p.galley(pos2(r.left(), mid - label.size().y / 2.0), label, ink);
     response.clicked()
 }
 
@@ -654,8 +673,8 @@ fn readme(ui: &mut Ui, blocks: &[ReadmeBlock], pictures: &mut Pictures) {
     }
 }
 
-/// The Plugins page's card into the store: Browse Plugins with the updates known, and Check for
-/// Updates.
+/// The Plugins page's card into the store: Browse Plugins with the updates known, a row for each of
+/// them whose plugin the list doesn't show, and Check for Updates.
 pub fn browse_card(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) {
     st.count_updates(plugins);
     card(ui, |ui| {
@@ -668,6 +687,14 @@ pub fn browse_card(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) {
         let colour = if st.updates > 0 { theme().accent1 } else { theme().secondary_label };
         if word_row(ui, "Browse Plugins", &known, colour) {
             st.open(plugins);
+        }
+        // one the list doesn't show has no page there: updated from its row here
+        for u in st.unlisted.clone() {
+            line(ui);
+            let word = if st.fetching { "Downloading\u{2026}".to_owned() } else { format!("Update {}", u.versions) };
+            if word_row(ui, &u.name, &word, theme().accent1) {
+                st.update(plugins, u.id);
+            }
         }
         line(ui);
         if button_row(ui, if st.reading { "Checking\u{2026}" } else { "Check for Updates" }, false) {
@@ -854,7 +881,7 @@ pub fn store_page(ui: &mut Ui, st: &mut StoreUi, plugins: &Arc<Plugins>) -> Opti
             }
             Some(on) => {
                 if listed.update && button_row(ui, getting("Update"), false) {
-                    st.install(plugins, listed.id.clone());
+                    st.update(plugins, listed.id.clone());
                 }
                 if switch_row(ui, "On", on) {
                     plugins.set_on(listed.id.clone(), !on);

@@ -809,7 +809,10 @@ newest release's notes and its README.
   **off**; Restricted mode holds it like any plugin from outside the app.
 - **Updates** are looked for as Browse opens (each plugin's release at most every 6 hours) and on
   Refresh and **Check for Updates**, never in the background, and installed only by a tap. The plugin
-  keeps its settings, and stays on or off.
+  keeps its settings, and stays on or off. A plugin is updated from the repository or folder it came
+  from, never from a listed one that only has the same id; one from a file's own address gets
+  updates only if that file was a release's of its listed repository. One the list doesn't show is
+  updated from its row under Browse Plugins.
 - **Install from URL** takes `owner/name`, a GitHub address, or a plugin file's own address.
 - **A plugin kept in the list's repository** has an entry under `folders` (its `folder` names
   `plugins/<folder>/`, where its `README.md` and pictures are) instead of a `repo`; its releases are

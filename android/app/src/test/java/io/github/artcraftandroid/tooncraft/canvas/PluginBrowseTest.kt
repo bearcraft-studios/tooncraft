@@ -2,6 +2,7 @@ package io.github.artcraftandroid.tooncraft.canvas
 
 import io.github.artcraftandroid.tooncraft.core.PluginOffer
 import io.github.artcraftandroid.tooncraft.core.PluginRegistryInterface
+import io.github.artcraftandroid.tooncraft.core.PluginUpdate
 import io.github.artcraftandroid.tooncraft.core.RegistryCard
 import io.github.artcraftandroid.tooncraft.core.RegistryList
 import io.github.artcraftandroid.tooncraft.core.RegistryOffer
@@ -26,7 +27,7 @@ class PluginBrowseTest {
 
     private fun list(vararg ids: String, query: String = "", updates: UInt = 0u) = RegistryList(
         cards = ids.map(::card), summary = "Showing ${ids.size} plugins", note = null, empty = "No plugins found.",
-        updates = updates, query = query, sort = RegistrySort.DOWNLOADS, installedOnly = false,
+        updates = updates, unlistedUpdates = emptyList(), query = query, sort = RegistrySort.DOWNLOADS, installedOnly = false,
     )
 
     private fun page(id: String) = RegistryPage(
@@ -122,6 +123,35 @@ class PluginBrowseTest {
         assertTrue(offers.isEmpty())
         assertFalse(b.fetching)
         assertTrue("the address stays, to be put right", b.askingUrl)
+    }
+
+    @Test
+    fun anUpdateTheListDoesNotShowIsCountedAndTakenFromWhereThePluginCameFrom() {
+        val calls = Calls()
+        val offer = PluginOffer(name = "Onion", message = "Version 1.1.0", refused = null)
+        var known = listOf(PluginUpdate("sam.onion", "Onion", "1.0.0 to 1.1.0"))
+        val r = registry(calls) { name, _ ->
+            when (name) {
+                // (a method giving an unsigned number has a hash in its name)
+                "unlistedUpdates" -> known
+                "offerUpdate" -> RegistryOffer(offer, "sam.onion")
+                else -> if (name.startsWith("updatesKnown")) known.size else null
+            }
+        }
+        val offers = mutableListOf<PluginOffer>()
+        val b = browse(r, offers = offers)
+        b.countUpdates()
+        assertEquals(1, b.updates)
+        assertEquals(known, b.unlisted)
+        b.update("sam.onion")
+        assertEquals(listOf(offer), offers)
+        assertTrue(calls.made.contains("offerUpdate sam.onion"))
+        assertFalse("never the list's entry", calls.made.any { it.startsWith("offer ") })
+        // once it is in, with Browse never opened, its row goes
+        known = emptyList()
+        assertNull(b.accept())
+        assertEquals(0, b.updates)
+        assertTrue(b.unlisted.isEmpty())
     }
 
     @Test

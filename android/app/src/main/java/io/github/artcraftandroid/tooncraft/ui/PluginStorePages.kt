@@ -101,7 +101,7 @@ internal fun RemovedCoreCard(removed: List<RemovedCore>, onRestore: (String) -> 
     }
 }
 
-/** The card into the store: Browse Plugins with the updates known, and Check for Updates. */
+/** The card into the store: Browse Plugins with the updates known, a row for each of them whose plugin the list doesn't show, and Check for Updates. */
 @Composable
 internal fun BrowsePluginsCard(browse: PluginBrowse, onOpen: () -> Unit) {
     val t = Look.theme
@@ -113,6 +113,11 @@ internal fun BrowsePluginsCard(browse: PluginBrowse, onOpen: () -> Unit) {
             else -> "$n updates  ›"
         }
         WordRow("Browse Plugins", known, if (browse.updates > 0) rgb(t.accent1) else rgb(t.secondaryLabel), onTap = onOpen)
+        // one the list doesn't show has no page there: updated from its row here
+        for (u in browse.unlisted) {
+            Line()
+            WordRow(u.name, if (browse.fetching) "Downloading…" else "Update ${u.versions}", rgb(t.accent1)) { browse.update(u.id) }
+        }
         Line()
         ButtonRow(if (browse.reading) "Checking…" else "Check for Updates") { browse.checkUpdates() }
     }
@@ -352,7 +357,7 @@ internal fun PluginStorePage(browse: PluginBrowse, onBack: () -> Unit, onTurn: (
             if (on == null) {
                 ButtonRow(getting("Install")) { browse.install(card.id) }
             } else {
-                if (card.update) ButtonRow(getting("Update")) { browse.install(card.id) }
+                if (card.update) ButtonRow(getting("Update")) { browse.update(card.id) }
                 SwitchRow("On", on) { onTurn(card.id, it) }
                 Line()
                 ButtonRow("Remove", destructive = true) { onRemove(card.id) }

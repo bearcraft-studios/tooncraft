@@ -4891,12 +4891,20 @@ impl PluginsStage {
 
     /// [`PluginsStage::serve`], its manifest naming where to support its author if `funded`.
     fn serve_with(&self, version: &str, funded: bool) {
+        let file = Self::file(crate::plugin_store::sample::GRID, version, funded);
+        self.net.release(version, file.len());
+        let at = format!("https://github.com/sample/grid-tools/releases/download/{version}/grid.craft-plugin");
+        self.net.answer(&at, 200, &[], &file);
+    }
+
+    /// A plugin that comes with the app, as Grid Tools of `id` at `version`.
+    fn file(id: &str, version: &str, funded: bool) -> Vec<u8> {
         use tooncraft_engine::projfile::{ZipReader, ZipWriter};
         let own = include_bytes!("../../crates/core/bundled-plugins/interface-look.craft-plugin");
         let zip = ZipReader::new(own).unwrap();
         let manifest = String::from_utf8(zip.read("manifest.json").unwrap()).unwrap();
         let manifest = manifest
-            .replace("io.github.artcraftandroid.interface-look", crate::plugin_store::sample::GRID)
+            .replace("io.github.artcraftandroid.interface-look", id)
             .replace("Interface Look", "Grid Tools")
             .replace("\"1.0.0\"", &format!("\"{version}\""));
         let manifest = match funded {
@@ -4906,10 +4914,7 @@ impl PluginsStage {
         let mut file = ZipWriter::new(0);
         file.file("manifest.json", manifest.as_bytes());
         file.file("plugin.wasm", &zip.read("plugin.wasm").unwrap());
-        let file = file.finish();
-        self.net.release(version, file.len());
-        let at = format!("https://github.com/sample/grid-tools/releases/download/{version}/grid.craft-plugin");
-        self.net.answer(&at, 200, &[], &file);
+        file.finish()
     }
 }
 
@@ -5084,6 +5089,43 @@ fn a_plugin_kept_in_the_list_s_folders_and_its_pictures_show_in_browse_and_on_it
     // a plugin's own repository's: its README's picture too
     s.click("Grid Tools");
     assert!(s.shows("The grid panel"));
+}
+
+#[test]
+fn an_update_of_a_plugin_the_list_doesn_t_show_is_taken_from_its_row() {
+    let mut s = PluginsStage::new("unlisted");
+    // Grid Tools as Sam keeps it, under an id the list hasn't
+    let id = "sam.grid";
+    let serve = |s: &PluginsStage, version: &str| {
+        let file = PluginsStage::file(id, version, false);
+        let at = format!("https://github.com/sam/grid/releases/download/{version}/grid.craft-plugin");
+        let release = format!(
+            r#"{{"tag_name": "{version}", "published_at": "2026-12-01T10:00:00Z", "body": "",
+            "assets": [{{"name": "grid.craft-plugin", "browser_download_url": "{at}", "size": {}}}]}}"#,
+            file.len()
+        );
+        let tag = format!("\"{version}\"");
+        let latest = "https://api.github.com/repos/sam/grid/releases/latest";
+        s.net.answer(latest, 200, &[("ETag", &tag)], release.as_bytes());
+        s.net.answer(&at, 200, &[], &file);
+    };
+    serve(&s, "1.2.0");
+    s.click("Browse Plugins");
+    s.state.settings.plugins.store.asking_url = true;
+    s.state.settings.plugins.store.url = "sam/grid".to_owned();
+    s.frames();
+    s.click("Install");
+    s.click("Install");
+    assert!(s.kept(id).is_some());
+    serve(&s, "1.3.0");
+    s.click("Refresh");
+    s.click("Plugins");
+    assert!(s.shows("1 update") && s.shows("Update 1.2.0 to 1.3.0"));
+    s.click("Update 1.2.0 to 1.3.0");
+    assert!(s.shows("From github.com/sam/grid (not on the plugin list)."));
+    s.click("Install");
+    assert_eq!(s.kept(id).unwrap().version, "1.3.0");
+    assert!(!s.shows("1 update") && !s.shows("Update 1.2.0"));
 }
 
 #[test]

@@ -6,12 +6,13 @@
 //! The calls that read the network wait for it: an interface makes them off its own thread. The rest
 //! read what is kept, and are quick.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_plugin_host::app::{Request, Response};
 use craft_plugin_host::registry::{
     self as shared, Ago, Browse, Catalogue, Download, Entry, Home, Installed, Listing, Problem, Release, Sort, Source,
-    Store, readme,
+    Store, Update, readme,
 };
 
 use super::{PluginHeader, PluginOffer, PluginRequest, PluginResponse, Plugins, package};
@@ -116,10 +117,21 @@ pub struct RegistryList {
     pub empty: String,
     /// The updates known for the plugins installed.
     pub updates: u32,
+    /// Those of them whose plugin the list doesn't show (from Install from URL), by name.
+    pub unlisted_updates: Vec<PluginUpdate>,
     /// The search, the order and whether only what is installed shows, as now.
     pub query: String,
     pub sort: RegistrySort,
     pub installed_only: bool,
+}
+
+/// An update known for a plugin installed.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PluginUpdate {
+    pub id: String,
+    pub name: String,
+    /// "1.0.0 to 1.1.0".
+    pub versions: String,
 }
 
 /// A block of a README, as a plugin's page draws it.
@@ -412,10 +424,11 @@ impl PluginRegistry {
     fn list_of(&self, catalogue: Option<&Catalogue>) -> RegistryList {
         let installed = self.installed();
         let browse = locked(&self.browse).clone();
-        let cards: Vec<RegistryCard> = catalogue
-            .map(|c| self.store.listings(c, &installed, &browse).iter().map(card).collect())
-            .unwrap_or_default();
-        let updates = u32::try_from(self.store.kept_updates(catalogue, &installed).len()).unwrap_or(u32::MAX);
+        let cards: Vec<RegistryCard> =
+            catalogue.map(|c| self.listings(c, &installed, &browse).iter().map(card).collect()).unwrap_or_default();
+        let known = self.known_updates(catalogue, &installed);
+        let updates = u32::try_from(known.len()).unwrap_or(u32::MAX);
+        let unlisted_updates = self.unlisted(catalogue, &installed, known);
         let note = locked(&self.problem).as_ref().map(|_| match catalogue {
             Some(c) if c.read_at > 0 => {
                 format!("Couldn't reach the plugin list. This is the list from {}.", day_of(c.read_at))
@@ -443,17 +456,112 @@ impl PluginRegistry {
             note,
             empty,
             updates,
+            unlisted_updates,
             query: browse.query,
             sort: browse.sort.into(),
             installed_only: browse.installed_only,
         }
     }
 
+    /// Where each of `installed` gets its updates from, by id: where it came from, else its entry in
+    /// the list. One installed from a file's address has no repository noted, and the list's entry
+    /// of its id may be someone else's plugin: that is its home only if the file was a release's of
+    /// the entry's repository.
+    fn homes(&self, catalogue: Option<&Catalogue>, installed: &[Installed]) -> BTreeMap<String, Home> {
+        let mut homes = self.store.update_homes(catalogue, installed);
+        homes.retain(|id, home| match self.store.origin(id) {
+            Some(origin) if origin.repo.is_none() => {
+                let releases = format!("{}/{}/releases/download/", self.store.sources().web, home.repo);
+                origin.url.get(..releases.len()).is_some_and(|start| start.eq_ignore_ascii_case(&releases))
+            }
+            _ => true,
+        });
+        homes
+    }
+
+    /// The updates known from what is kept, each from its plugin's own home.
+    fn known_updates(&self, catalogue: Option<&Catalogue>, installed: &[Installed]) -> Vec<Update> {
+        let mut updates = self.store.kept_updates(catalogue, installed);
+        if !updates.is_empty() {
+            let homes = self.homes(catalogue, installed);
+            updates.retain(|u| homes.contains_key(&u.id));
+        }
+        updates
+    }
+
+    /// What Browse lists, an update shown only where the plugin's own home has one: the entry of its
+    /// id may be another repository's.
+    fn listings(&self, catalogue: &Catalogue, installed: &[Installed], browse: &Browse) -> Vec<Listing> {
+        let known = self.known_updates(Some(catalogue), installed);
+        let mut all = self.store.listings(catalogue, installed, browse);
+        for listing in &mut all {
+            listing.update = known.iter().any(|u| u.id == listing.entry.id);
+        }
+        all
+    }
+
+    /// Those of `updates` whose plugin the list doesn't show, by name.
+    fn unlisted(
+        &self,
+        catalogue: Option<&Catalogue>,
+        installed: &[Installed],
+        updates: Vec<Update>,
+    ) -> Vec<PluginUpdate> {
+        if updates.is_empty() {
+            return Vec::new();
+        }
+        let listed = catalogue.map(|c| self.store.listings(c, installed, &Browse::default())).unwrap_or_default();
+        let here = self.plugins.plugins();
+        let mut unlisted: Vec<PluginUpdate> = updates
+            .into_iter()
+            .filter(|u| listed.iter().all(|l| l.entry.id != u.id))
+            .map(|u| PluginUpdate {
+                name: here.iter().find(|p| p.id == u.id).map_or_else(|| u.id.clone(), |p| p.name.clone()),
+                versions: format!("{} to {}", u.installed, u.latest),
+                id: u.id,
+            })
+            .collect();
+        unlisted.sort_by_key(|u| u.name.to_lowercase());
+        unlisted
+    }
+
+    /// The newest release of `entry` downloaded, and the words saying where from.
+    fn download_listed(&self, entry: &Entry) -> (Result<Download, Problem>, String) {
+        let source = match &entry.folder {
+            Some(folder) => Source::Folder { id: entry.id.clone(), folder: folder.clone() },
+            None => Source::Repo(entry.repo.clone()),
+        };
+        let fetch = |r: Request| self.fetch(r);
+        let download = self.store.download(&source, Some(&entry.id), true, shared::now(), &fetch);
+        (download, format!("From github.com/{}.", entry.repo))
+    }
+
+    /// Installed plugin `id`'s newest release downloaded from its home ([`PluginRegistry::homes`]),
+    /// never from another repository's entry of the same id. None if it has no home.
+    fn download_update(&self, id: &str) -> Option<(Result<Download, Problem>, String)> {
+        let catalogue = self.catalogue();
+        let home = self.homes(catalogue.as_ref(), &self.installed()).remove(id)?;
+        let same = |e: &&Entry| {
+            let listed = e.home();
+            listed.repo.eq_ignore_ascii_case(&home.repo) && listed.folder == home.folder
+        };
+        if let Some(entry) = catalogue.as_ref().and_then(|c| c.registry.entry(id)).filter(same) {
+            return Some(self.download_listed(entry));
+        }
+        let from = format!("From github.com/{} (not on the plugin list).", home.repo);
+        let source = match home.folder {
+            Some(folder) => Source::Folder { id: id.to_owned(), folder },
+            None => Source::Repo(home.repo),
+        };
+        let fetch = |r: Request| self.fetch(r);
+        Some((self.store.download(&source, Some(id), false, shared::now(), &fetch), from))
+    }
+
     /// The listing of plugin `id`, as Browse shows it now.
     fn listing(&self, id: &str) -> Option<Listing> {
         let catalogue = self.catalogue()?;
         let installed = self.installed();
-        let mut all = self.store.listings(&catalogue, &installed, &Browse { sort: Sort::Name, ..Browse::default() });
+        let mut all = self.listings(&catalogue, &installed, &Browse { sort: Sort::Name, ..Browse::default() });
         let at = all.iter().position(|l| l.entry.id == id)?;
         Some(all.swap_remove(at))
     }
@@ -623,7 +731,14 @@ impl PluginRegistry {
     /// How many updates are known (quick): for the Plugins page's Browse row.
     pub fn updates_known(&self) -> u32 {
         let catalogue = self.catalogue();
-        u32::try_from(self.store.kept_updates(catalogue.as_ref(), &self.installed()).len()).unwrap_or(u32::MAX)
+        u32::try_from(self.known_updates(catalogue.as_ref(), &self.installed()).len()).unwrap_or(u32::MAX)
+    }
+
+    /// The updates known whose plugin the list doesn't show (quick), by name: for a row each on the
+    /// Plugins page, as Browse has no page of theirs.
+    pub fn unlisted_updates(&self) -> Vec<PluginUpdate> {
+        let (catalogue, installed) = (self.catalogue(), self.installed());
+        self.unlisted(catalogue.as_ref(), &installed, self.known_updates(catalogue.as_ref(), &installed))
     }
 
     /// Plugin `id`'s page from what is kept (quick); none if the list doesn't show it.
@@ -683,14 +798,18 @@ impl PluginRegistry {
         let Some(entry) = self.catalogue().and_then(|c| c.registry.entry(&id).cloned()) else {
             return refused("This plugin isn't on the plugin list.".to_owned());
         };
-        let fetch = |r: Request| self.fetch(r);
-        let from = format!("From github.com/{}.", entry.repo);
-        let source = match &entry.folder {
-            Some(folder) => Source::Folder { id: entry.id.clone(), folder: folder.clone() },
-            None => Source::Repo(entry.repo.clone()),
-        };
-        let download = self.store.download(&source, Some(&entry.id), true, shared::now(), &fetch);
+        let (download, from) = self.download_listed(&entry);
         self.offer_download(download, from)
+    }
+
+    /// Installed plugin `id`'s newest release downloaded, checked and offered on the import screen:
+    /// from where it came from, else its entry in the list. Reads the network: not on the
+    /// interface's thread.
+    pub fn offer_update(&self, id: String) -> RegistryOffer {
+        match self.download_update(&id) {
+            Some((download, from)) => self.offer_download(download, from),
+            None => refused("There's nowhere to look for updates of this plugin.".to_owned()),
+        }
     }
 
     /// What Install from URL was given (`owner/name`, a GitHub address or a file's address)
