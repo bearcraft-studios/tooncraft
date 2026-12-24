@@ -380,13 +380,21 @@ mod tests {
         // the app killed: no close, no save of its own
         drop(s);
         let back = opened(&path);
-        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        left.sort();
+        let left = names_in(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(painted(&back.timeline()), 2);
         assert_eq!(painted(&before), 2);
-        // the project, and the save before it kept beside it: nothing half written
-        assert_eq!(left, [std::ffi::OsString::from("Walk.tsproj"), std::ffi::OsString::from("Walk.tsproj.previous")]);
+        // the project, its lock while it is open, and the save before it kept beside it: nothing
+        // half written
+        assert_eq!(left, ["Walk.tsproj", "Walk.tsproj.open", "Walk.tsproj.previous"]);
+    }
+
+    /// The names of what is in `dir`, in order.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
     }
 
     #[test]
@@ -429,13 +437,14 @@ mod tests {
         let pixels =
             |s: &Session| s.with(|st| st.editor.project.scenes[0].layers[0].drawings[0].layers[0].pixels.clone());
         let back = opened(&path);
-        let left = std::fs::read_dir(&dir).unwrap().count();
+        let left = names_in(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(wrote, [1; 6]);
         // the file holds every stroke, as the session has them
         assert!(pixels(&back) == pixels(&s));
-        // the project and the save before it kept beside it: nothing half written
-        assert_eq!(left, 2);
+        // the project, its lock while it is open, and the save before it kept beside it: nothing
+        // half written
+        assert_eq!(left, ["Busy.tsproj", "Busy.tsproj.open", "Busy.tsproj.previous"]);
     }
 
     /// Every file under `dir` a write left half made (beside the file it was for).
@@ -574,6 +583,9 @@ mod tests {
         assert_eq!(painted(&again.timeline()), 2);
     }
 
+    /// The folder of the project open renamed from outside (the system's file manager, another app).
+    /// Windows refuses that while the lock of the project open lies in it, and the project goes on
+    /// where it was; elsewhere the folder goes, and is made again by the save.
     #[test]
     fn a_project_whose_folder_was_renamed_from_outside_is_still_saved() {
         let dir = folder("renamed");
@@ -584,8 +596,8 @@ mod tests {
         let s = opened(&path);
         stroke(&s, 50.0);
         assert!(s.save().unwrap());
-        // its folder renamed while it is open (another window, the system's file manager)
-        std::fs::rename(&inside, dir.join("Shots")).unwrap();
+        let renamed = std::fs::rename(&inside, dir.join("Shots"));
+        assert_eq!(renamed.is_err(), cfg!(windows), "{renamed:?}");
         s.add_drawing();
         stroke(&s, 80.0);
         // must-fail: with no folder to write in every save failed, and leaving lost the drawing
@@ -596,6 +608,42 @@ mod tests {
         assert!(matches!(saved, Ok(true)), "{saved:?}");
         assert!(!trouble);
         assert_eq!(kept, Some(2));
+    }
+
+    /// The folder of the project open taken away from outside: the next save makes it again, all the
+    /// work in it, and the project is held there again, so that no other window opens it too.
+    #[test]
+    fn a_project_whose_folder_was_taken_away_is_saved_and_held_where_it_was() {
+        let dir = folder("taken");
+        let inside = dir.join("Scenes");
+        std::fs::create_dir_all(&inside).unwrap();
+        let path = inside.join("Walk.tsproj");
+        new_file(&path, 200, 100);
+        let s = opened(&path);
+        stroke(&s, 50.0);
+        assert!(s.save().unwrap());
+        std::fs::remove_dir_all(&inside).unwrap();
+        s.add_drawing();
+        stroke(&s, 80.0);
+        let saved = s.save();
+        let names = path.is_file().then(|| names_in(&inside));
+        let kept = path.is_file().then(|| {
+            let back = opened(&path);
+            let shown = painted(&back.timeline());
+            back.close_project().unwrap();
+            shown
+        });
+        // (as another window asks: nobody else gets the lock)
+        let other = std::fs::File::options().read(true).write(true).open(crate::held::lock_of(&path));
+        let free = other.map(|f| f.try_lock().is_ok());
+        s.close_project().unwrap();
+        let after = names_in(&inside);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(saved, Ok(true)), "{saved:?}");
+        assert_eq!(names.unwrap(), ["Walk.tsproj", "Walk.tsproj.open"]);
+        assert_eq!(kept, Some(2));
+        assert!(matches!(free, Ok(false)), "{free:?}");
+        assert!(!after.contains(&"Walk.tsproj.open".to_owned()), "{after:?}");
     }
 
     /// A line drawing (`w` × `h` premultiplied RGBA): rings and strokes over a third of it, as an

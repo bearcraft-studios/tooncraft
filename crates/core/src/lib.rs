@@ -2071,6 +2071,8 @@ impl Session {
         {
             let _ = std::fs::create_dir_all(folder);
         }
+        // (its lock went with that folder)
+        held::hold_again(&path);
         // the file as the save before left it kept beside it: what an open falls back on
         save_guard::keep_previous(&path, file_counts.is_none_or(|b| b.painted > 0));
         write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;

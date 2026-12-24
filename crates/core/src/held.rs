@@ -147,6 +147,20 @@ impl Hold {
     }
 }
 
+/// The project at `project`, open here, is about to be saved: where its lock's file is gone (its
+/// folder renamed or taken away from outside, and made again since) it is locked again there, so
+/// that no other window opens it beside this one.
+pub(crate) fn hold_again(project: &Path) {
+    let key = known_by(project);
+    let lock = lock_of(&key);
+    if let Some(held) = OPEN.lock().get_mut(&key).and_then(|o| o.lock.as_mut())
+        && !lock.exists()
+        && let Asked::Got(file) = ask(&lock)
+    {
+        *held = (lock, file);
+    }
+}
+
 impl Drop for Hold {
     fn drop(&mut self) {
         let mut open = OPEN.lock();
