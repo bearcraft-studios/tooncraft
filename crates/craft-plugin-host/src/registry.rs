@@ -1,6 +1,7 @@
 //! The plugin store: an app's list of plugins, kept in a GitHub repository of the app's own
 //! (`plugins.json`, with `stats.json` beside it: [`Sources::github`]), each plugin's newest release in
-//! its author's own repository, and what an app keeps of them, the same in every app (each app's
+//! its author's own repository or, for a plugin in a folder of the list's repository ([`Home`]), in
+//! that one, and what an app keeps of them, the same in every app (each app's
 //! `docs/plugin-store.md`).
 //!
 //! - [`read_list`] and [`read_stats`]: the list and its downloads, an entry that breaks a rule
@@ -15,7 +16,9 @@
 //!   READMEs as last read, their `ETag`s, and where each plugin installed from the store came
 //!   from), reading again what is asked and keeping the last good copy for offline; the download of
 //!   a plugin file, checked; and the updates known.
-//! - [`readme`]: a README's Markdown, read into blocks of plain words for the app to draw.
+//! - [`readme`]: a README's Markdown, read into blocks of plain words and pictures for the app to
+//!   draw.
+//! - [`pictures`]: which addresses a picture may be read from, and what it may be.
 //!
 //! The words shown are each app's (a [`Problem`] is a kind, not words); reading the file as a plugin
 //! and installing it are each app's own import.
@@ -32,11 +35,15 @@ use crate::format::{App, EXTENSION, EXTENSIONS, valid_app_id};
 use crate::package::{MOST_FILE, read_capped};
 use crate::text::{repository, sha_digits, shows_plainly, valid_id, valid_version, version_is_older, version_parts};
 
+pub mod pictures;
 pub mod readme;
+
+use pictures::Picture;
 
 /// GitHub's API (a repository's newest release) and its files as they are (a README, an app's list).
 pub const API: &str = "https://api.github.com";
 pub const RAW: &str = "https://raw.githubusercontent.com";
+pub const WEB: &str = "https://github.com";
 /// The branch of an app's list repository its two files are read from.
 pub const LIST_BRANCH: &str = "main";
 /// The hosts a download of a listed plugin may be redirected to: GitHub's own.
@@ -53,6 +60,8 @@ const MOST_TAGS: usize = 8;
 const LONGEST_TAG: usize = 24;
 /// The most characters of a release's notes kept.
 const LONGEST_NOTES: usize = 20_000;
+/// The folder of the list's repository holding the plugins kept there, one folder each.
+const FOLDERS: &str = "plugins";
 
 /// How old the list kept may be before opening Browse reads it again, and a release before Browse
 /// reads it again for updates (seconds).
@@ -92,6 +101,54 @@ pub enum Problem {
 
 // The list
 
+/// Where a plugin lives on GitHub: a repository of its own, or a folder of the app's list
+/// repository (`plugins/<folder>/`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Home {
+    /// `owner/name`.
+    pub repo: String,
+    pub folder: Option<String>,
+}
+
+impl Home {
+    /// The repository `repo`, all of it.
+    pub fn of_repo(repo: &str) -> Home {
+        Home { repo: repo.to_owned(), folder: None }
+    }
+
+    /// Where its files are in the repository, from its top: nothing, or `plugins/<folder>/`.
+    pub fn within(&self) -> String {
+        self.folder.as_ref().map(|f| format!("{FOLDERS}/{f}/")).unwrap_or_default()
+    }
+
+    /// Its page on GitHub, for a browser.
+    pub fn web(&self) -> String {
+        match &self.folder {
+            Some(folder) => format!("{WEB}/{}/tree/HEAD/{FOLDERS}/{folder}", self.repo),
+            None => format!("{WEB}/{}", self.repo),
+        }
+    }
+
+    fn holds_up(&self) -> bool {
+        repository(&self.repo) && self.folder.as_deref().is_none_or(valid_folder)
+    }
+
+    /// What its files kept go by: `owner/name`, or `owner/name/plugins/folder`, in lower case.
+    fn key(&self) -> String {
+        format!("{}/{}", self.repo, self.within()).trim_end_matches('/').to_ascii_lowercase()
+    }
+}
+
+/// Whether `folder` may be the name of a plugin's folder in the list's repository: 1 to 64
+/// lower-case letters, digits and `-`, no `-` at an end.
+pub fn valid_folder(folder: &str) -> bool {
+    !folder.is_empty()
+        && folder.len() <= 64
+        && !folder.starts_with('-')
+        && !folder.ends_with('-')
+        && folder.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// One plugin the list holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -99,8 +156,13 @@ pub struct Entry {
     pub name: String,
     pub author: String,
     pub description: String,
-    /// `owner/name` on GitHub.
+    /// `owner/name` on GitHub: its author's, or the list's own for a plugin in a folder of it.
     pub repo: String,
+    /// Its folder in the list's repository, if it lives there (`folders` in the list).
+    pub folder: Option<String>,
+    /// The picture its card shows, if any: where it is under GitHub's files
+    /// ([`pictures::address`]).
+    pub picture: Option<String>,
     /// The apps it runs in, by id.
     pub apps: Vec<String>,
     /// The oldest version of each app it runs on, by app id; `*` for every app it names.
@@ -111,6 +173,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Where it lives.
+    pub fn home(&self) -> Home {
+        Home { repo: self.repo.clone(), folder: self.folder.clone() }
+    }
+
     /// The oldest version of app `app` it runs on, if it says.
     pub fn needs(&self, app: &str) -> Option<&str> {
         self.min_app_version.get(app).or_else(|| self.min_app_version.get("*")).map(String::as_str)
@@ -148,6 +215,7 @@ pub enum Why {
     Author,
     Description,
     Repo,
+    Folder,
     Apps,
     MinAppVersion,
     Tags,
@@ -155,11 +223,14 @@ pub enum Why {
     SameId,
     /// Its repository is an earlier entry's.
     SameRepo,
+    /// Its folder is an earlier entry's.
+    SameFolder,
     /// Past [`MOST_ENTRIES`].
     TooMany,
 }
 
-/// An entry skipped: where it is in the list, its id if it has one, and why.
+/// An entry skipped: where it is in the list (counted through the folders' entries, then the
+/// repositories'), its id if it has one, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skipped {
     pub at: usize,
@@ -180,9 +251,14 @@ impl Registry {
         self.entries.iter().find(|e| e.id == id)
     }
 
-    /// The entry whose repository is `repo` (any case, as GitHub takes it).
+    /// The entry whose own repository is `repo` (any case, as GitHub takes it).
     pub fn entry_of_repo(&self, repo: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.repo.eq_ignore_ascii_case(repo))
+        self.entries.iter().find(|e| e.folder.is_none() && e.repo.eq_ignore_ascii_case(repo))
+    }
+
+    /// The entry of the plugin in the folder `folder` of the list's repository.
+    pub fn entry_of_folder(&self, folder: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.folder.as_deref() == Some(folder))
     }
 }
 
@@ -192,14 +268,21 @@ fn plain(v: Option<&Value>, most: usize) -> Option<String> {
     (!text.is_empty() && shows_plainly(text, most)).then(|| text.to_owned())
 }
 
-/// One entry of the list, or why not.
-fn entry(v: &Value, at: usize) -> Result<Entry, Why> {
+/// One entry of the list, or why not: of a plugin in a folder of the list's repository `list_repo`,
+/// if one is given, else in a repository of its own.
+fn entry(v: &Value, at: usize, list_repo: Option<&str>) -> Result<Entry, Why> {
     let v = v.as_object().ok_or(Why::NotAnEntry)?;
     let id = v.get("id").and_then(Value::as_str).filter(|id| valid_id(id) && !App::own_id(id)).ok_or(Why::Id)?;
     let name = plain(v.get("name"), 60).ok_or(Why::Name)?;
     let author = plain(v.get("author"), 60).ok_or(Why::Author)?;
     let description = plain(v.get("description"), 200).ok_or(Why::Description)?;
-    let repo = v.get("repo").and_then(Value::as_str).filter(|r| repository(r)).ok_or(Why::Repo)?;
+    let home = match list_repo {
+        Some(repo) => {
+            let folder = v.get("folder").and_then(Value::as_str).filter(|f| valid_folder(f)).ok_or(Why::Folder)?;
+            Home { repo: repo.to_owned(), folder: Some(folder.to_owned()) }
+        }
+        None => Home::of_repo(v.get("repo").and_then(Value::as_str).filter(|r| repository(r)).ok_or(Why::Repo)?),
+    };
     let apps: Vec<String> = match v.get("apps") {
         Some(Value::Array(apps)) if !apps.is_empty() && apps.len() <= 32 => apps
             .iter()
@@ -237,13 +320,18 @@ fn entry(v: &Value, at: usize) -> Result<Entry, Why> {
         }
         Some(_) => return Err(Why::Tags),
     };
-    Ok(Entry { id: id.to_owned(), name, author, description, repo: repo.to_owned(), apps, min_app_version, tags, at })
+    // a picture that may not show is passed over, and the card goes without
+    let picture = v.get("picture").and_then(Value::as_str).and_then(|p| pictures::address(&home, p));
+    let Home { repo, folder } = home;
+    Ok(Entry { id: id.to_owned(), name, author, description, repo, folder, picture, apps, min_app_version, tags, at })
 }
 
-/// `plugins.json` read: an object holding `plugins` (or a bare array of entries), each entry checked
-/// and those that break a rule skipped, the rest kept in order. Refused whole only if it isn't JSON
-/// of that shape or is over [`MOST_LIST`].
-pub fn read_list(bytes: &[u8]) -> Result<Registry, Problem> {
+/// `plugins.json` of the repository `list_repo` read: an object holding `plugins`, each in a
+/// repository of its own (or a bare array of them), and `folders`, each in a folder of `list_repo`;
+/// each entry checked and those that break a rule skipped, the rest kept in order, the folders'
+/// first (an id in both is the folder's). Refused whole only if it isn't JSON of that shape or is
+/// over [`MOST_LIST`].
+pub fn read_list(bytes: &[u8], list_repo: &str) -> Result<Registry, Problem> {
     if bytes.len() > MOST_LIST {
         return Err(Problem::TooBig);
     }
@@ -253,21 +341,25 @@ pub fn read_list(bytes: &[u8]) -> Result<Registry, Problem> {
         Value::Object(o) => o.get("plugins").and_then(Value::as_array).ok_or(Problem::Unreadable)?,
         _ => return Err(Problem::Unreadable),
     };
+    let folders = v.get("folders").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let mut registry = Registry::default();
-    let (mut ids, mut repos) = (HashSet::new(), HashSet::new());
-    for (at, item) in items.iter().enumerate() {
+    let (mut ids, mut homes) = (HashSet::new(), HashSet::new());
+    let all = folders.iter().map(|f| (f, Some(list_repo))).chain(items.iter().map(|i| (i, None)));
+    for (at, (item, list_repo)) in all.enumerate() {
         let id = item.get("id").and_then(Value::as_str).map(str::to_owned);
         let skip = |why| Skipped { at, id: id.clone(), why };
         if registry.entries.len() >= MOST_ENTRIES {
             registry.skipped.push(skip(Why::TooMany));
             continue;
         }
-        match entry(item, at) {
+        match entry(item, at, list_repo) {
             Ok(e) if ids.contains(&e.id) => registry.skipped.push(skip(Why::SameId)),
-            Ok(e) if repos.contains(&e.repo.to_ascii_lowercase()) => registry.skipped.push(skip(Why::SameRepo)),
+            Ok(e) if homes.contains(&e.home().key()) => {
+                registry.skipped.push(skip(if e.folder.is_some() { Why::SameFolder } else { Why::SameRepo }));
+            }
             Ok(e) => {
                 ids.insert(e.id.clone());
-                repos.insert(e.repo.to_ascii_lowercase());
+                homes.insert(e.home().key());
                 registry.entries.push(e);
             }
             Err(why) => registry.skipped.push(skip(why)),
@@ -286,6 +378,27 @@ pub struct Counted {
     pub latest: Option<String>,
     /// When that came out, as GitHub writes it (`2026-12-01T10:00:00Z`): when it was last updated.
     pub updated: Option<String>,
+    /// Its plugin file and its notes, for a plugin in a folder of the list's repository: what is
+    /// asked of GitHub for the others.
+    pub asset: Option<Asset>,
+    pub notes: String,
+}
+
+impl Counted {
+    /// The newest release of a plugin in a folder, as the list's Action wrote it.
+    pub fn release(&self) -> Option<Release> {
+        let version = self.latest.clone()?;
+        Some(Release { version, published: self.updated.clone(), notes: self.notes.clone(), asset: self.asset.clone() })
+    }
+}
+
+/// The plugin file a row of `stats.json` gives: its address, size and SHA-256, all three.
+fn counted_asset(counted: &Value) -> Option<Asset> {
+    let url = counted.get("url")?.as_str().filter(|u| u.len() <= crate::network::LONGEST_URL && allowed(u))?;
+    let name = url.rsplit('/').next().filter(|n| crate::format::is_plugin_file(n) && shows_plainly(n, 200))?;
+    let size = counted.get("size")?.as_u64().filter(|s| *s > 0)?;
+    let sha256 = counted.get("sha256")?.as_str().map(str::to_ascii_lowercase).filter(|d| sha_digits(d))?;
+    Some(Asset { name: name.to_owned(), url: url.to_owned(), size, sha256: Some(sha256) })
 }
 
 /// `stats.json` read: each plugin's downloads, by id.
@@ -377,7 +490,10 @@ pub fn read_stats(bytes: &[u8]) -> Stats {
         let latest = counted.get("latest").and_then(Value::as_str).and_then(tag_version);
         let updated = counted.get("updated").and_then(Value::as_str).filter(|t| is_time(t)).map(str::to_owned);
         let downloads = counted.get("downloads").and_then(Value::as_u64).unwrap_or(0);
-        stats.plugins.insert(id.clone(), Counted { downloads, latest, updated });
+        let notes = counted.get("notes").and_then(Value::as_str);
+        let notes = notes.map(|n| shown_text(&n.replace("\r\n", "\n"), LONGEST_NOTES)).unwrap_or_default();
+        let asset = counted_asset(counted);
+        stats.plugins.insert(id.clone(), Counted { downloads, latest, updated, asset, notes });
     }
     stats
 }
@@ -385,7 +501,7 @@ pub fn read_stats(bytes: &[u8]) -> Stats {
 // Browse
 
 /// A plugin installed in the app: its id and version, and whether its id is one of the app's own
-/// plugins (those are never the store's).
+/// plugins (the store has those only from a folder of the app's list repository).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Installed {
     pub id: String,
@@ -430,8 +546,8 @@ pub struct Listing {
     pub update: bool,
 }
 
-/// What Browse lists: the entries that run in `app` and its version, not of an id of the app's own,
-/// found by `browse`'s search (and only those installed, if it says), in its order; each with its
+/// What Browse lists: the entries that run in `app` and its version, not of an id of the app's own
+/// (unless they live in the app's list repository), found by `browse`'s search (and only those installed, if it says), in its order; each with its
 /// downloads and when it was updated (`stats`), the newest version known (`latest`, by id: the
 /// releases read, over the downloads file's), and whether it is installed and a newer version is
 /// known.
@@ -447,7 +563,8 @@ pub fn listings(
     let mut shown: Vec<Listing> = registry
         .entries
         .iter()
-        .filter(|e| e.runs_in(app) && !own.contains(e.id.as_str()) && e.matches(&browse.query))
+        .filter(|e| e.runs_in(app) && e.matches(&browse.query))
+        .filter(|e| e.folder.is_some() || !own.contains(e.id.as_str()))
         .filter_map(|e| {
             let counted = stats.plugins.get(&e.id);
             let read = latest.get(&e.id);
@@ -503,24 +620,22 @@ pub struct Update {
     pub repo: String,
 }
 
-/// The updates among `installed` (not the app's own): each with a repository in `repos` (by id)
-/// whose newest version in `latest` (by repository, any case) is newer.
+/// The updates among `installed`: each with a home in `homes` (by id) whose newest version in
+/// `latest` (by id) is newer.
 pub fn updates(
     installed: &[Installed],
-    repos: &BTreeMap<String, String>,
+    homes: &BTreeMap<String, Home>,
     latest: &BTreeMap<String, String>,
 ) -> Vec<Update> {
     installed
         .iter()
-        .filter(|i| !i.apps_own)
         .filter_map(|i| {
-            let repo = repos.get(&i.id)?;
-            let newest = latest.get(&repo.to_ascii_lowercase())?;
+            let (home, newest) = (homes.get(&i.id)?, latest.get(&i.id)?);
             newer(newest, &i.version).then(|| Update {
                 id: i.id.clone(),
                 installed: i.version.clone(),
                 latest: newest.clone(),
-                repo: repo.clone(),
+                repo: home.repo.clone(),
             })
         })
         .collect()
@@ -610,19 +725,43 @@ pub fn release_url(api: &str, repo: &str) -> String {
     format!("{api}/repos/{repo}/releases/latest")
 }
 
-pub fn readme_url(raw: &str, repo: &str) -> String {
-    format!("{raw}/{repo}/HEAD/README.md")
+pub fn readme_url(raw: &str, home: &Home) -> String {
+    format!("{raw}/{}/HEAD/{}README.md", home.repo, home.within())
 }
 
 // Install from URL
 
-/// What Install from URL was given.
+/// Where a plugin file comes from: what Install from URL was given, or a listed plugin's home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// Plugin `id`, in the folder `folder` of the list's repository: its newest release there.
+    Folder { id: String, folder: String },
     /// A GitHub repository, `owner/name`: its newest release.
     Repo(String),
     /// A plugin file's address.
     File(String),
+}
+
+/// What `text` has after GitHub's address, if it is one.
+fn on_github(text: &str) -> Option<&str> {
+    let lower = text.to_ascii_lowercase();
+    ["https://github.com/", "http://github.com/", "https://www.github.com/", "github.com/", "www.github.com/"]
+        .iter()
+        .find_map(|start| lower.starts_with(start).then(|| text.get(start.len()..)).flatten())
+}
+
+/// The folder of the list's repository `list_repo` that `text`, a GitHub address, is of or inside
+/// (`https://github.com/owner/name/tree/main/plugins/folder`), if it is.
+pub fn folder_of(text: &str, list_repo: &str) -> Option<String> {
+    let parts: Vec<&str> = on_github(text.trim())?.split(['?', '#']).next()?.split('/').collect();
+    match parts.as_slice() {
+        [owner, name, "tree" | "blob", _, FOLDERS, folder, ..]
+            if format!("{owner}/{name}").eq_ignore_ascii_case(list_repo) && valid_folder(folder) =>
+        {
+            Some((*folder).to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// What `text` names: `owner/name`, a GitHub repository's address (anything after its name passed
@@ -633,12 +772,7 @@ pub fn source_of(text: &str) -> Result<Source, Problem> {
     if text.is_empty() || text.len() > crate::network::LONGEST_URL || text.chars().any(char::is_whitespace) {
         return Err(Problem::NotAnAddress);
     }
-    let lower = text.to_ascii_lowercase();
-    let github =
-        ["https://github.com/", "http://github.com/", "https://www.github.com/", "github.com/", "www.github.com/"]
-            .iter()
-            .find_map(|start| lower.starts_with(start).then(|| text.get(start.len()..)).flatten());
-    if let Some(path) = github {
+    if let Some(path) = on_github(text) {
         let parts: Vec<&str> = path.split(['/', '?', '#']).collect();
         let (owner, name) = match parts.as_slice() {
             [owner, name, ..] => (*owner, name.strip_suffix(".git").unwrap_or(name)),
@@ -770,10 +904,14 @@ pub fn stats_url(raw: &str, repo: &str) -> String {
 /// repository of its own ([`Sources::github`]); other sources are for tests and a list of one's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sources {
+    /// The list's repository (`owner/name`), whose folders hold the plugins of `folders`.
+    pub repo: String,
     pub list: String,
     pub stats: String,
     pub api: String,
     pub raw: String,
+    /// GitHub's site, where a release's files are.
+    pub web: String,
     pub hosts: Vec<String>,
 }
 
@@ -782,10 +920,12 @@ impl Sources {
     /// (`owner/name`).
     pub fn github(repo: &str) -> Sources {
         Sources {
+            repo: repo.to_owned(),
             list: list_url(RAW, repo),
             stats: stats_url(RAW, repo),
             api: API.to_owned(),
             raw: RAW.to_owned(),
+            web: WEB.to_owned(),
             hosts: GITHUB_HOSTS.iter().map(|h| (*h).to_owned()).collect(),
         }
     }
@@ -806,6 +946,9 @@ pub struct Origin {
     /// Its repository, when it came from one: its updates come from there.
     #[serde(default)]
     pub repo: Option<String>,
+    /// Its folder there, when it came from one of the list's repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// The file's address.
     pub url: String,
     /// The release's version, when it came from one.
@@ -816,6 +959,13 @@ pub struct Origin {
     /// Whether it came from a repository on the list.
     #[serde(default)]
     pub listed: bool,
+}
+
+impl Origin {
+    /// Where it lives, when it came from a repository.
+    fn home(&self) -> Option<Home> {
+        self.repo.as_ref().map(|repo| Home { repo: repo.clone(), folder: self.folder.clone() })
+    }
 }
 
 /// `state.json`: when each file was read, and where each plugin installed from the store came from.
@@ -829,6 +979,8 @@ struct State {
     releases: BTreeMap<String, Read>,
     #[serde(default)]
     readmes: BTreeMap<String, Read>,
+    #[serde(default)]
+    pictures: BTreeMap<String, Read>,
     #[serde(default)]
     origins: BTreeMap<String, Origin>,
     /// The order Browse was last shown in.
@@ -844,6 +996,7 @@ const LIST: &str = "plugins.json";
 const STATS: &str = "stats.json";
 const RELEASES: &str = "releases";
 const READMES: &str = "readmes";
+const PICTURES: &str = "pictures";
 
 /// The list and its downloads as kept, and when the list was last read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -852,6 +1005,15 @@ pub struct Catalogue {
     pub stats: Stats,
     /// When the list was last read (seconds since 1970), 0 if never.
     pub read_at: u64,
+}
+
+impl Catalogue {
+    /// The newest release of a plugin in a folder of the list's repository, from the downloads file;
+    /// none for one in a repository of its own ([`Store::release`] asks GitHub for it).
+    pub fn folder_release(&self, entry: &Entry) -> Option<Release> {
+        entry.folder.as_ref()?;
+        self.stats.plugins.get(&entry.id)?.release()
+    }
 }
 
 /// The list after reading it again: the copy now kept (none if there never was one), and what went
@@ -886,10 +1048,10 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// A repository's name for a file: the first 16 hex digits of the SHA-256 of `owner/name` in lower
-/// case.
-fn repo_file(repo: &str, ext: &str) -> String {
-    let sha = crate::digest::sha256(repo.to_ascii_lowercase().as_bytes());
+/// A name for the file kept of `key` (a repository or a folder of one in lower case, or a picture's
+/// address): the first 16 hex digits of its SHA-256.
+fn kept_name(key: &str, ext: &str) -> String {
+    let sha = crate::digest::sha256(key.as_bytes());
     format!("{}.{ext}", sha.get(..16).unwrap_or(&sha))
 }
 
@@ -956,9 +1118,36 @@ impl Store {
 
     /// The list and its downloads as kept; none if the list was never read.
     pub fn kept(&self) -> Option<Catalogue> {
-        let registry = read_capped(&self.folder.join(LIST), MOST_LIST).and_then(|b| read_list(&b).ok())?;
-        let stats = read_capped(&self.folder.join(STATS), MOST_LIST).map(|b| read_stats(&b)).unwrap_or_default();
-        Some(Catalogue { registry, stats, read_at: self.read_state().list.at })
+        let registry =
+            read_capped(&self.folder.join(LIST), MOST_LIST).and_then(|b| read_list(&b, &self.sources.repo).ok())?;
+        Some(Catalogue { registry, stats: self.kept_stats(), read_at: self.read_state().list.at })
+    }
+
+    fn kept_stats(&self) -> Stats {
+        read_capped(&self.folder.join(STATS), MOST_LIST).map(|b| read_stats(&b)).unwrap_or_default()
+    }
+
+    /// The downloads file read again (asking with its `ETag`): a plugin in a folder has its newest
+    /// release in it. None if it hasn't changed, or couldn't be read.
+    pub fn stats_again(&self, now: u64, fetch: Fetch) -> Option<Stats> {
+        let kept = self.folder.join(STATS).is_file();
+        let read = if kept { self.read_state().stats } else { Read::default() };
+        match self.read_again(&self.sources.stats, &read, fetch) {
+            Ok(Some((bytes, etag))) => {
+                if self.keep(&self.folder.join(STATS), &bytes) {
+                    self.change_state(|s| s.stats = Read { at: now, etag });
+                }
+                Some(read_stats(&bytes))
+            }
+            Ok(None) => {
+                self.change_state(|s| s.stats.at = now);
+                None
+            }
+            Err(problem) => {
+                log::info!("the plugin store's downloads weren't read: {problem:?}");
+                None
+            }
+        }
     }
 
     /// One of the list's two files read again, asking with its `ETag`: the bytes when it changed,
@@ -989,7 +1178,7 @@ impl Store {
         // an ETag with no copy kept would be answered 304 with nothing to show
         let list_read = if kept.is_some() { state.list.clone() } else { Read::default() };
         let registry = match self.read_again(&self.sources.list, &list_read, fetch) {
-            Ok(Some((bytes, etag))) => read_list(&bytes).map(|registry| {
+            Ok(Some((bytes, etag))) => read_list(&bytes, &self.sources.repo).map(|registry| {
                 if self.keep(&self.folder.join(LIST), &bytes) {
                     self.change_state(|s| s.list = Read { at: now, etag });
                 }
@@ -1005,23 +1194,7 @@ impl Store {
             Ok(registry) => registry,
             Err(problem) => return Refreshed { catalogue: kept, problem: Some(problem) },
         };
-        let stats_read = if self.folder.join(STATS).is_file() { state.stats } else { Read::default() };
-        let stats = match self.read_again(&self.sources.stats, &stats_read, fetch) {
-            Ok(Some((bytes, etag))) => {
-                if self.keep(&self.folder.join(STATS), &bytes) {
-                    self.change_state(|s| s.stats = Read { at: now, etag });
-                }
-                Some(read_stats(&bytes))
-            }
-            Ok(None) => {
-                self.change_state(|s| s.stats.at = now);
-                None
-            }
-            Err(problem) => {
-                log::info!("the plugin store's downloads weren't read: {problem:?}");
-                None
-            }
-        };
+        let stats = self.stats_again(now, fetch);
         // what was read, though it couldn't be kept; else the copy kept
         let (kept_registry, kept_stats) = kept.map(|k| (Some(k.registry), k.stats)).unwrap_or_default();
         let Some(registry) = registry.or(kept_registry) else {
@@ -1033,7 +1206,7 @@ impl Store {
 
     /// The release of `repo` as last read; none if it never was.
     pub fn kept_release(&self, repo: &str) -> Option<Release> {
-        let path = self.folder.join(RELEASES).join(repo_file(repo, "json"));
+        let path = self.folder.join(RELEASES).join(kept_name(&repo.to_ascii_lowercase(), "json"));
         read_capped(&path, MOST_RELEASE).and_then(|b| read_release(&b, &self.app).ok())
     }
 
@@ -1051,7 +1224,7 @@ impl Store {
             return Err(Problem::NotAnAddress);
         }
         let key = repo.to_ascii_lowercase();
-        let path = self.folder.join(RELEASES).join(repo_file(repo, "json"));
+        let path = self.folder.join(RELEASES).join(kept_name(&repo.to_ascii_lowercase(), "json"));
         let read = self.read_state().releases.get(&key).cloned().unwrap_or_default();
         let kept = self.kept_release(repo);
         if most_age > 0 && kept.is_some() && read.at <= now && now - read.at < most_age {
@@ -1089,25 +1262,26 @@ impl Store {
         }
     }
 
-    /// The README of `repo` as last read.
-    pub fn kept_readme(&self, repo: &str) -> Option<String> {
-        let path = self.folder.join(READMES).join(repo_file(repo, "md"));
+    /// The README of the plugin at `home` as last read.
+    pub fn kept_readme(&self, home: &Home) -> Option<String> {
+        let path = self.folder.join(READMES).join(kept_name(&home.key(), "md"));
         read_capped(&path, MOST_README)
             .map(|b| shown_text(&String::from_utf8_lossy(&b).replace("\r\n", "\n"), MOST_README))
     }
 
-    /// The README of `repo`, read again (asking with its `ETag`); the copy kept if it can't be.
-    pub fn readme(&self, repo: &str, now: u64, fetch: Fetch) -> Result<String, Problem> {
-        if !repository(repo) {
+    /// The README of the plugin at `home`, read again (asking with its `ETag`); the copy kept if it
+    /// can't be.
+    pub fn readme(&self, home: &Home, now: u64, fetch: Fetch) -> Result<String, Problem> {
+        if !home.holds_up() {
             return Err(Problem::NotAnAddress);
         }
-        let key = repo.to_ascii_lowercase();
-        let kept = self.kept_readme(repo);
+        let key = home.key();
+        let kept = self.kept_readme(home);
         let read = self.read_state().readmes.get(&key).cloned().filter(|_| kept.is_some()).unwrap_or_default();
         let etag = read.etag.unwrap_or_default();
         let asking: Vec<(&str, &str)> =
             if etag.is_empty() { Vec::new() } else { vec![("If-None-Match", etag.as_str())] };
-        let url = readme_url(&self.sources.raw, repo);
+        let url = readme_url(&self.sources.raw, home);
         let answer = get(&self.app, &url, &asking, &self.sources.hosts, MOST_README, fetch).and_then(|got| {
             if got.status == 304 {
                 return Ok(None);
@@ -1118,7 +1292,7 @@ impl Store {
         });
         match answer {
             Ok(Some((bytes, etag))) => {
-                let path = self.folder.join(READMES).join(repo_file(repo, "md"));
+                let path = self.folder.join(READMES).join(kept_name(&key, "md"));
                 let kept = self.keep(&path, &bytes);
                 self.change_state(|s| {
                     s.readmes.insert(key, Read { at: now, etag: etag.filter(|_| kept) });
@@ -1130,10 +1304,86 @@ impl Store {
         }
     }
 
+    /// The picture at `address` ([`pictures::address`]) as last read.
+    pub fn kept_picture(&self, address: &str) -> Option<Picture> {
+        let bytes = read_capped(&self.folder.join(PICTURES).join(kept_name(address, "img")), pictures::MOST_PICTURE)?;
+        Picture::read(bytes).ok()
+    }
+
+    /// The picture at `address`, as kept if that was read in the last day; else read again (asking
+    /// with its `ETag`), only from GitHub's hosts, and checked to be one; the copy kept if it can't
+    /// be.
+    pub fn picture(&self, address: &str, now: u64, fetch: Fetch) -> Result<Picture, Problem> {
+        if !pictures::is_address(address) {
+            return Err(Problem::NotAnAddress);
+        }
+        let kept = self.kept_picture(address);
+        let read = self.read_state().pictures.get(address).cloned().filter(|_| kept.is_some()).unwrap_or_default();
+        let fresh = read.at <= now && now - read.at < pictures::PICTURE_AGE;
+        if let Some(kept) = kept.clone().filter(|_| fresh) {
+            return Ok(kept);
+        }
+        let etag = read.etag.unwrap_or_default();
+        let asking: Vec<(&str, &str)> =
+            if etag.is_empty() { Vec::new() } else { vec![("If-None-Match", etag.as_str())] };
+        let url = format!("{}/{address}", self.sources.raw);
+        let answer =
+            get(&self.app, &url, &asking, &self.sources.hosts, pictures::MOST_PICTURE, fetch).and_then(|got| {
+                if got.status == 304 {
+                    return Ok(None);
+                }
+                let got = got.checked(200)?;
+                let etag = got.header("etag").filter(|e| e.len() <= 200).map(str::to_owned);
+                Ok(Some((Picture::read(got.body)?, etag)))
+            });
+        match answer {
+            Ok(Some((picture, etag))) => {
+                if self.keep(&self.folder.join(PICTURES).join(kept_name(address, "img")), &picture.bytes) {
+                    self.change_state(|s| {
+                        s.pictures.insert(address.to_owned(), Read { at: now, etag });
+                        self.drop_old_pictures(&mut s.pictures);
+                    });
+                }
+                Ok(picture)
+            }
+            Ok(None) => {
+                self.change_state(|s| s.pictures.entry(address.to_owned()).or_default().at = now);
+                kept.ok_or(Problem::Unreadable)
+            }
+            Err(problem) => kept.ok_or(problem),
+        }
+    }
+
+    /// The pictures kept brought under [`pictures::MOST_KEPT`] bytes: those no longer noted go, then
+    /// those read longest ago.
+    fn drop_old_pictures(&self, noted: &mut BTreeMap<String, Read>) {
+        let names: BTreeMap<String, String> = noted.keys().map(|a| (kept_name(a, "img"), a.clone())).collect();
+        let mut files: Vec<(u64, u64, PathBuf, Option<String>)> = Vec::new();
+        for file in std::fs::read_dir(self.folder.join(PICTURES)).into_iter().flatten().flatten() {
+            let address = file.file_name().to_str().and_then(|n| names.get(n)).cloned();
+            let at = address.as_ref().and_then(|a| noted.get(a)).map_or(0, |r| r.at);
+            files.push((at, file.metadata().map_or(0, |m| m.len()), file.path(), address));
+        }
+        files.sort();
+        let mut kept: u64 = files.iter().map(|f| f.1).sum();
+        for (_, size, path, address) in files {
+            if kept <= pictures::MOST_KEPT && address.is_some() {
+                continue;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                kept = kept.saturating_sub(size);
+                if let Some(address) = address {
+                    noted.remove(&address);
+                }
+            }
+        }
+    }
+
     /// The plugin file `source` names, downloaded and checked: a repository's newest release (read
-    /// fresh) and its plugin file, or a file's address. Its size is at most an import's and, from a
-    /// release, the size and SHA-256 the release gives; from a repository on the list (`listed`,
-    /// as the app read it), every redirect only to GitHub's hosts. `expect` is the id the file must
+    /// fresh) and its plugin file, a folder's (from the downloads file, read again), or a file's
+    /// address. Its size is at most an import's and, from a release, the size and SHA-256 the
+    /// release gives; from a repository on the list (`listed`, as the app read it) or the list's
+    /// own, every redirect only to GitHub's hosts. `expect` is the id the file must
     /// have, once the app reads it ([`Download::check_id`]).
     pub fn download(
         &self,
@@ -1143,14 +1393,25 @@ impl Store {
         now: u64,
         fetch: Fetch,
     ) -> Result<Download, Problem> {
-        let (url, asset, repo, version) = match source {
+        let (url, asset, home, version) = match source {
+            Source::Folder { id, folder } => {
+                let stats = self.stats_again(now, fetch).unwrap_or_else(|| self.kept_stats());
+                let release = stats.plugins.get(id).and_then(Counted::release);
+                let release = release.ok_or(Problem::NoPluginFile)?;
+                // a release of the list's own repository, and of no other
+                let from = format!("{}/{}/releases/download/", self.sources.web, self.sources.repo);
+                let asset = release.asset.filter(|a| a.url.starts_with(&from)).ok_or(Problem::NoPluginFile)?;
+                let home = Home { repo: self.sources.repo.clone(), folder: Some(folder.clone()) };
+                (asset.url.clone(), Some(asset), Some(home), Some(release.version))
+            }
             Source::Repo(repo) => {
                 let release = self.release(repo, now, 0, true, fetch)?;
                 let asset = release.asset.ok_or(Problem::NoPluginFile)?;
-                (asset.url.clone(), Some(asset), Some(repo.clone()), Some(release.version))
+                (asset.url.clone(), Some(asset), Some(Home::of_repo(repo)), Some(release.version))
             }
             Source::File(url) => (url.clone(), None, None, None),
         };
+        let listed = listed || matches!(source, Source::Folder { .. });
         let hosts: &[String] = if listed { &self.sources.hosts } else { &[] };
         let got =
             get(&self.app, &url, &[("Accept", "application/octet-stream")], hosts, MOST_FILE, fetch)?.checked(200)?;
@@ -1164,9 +1425,10 @@ impl Store {
         if asset.as_ref().and_then(|a| a.sha256.as_deref()).is_some_and(|expected| expected != sha256) {
             return Err(Problem::Digest);
         }
+        let (repo, folder) = home.map(|h| (Some(h.repo), h.folder)).unwrap_or_default();
         Ok(Download {
             bytes: got.body,
-            origin: Origin { repo, url, version, sha256, listed },
+            origin: Origin { repo, folder, url, version, sha256, listed },
             expect: expect.map(str::to_owned),
         })
     }
@@ -1192,46 +1454,43 @@ impl Store {
         self.read_state().origins.get(id).cloned()
     }
 
-    /// The repository each of `installed` (not the app's own) gets updates from, by id: the one it
-    /// came from, else its entry's in the list.
-    pub fn update_repos(&self, catalogue: Option<&Catalogue>, installed: &[Installed]) -> BTreeMap<String, String> {
+    /// Where each of `installed` gets updates from, by id: where it came from, else its entry's home
+    /// in the list; for one of the app's own, only a folder of the app's list repository.
+    pub fn update_homes(&self, catalogue: Option<&Catalogue>, installed: &[Installed]) -> BTreeMap<String, Home> {
         let origins = self.read_state().origins;
         installed
             .iter()
-            .filter(|i| !i.apps_own)
             .filter_map(|i| {
-                let from = origins.get(&i.id).and_then(|o| o.repo.clone());
-                let listed = || catalogue.and_then(|c| c.registry.entry(&i.id)).map(|e| e.repo.clone());
+                let may = |home: &Home| !i.apps_own || home.folder.is_some();
+                let from = origins.get(&i.id).and_then(Origin::home).filter(may);
+                let listed = || catalogue.and_then(|c| c.registry.entry(&i.id)).map(Entry::home).filter(may);
                 Some((i.id.clone(), from.or_else(listed)?))
             })
             .collect()
     }
 
-    /// The newest version known of each of `repos` (by repository, lower case): its release as
-    /// kept, else the downloads file's for the plugin of that id.
-    fn latest_known(
-        &self,
-        catalogue: Option<&Catalogue>,
-        repos: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        repos
+    /// The newest version known of the plugin at each of `homes` (by id): its release as kept, else
+    /// (and always for one in a folder) the downloads file's.
+    fn latest_known(&self, catalogue: Option<&Catalogue>, homes: &BTreeMap<String, Home>) -> BTreeMap<String, String> {
+        homes
             .iter()
-            .filter_map(|(id, repo)| {
-                let release = self.kept_release(repo).map(|r| r.version);
+            .filter_map(|(id, home)| {
+                let release = home.folder.is_none().then(|| self.kept_release(&home.repo)).flatten().map(|r| r.version);
                 let counted = || catalogue.and_then(|c| c.stats.plugins.get(id)).and_then(|c| c.latest.clone());
-                Some((repo.to_ascii_lowercase(), release.or_else(counted)?))
+                Some((id.clone(), release.or_else(counted)?))
             })
             .collect()
     }
 
     /// The updates known without reading anything: from the releases kept and the downloads file.
     pub fn kept_updates(&self, catalogue: Option<&Catalogue>, installed: &[Installed]) -> Vec<Update> {
-        let repos = self.update_repos(catalogue, installed);
-        updates(installed, &repos, &self.latest_known(catalogue, &repos))
+        let homes = self.update_homes(catalogue, installed);
+        updates(installed, &homes, &self.latest_known(catalogue, &homes))
     }
 
     /// The updates, each installed plugin's release read again where the copy kept is over
-    /// `most_age` seconds old at `now`; one that can't be read goes by what is kept.
+    /// `most_age` seconds old at `now`; one that can't be read goes by what is kept. One in a folder
+    /// goes by the downloads file, read with the list ([`Store::refresh`]): nothing is asked for it.
     pub fn check_updates(
         &self,
         catalogue: Option<&Catalogue>,
@@ -1240,16 +1499,16 @@ impl Store {
         most_age: u64,
         fetch: Fetch,
     ) -> Vec<Update> {
-        let repos = self.update_repos(catalogue, installed);
+        let homes = self.update_homes(catalogue, installed);
         let mut seen = HashSet::new();
-        for repo in repos.values() {
+        for repo in homes.values().filter(|h| h.folder.is_none()).map(|h| &h.repo) {
             if seen.insert(repo.to_ascii_lowercase())
                 && let Err(problem) = self.release(repo, now, most_age.max(1), false, fetch)
             {
                 log::info!("the plugin store couldn't read {repo}'s release: {problem:?}");
             }
         }
-        updates(installed, &repos, &self.latest_known(catalogue, &repos))
+        updates(installed, &homes, &self.latest_known(catalogue, &homes))
     }
 
     /// What Browse lists from `catalogue` (see [`listings`]), the newest versions known (and when
@@ -1260,7 +1519,7 @@ impl Store {
             .registry
             .entries
             .iter()
-            .filter(|e| installed.iter().any(|i| i.id == e.id))
+            .filter(|e| e.folder.is_none() && installed.iter().any(|i| i.id == e.id))
             .filter_map(|e| self.kept_release(&e.repo).map(|r| (e.id.clone(), (r.version, r.published))))
             .collect();
         listings(&catalogue.registry, &catalogue.stats, &latest, &self.app, installed, browse)

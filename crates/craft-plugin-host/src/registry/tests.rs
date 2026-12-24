@@ -114,7 +114,7 @@ fn the_list_keeps_its_good_entries_and_skips_each_bad_one_saying_why() {
         entry_json("jane.other", "JANE/GOOD"),
         entry_json("jane.second", "jane/second"),
     ]);
-    let registry = read_list(&list).unwrap();
+    let registry = read_list(&list, LIST_REPO).unwrap();
     let ids: Vec<&str> = registry.entries.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(ids, ["jane.good", "jane.second"]);
     let good = &registry.entries[0];
@@ -142,10 +142,10 @@ fn the_list_keeps_its_good_entries_and_skips_each_bad_one_saying_why() {
     assert_eq!(registry.skipped[1].id.as_deref(), Some("Jane.Upper"));
     // a bare array reads the same; what isn't the list is refused whole
     let bare = serde_json::to_vec(&json!([entry_json("jane.good", "jane/good")])).unwrap();
-    assert_eq!(read_list(&bare).unwrap().entries.len(), 1);
-    assert_eq!(read_list(b"{not json").unwrap_err(), Problem::Unreadable);
-    assert_eq!(read_list(b"{\"plugins\": 3}").unwrap_err(), Problem::Unreadable);
-    assert_eq!(read_list(&vec![b' '; MOST_LIST + 1]).unwrap_err(), Problem::TooBig);
+    assert_eq!(read_list(&bare, LIST_REPO).unwrap().entries.len(), 1);
+    assert_eq!(read_list(b"{not json", LIST_REPO).unwrap_err(), Problem::Unreadable);
+    assert_eq!(read_list(b"{\"plugins\": 3}", LIST_REPO).unwrap_err(), Problem::Unreadable);
+    assert_eq!(read_list(&vec![b' '; MOST_LIST + 1], LIST_REPO).unwrap_err(), Problem::TooBig);
 }
 
 #[test]
@@ -162,7 +162,12 @@ fn the_downloads_file_reads_what_it_can() {
     assert_eq!(stats.updated.as_deref(), Some("2026-12-14T03:00:00Z"));
     assert_eq!(
         stats.plugins["jane.a"],
-        Counted { downloads: 12, latest: Some("1.2.0".to_owned()), updated: Some("2026-12-01T10:00:00Z".to_owned()) }
+        Counted {
+            downloads: 12,
+            latest: Some("1.2.0".to_owned()),
+            updated: Some("2026-12-01T10:00:00Z".to_owned()),
+            ..Counted::default()
+        }
     );
     assert_eq!(stats.plugins["jane.b"], Counted::default());
     assert_eq!(stats.plugins.len(), 2);
@@ -189,7 +194,7 @@ fn browse_list() -> (Registry, Stats) {
         "sam.brush": { "downloads": 50, "updated": "2026-12-01T00:00:00Z" },
         "kim.zoom": { "downloads": 10 }
     }});
-    (read_list(&list).unwrap(), read_stats(&serde_json::to_vec(&stats).unwrap()))
+    (read_list(&list, LIST_REPO).unwrap(), read_stats(&serde_json::to_vec(&stats).unwrap()))
 }
 
 fn ids(shown: &[Listing]) -> Vec<&str> {
@@ -252,7 +257,7 @@ fn recently_updated_puts_those_without_a_release_last_the_most_recently_listed_f
         entry_json("a.second", "a/second"),
         entry_json("a.third", "a/third"),
     ]);
-    let registry = read_list(&list).unwrap();
+    let registry = read_list(&list, LIST_REPO).unwrap();
     let stats = read_stats(br#"{"plugins": {"a.first": {"updated": "2026-01-01T00:00:00Z"}}}"#);
     let browse = Browse { sort: Sort::Updated, ..Browse::default() };
     let shown = listings(&registry, &stats, &BTreeMap::new(), &procraft(), &[], &browse);
@@ -484,6 +489,7 @@ fn a_download_is_checked_by_its_size_its_sha256_and_who_it_says_it_is() {
         got.origin,
         Origin {
             repo: Some("jane/grid".to_owned()),
+            folder: None,
             url: ASSET.to_owned(),
             version: Some("1.1.0".to_owned()),
             sha256: sha.clone(),
@@ -573,6 +579,7 @@ fn updates_come_from_where_a_plugin_came_from_else_its_listing() {
         "kim.url",
         Origin {
             repo: Some("kim/url".to_owned()),
+            folder: None,
             url: "u".to_owned(),
             version: None,
             sha256: String::new(),
@@ -600,18 +607,18 @@ fn a_release_and_a_readme_are_shown_from_what_is_kept_offline() {
         &[("ETag", "\"r1\"")],
         b"# Grid\r\nLines.",
     );
-    assert_eq!(store.readme("jane/grid", 5, &fetch).unwrap(), "# Grid\nLines.");
+    assert_eq!(store.readme(&Home::of_repo("jane/grid"), 5, &fetch).unwrap(), "# Grid\nLines.");
     assert_eq!(store.release("jane/grid", 5, 0, false, &fetch).unwrap().version, "1.1.0");
     // unchanged: asked with its ETag, answered from what is kept
-    assert_eq!(store.readme("jane/grid", 6, &fetch).unwrap(), "# Grid\nLines.");
+    assert_eq!(store.readme(&Home::of_repo("jane/grid"), 6, &fetch).unwrap(), "# Grid\nLines.");
     assert!(net.asked().last().unwrap().headers.contains(&("If-None-Match".to_owned(), "\"r1\"".to_owned())));
     *net.down.lock().unwrap() = true;
-    assert_eq!(store.readme("jane/grid", 7, &fetch).unwrap(), "# Grid\nLines.");
+    assert_eq!(store.readme(&Home::of_repo("jane/grid"), 7, &fetch).unwrap(), "# Grid\nLines.");
     assert_eq!(store.release("jane/grid", 7, 0, false, &fetch).unwrap().version, "1.1.0");
     // fresh only (an install): offline is offline
     assert!(matches!(store.release("jane/grid", 7, 0, true, &fetch), Err(Problem::Unreachable(_))));
     // never read: nothing
-    assert!(store.readme("jane/other", 7, &fetch).is_err());
+    assert!(store.readme(&Home::of_repo("jane/other"), 7, &fetch).is_err());
     let _ = std::fs::remove_dir_all(folder);
 }
 
@@ -625,6 +632,7 @@ fn a_readme_reads_into_blocks_of_plain_words() {
     let want = [
         (Kind::Heading(1), "Grid Tools"),
         (Kind::Paragraph, "Adds grid layers and a panel with its docs . A second line."),
+        (Kind::Picture, "shot"),
         (Kind::Heading(2), "Install"),
         (Kind::Item { depth: 0, number: None }, "one"),
         (Kind::Item { depth: 1, number: None }, "two with snake_case_name"),
@@ -690,4 +698,404 @@ fn browse_keeps_the_order_it_was_last_shown_in() {
     let again = Store::new(folder.join("plugin-store"), procraft(), Sources::github(LIST_REPO));
     assert_eq!(again.sort(), Sort::Listed);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+// Plugins in folders of the list's repository
+
+const COLOURS_FILE: &str =
+    "https://github.com/bearcraft-studios/procraft-plugins/releases/download/colours-1.2.0/colours.craft-plugin";
+
+fn folder_json(id: &str, folder: &str) -> Value {
+    json!({
+        "id": id, "name": format!("Plugin {id}"), "author": "Bearcraft Studios", "description": "Does a thing.",
+        "folder": folder, "apps": ["procraft"], "picture": "screenshots/1.png"
+    })
+}
+
+fn folders_and(folders: Vec<Value>, plugins: Vec<Value>) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "schema": 1, "folders": folders, "plugins": plugins })).unwrap()
+}
+
+/// `stats.json` with a folder's plugin at `version`, its file `file`.
+fn counted_folder(id: &str, version: &str, url: &str, file: &[u8]) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "plugins": { id: {
+        "downloads": 7, "latest": version, "updated": "2026-12-20T10:00:00Z", "url": url, "size": file.len(),
+        "sha256": crate::digest::sha256(file), "notes": "Better.\r\nFaster."
+    }}}))
+    .unwrap()
+}
+
+#[test]
+fn the_list_s_folders_read_beside_its_repositories_each_kept_by_its_own_rules() {
+    let mut no_slug = folder_json("org.example.b", "Not a slug");
+    no_slug["repo"] = json!("jane/b");
+    let mut odd_picture = folder_json("org.example.e", "e");
+    odd_picture["picture"] = json!("../kit/shot.png");
+    let folders = vec![
+        folder_json("org.example.a", "a"),
+        no_slug,
+        folder_json("org.example.c", "a"),
+        folder_json("org.example.a", "d"),
+        folder_json("org.example.up", ".."),
+        odd_picture,
+        json!("not an entry"),
+    ];
+    let mut pictured = entry_json("jane.grid", "jane/grid");
+    pictured["picture"] = json!("docs/Grid 1.PNG");
+    let plugins = vec![entry_json("org.example.a", "mallory/a"), pictured];
+    let list = read_list(&folders_and(folders, plugins), LIST_REPO).unwrap();
+    let kept: Vec<(&str, &str, Option<&str>)> =
+        list.entries.iter().map(|e| (e.id.as_str(), e.repo.as_str(), e.folder.as_deref())).collect();
+    assert_eq!(
+        kept,
+        [
+            ("org.example.a", LIST_REPO, Some("a")),
+            ("org.example.e", LIST_REPO, Some("e")),
+            ("jane.grid", "jane/grid", None)
+        ]
+    );
+    let why: Vec<Why> = list.skipped.iter().map(|s| s.why).collect();
+    assert_eq!(why, [Why::Folder, Why::SameFolder, Why::SameId, Why::Folder, Why::NotAnEntry, Why::SameId]);
+    // where each card's picture is; one that may not show leaves its card without
+    let pictures: Vec<Option<&str>> = list.entries.iter().map(|e| e.picture.as_deref()).collect();
+    assert_eq!(
+        pictures,
+        [
+            Some("bearcraft-studios/procraft-plugins/HEAD/plugins/a/screenshots/1.png"),
+            None,
+            Some("jane/grid/HEAD/docs/Grid%201.PNG")
+        ]
+    );
+    assert_eq!(list.entry_of_folder("e").map(|e| e.id.as_str()), Some("org.example.e"));
+    assert_eq!(list.entry_of_repo(LIST_REPO), None);
+    assert_eq!(list.entries[0].home().web(), format!("https://github.com/{LIST_REPO}/tree/HEAD/plugins/a"));
+    // folders that aren't a list leave the rest; without any the list reads as it always did
+    let odd = serde_json::to_vec(&json!({ "folders": "x", "plugins": [entry_json("jane.a", "jane/a")] })).unwrap();
+    assert_eq!(read_list(&odd, LIST_REPO).unwrap().entries.len(), 1);
+}
+
+#[test]
+fn a_folder_s_plugin_installs_and_updates_from_the_downloads_file_without_asking_the_api() {
+    let (store, folder) = store("folder");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    let file = b"a plugin file".to_vec();
+    let id = "org.example.colours";
+    net.answer(LIST, 200, &[], &folders_and(vec![folder_json(id, "colours")], Vec::new()));
+    net.answer(STATS, 200, &[("ETag", "\"s1\"")], &counted_folder(id, "1.2.0", COLOURS_FILE, &file));
+    net.answer(COLOURS_FILE, 302, &[("Location", "https://release-assets.githubusercontent.com/c")], b"");
+    net.answer("https://release-assets.githubusercontent.com/c", 200, &[], &file);
+    let catalogue = store.refresh(10, true, &fetch).catalogue.unwrap();
+    let entry = catalogue.registry.entry(id).unwrap();
+    let release = catalogue.folder_release(entry).unwrap();
+    assert_eq!((release.version.as_str(), release.notes.as_str()), ("1.2.0", "Better.\nFaster."));
+    // it comes with the app, an older version: listed, installed, with its update
+    for apps_own in [true, false] {
+        let installed = [Installed { id: id.to_owned(), version: "1.1.0".to_owned(), apps_own }];
+        let cards = store.listings(&catalogue, &installed, &Browse::default());
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].update && cards[0].installed.as_deref() == Some("1.1.0") && cards[0].downloads == 7);
+        let found = store.check_updates(Some(&catalogue), &installed, 20, 1, &fetch);
+        assert_eq!(found.iter().map(|u| u.latest.as_str()).collect::<Vec<_>>(), ["1.2.0"]);
+        assert_eq!(store.kept_updates(Some(&catalogue), &installed), found);
+    }
+    let newest = [Installed { id: id.to_owned(), version: "1.2.0".to_owned(), apps_own: true }];
+    assert!(store.kept_updates(Some(&catalogue), &newest).is_empty());
+    // its file: the downloads file asked again (unchanged), then the file, held to what that says
+    net.forget_asked();
+    let source = Source::Folder { id: id.to_owned(), folder: "colours".to_owned() };
+    let got = store.download(&source, Some(id), true, 30, &fetch).unwrap();
+    assert_eq!(got.bytes, file);
+    let origin = got.origin.clone();
+    assert_eq!((origin.repo.as_deref(), origin.folder.as_deref()), (Some(LIST_REPO), Some("colours")));
+    assert_eq!((origin.version.as_deref(), origin.listed), (Some("1.2.0"), true));
+    assert!(net.asked().iter().all(|r| !r.url.starts_with(API)), "{:?}", net.asked());
+    // noted with its folder, its updates still come from there, though the list no longer has it
+    store.installed(id, got.origin);
+    assert_eq!(store.origin(id), Some(origin));
+    let old = [Installed { id: id.to_owned(), version: "1.1.0".to_owned(), apps_own: false }];
+    let unlisted = Catalogue { registry: Registry::default(), ..catalogue.clone() };
+    assert_eq!(store.kept_updates(Some(&unlisted), &old).len(), 1);
+    // another file than the downloads file says; a file of another repository; none; one sent away
+    let other = "https://github.com/mallory/x/releases/download/colours-1.2.0/colours.craft-plugin";
+    let elsewhere = "https://release-assets.githubusercontent.com/c";
+    net.answer(elsewhere, 200, &[], b"A plugin file");
+    assert_eq!(store.download(&source, None, true, 40, &fetch), Err(Problem::Digest));
+    net.answer(elsewhere, 200, &[], b"a plugin");
+    assert_eq!(store.download(&source, None, true, 50, &fetch), Err(Problem::Size));
+    net.answer(COLOURS_FILE, 302, &[("Location", "https://cdn.example.com/c")], b"");
+    net.answer("https://cdn.example.com/c", 200, &[], &file);
+    assert_eq!(store.download(&source, None, false, 60, &fetch), Err(Problem::Redirected));
+    net.answer(STATS, 200, &[("ETag", "\"s2\"")], &counted_folder(id, "1.2.0", other, &file));
+    net.answer(other, 200, &[], &file);
+    assert_eq!(store.download(&source, None, true, 70, &fetch), Err(Problem::NoPluginFile));
+    net.answer(STATS, 200, &[("ETag", "\"s3\"")], br#"{"plugins": {}}"#);
+    assert_eq!(store.download(&source, None, true, 80, &fetch), Err(Problem::NoPluginFile));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_folder_s_file_needs_its_address_size_and_sha256() {
+    let whole = || {
+        let read: Value = serde_json::from_slice(&counted_folder("a.b", "1.0.0", COLOURS_FILE, b"f")).unwrap();
+        read
+    };
+    let asset = |v: &Value| read_stats(&serde_json::to_vec(v).unwrap()).plugins["a.b"].asset.clone();
+    assert_eq!(asset(&whole()).map(|a| a.name), Some("colours.craft-plugin".to_owned()));
+    for (key, value) in [
+        ("url", json!("http://github.com/x/y/releases/download/1/y.craft-plugin")),
+        ("url", json!("https://github.com/x/y/releases/download/1/y.zip")),
+        ("url", json!(7)),
+        ("size", json!(0)),
+        ("size", json!("12")),
+        ("sha256", json!("abc")),
+        ("sha256", Value::Null),
+    ] {
+        let mut odd = whole();
+        odd["plugins"]["a.b"][key] = value.clone();
+        assert_eq!(asset(&odd), None, "{key} {value}");
+        // the rest of the row still reads
+        assert_eq!(read_stats(&serde_json::to_vec(&odd).unwrap()).plugins["a.b"].latest.as_deref(), Some("1.0.0"));
+    }
+}
+
+#[test]
+fn a_github_address_of_a_folder_of_the_list_s_repository_is_that_folder() {
+    let at = |text: &str| folder_of(text, LIST_REPO);
+    let colours = Some("colours".to_owned());
+    assert_eq!(at(&format!("https://github.com/{LIST_REPO}/tree/main/plugins/colours")), colours);
+    assert_eq!(at(&format!(" github.com/{LIST_REPO}/blob/HEAD/plugins/colours/README.md?plain=1")), colours);
+    assert_eq!(at("https://github.com/Bearcraft-Studios/ProCraft-Plugins/tree/main/plugins/colours#x"), colours);
+    assert_eq!(at("https://github.com/jane/x/tree/main/plugins/colours"), None);
+    assert_eq!(at(&format!("https://github.com/{LIST_REPO}/tree/main/tools/colours")), None);
+    assert_eq!(at(&format!("https://github.com/{LIST_REPO}")), None);
+    assert_eq!(at("bearcraft-studios/procraft-plugins"), None);
+}
+
+// Pictures
+
+/// A PNG's first bytes, of `width` by `height` (its picture left out: only its header is read here).
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0DIHDR".to_vec();
+    b.extend(width.to_be_bytes());
+    b.extend(height.to_be_bytes());
+    b
+}
+
+#[test]
+fn a_picture_is_only_ever_a_file_of_the_plugin_s_own() {
+    let own = Home::of_repo("jane/grid");
+    let folder = Home { repo: LIST_REPO.to_owned(), folder: Some("colours".to_owned()) };
+    let at = |home: &Home, written: &str| pictures::address(home, written);
+    let some = |s: &str| Some(s.to_owned());
+    for (written, want) in [
+        ("shot.png", "jane/grid/HEAD/shot.png"),
+        ("./docs/../shots/a%20b.JPeG", "jane/grid/HEAD/shots/a%20b.JPeG"),
+        ("/shots/é.webp?raw=true#x", "jane/grid/HEAD/shots/%C3%A9.webp"),
+        ("https://raw.githubusercontent.com/Jane/Grid/main/a.jpg", "jane/grid/main/a.jpg"),
+        ("https://raw.githubusercontent.com/jane/grid/refs/heads/main/a.jpg", "jane/grid/refs/heads/main/a.jpg"),
+    ] {
+        assert_eq!(at(&own, written), some(want), "{written}");
+        assert!(pictures::is_address(want), "{want}");
+    }
+    let inside = "bearcraft-studios/procraft-plugins/HEAD/plugins/colours/screenshots/1.png";
+    for written in ["screenshots/1.png", "../colours/screenshots/1.png", "/plugins/colours/screenshots/1.png"] {
+        assert_eq!(at(&folder, written), some(inside), "{written}");
+    }
+    // another host or repository, another kind of address or of file, out of the plugin's place
+    for written in [
+        "",
+        "shot.svg",
+        "shot.gif",
+        ".png",
+        "http://raw.githubusercontent.com/jane/grid/main/a.png",
+        "https://raw.githubusercontent.com/mallory/grid/main/a.png",
+        "https://raw.githubusercontent.com/jane/grid/../../mallory/x/main/a.png",
+        "https://raw.githubusercontent.com/jane/grid/main/../../../mallory/x/main/a.png",
+        "https://raw.githubusercontent.com/jane/grid/a.png",
+        "https://raw.githubusercontent.com.example.com/jane/grid/main/a.png",
+        "https://raw.githubusercontent.com@example.com/jane/grid/main/a.png",
+        "https://github.com/jane/grid/raw/main/a.png",
+        "https://example.com/a.png",
+        "//example.com/a.png",
+        "javascript:a.png",
+        "file:///a.png",
+        "data:image/png;base64,AAAA.png",
+        "C:\\a.png",
+        "..\\a.png",
+        "../a.png",
+        "a/../../a.png",
+        "%2e%2e/a.png",
+        "a/%2e%2e/%2E%2E/a.png",
+        "..%2Fa.png",
+        "a%00.png",
+        "a%ZZ.png",
+        "a%.png",
+        "a\n.png",
+        "a//b.png",
+    ] {
+        assert_eq!(at(&own, written), None, "{written}");
+    }
+    for written in [
+        "../kit/shot.png",
+        "../../shot.png",
+        "/shot.png",
+        "/plugins/colours.png",
+        "/plugins/colours-2/shot.png",
+        "https://raw.githubusercontent.com/bearcraft-studios/procraft-plugins/main/plugins/kit/shot.png",
+        "screenshots/%2e%2e/%2e%2e/kit/shot.png",
+    ] {
+        assert_eq!(at(&folder, written), None, "{written}");
+    }
+    assert_eq!(at(&own, &format!("{}.png", "a".repeat(2000))), None);
+    assert_eq!(at(&own, &format!("{}a.png", "a/".repeat(40))), None);
+    for odd in ["jane/grid/HEAD/a.svg", "jane/grid/HEAD/../a.png", "jane/grid", "", "a b/c/HEAD/a.png"] {
+        assert!(!pictures::is_address(odd), "{odd}");
+    }
+}
+
+#[test]
+fn a_picture_is_a_png_jpeg_or_webp_of_a_size_that_may_show() {
+    let size = |b: &[u8]| pictures::Picture::read(b.to_vec()).map(|p| (p.width, p.height));
+    assert_eq!(size(&png(1600, 1000)), Ok((1600, 1000)));
+    assert_eq!(size(&png(4096, 4096)), Ok((4096, 4096)));
+    assert_eq!(size(&png(4097, 10)), Err(Problem::TooBig));
+    assert_eq!(size(&png(10, u32::MAX)), Err(Problem::TooBig));
+    assert_eq!(size(&png(0, 10)), Err(Problem::Unreadable));
+    // a JPEG: an application segment and a table before its frame
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xC4, 0, 3, 9, 0xFF, 0xFF, 0xC2, 0, 11, 8];
+    jpeg.extend([0x03, 0xE8, 0x06, 0x40, 3]);
+    assert_eq!(size(&jpeg), Ok((1600, 1000)));
+    // one that goes round nowhere, or straight to its picture
+    assert_eq!(size(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0xFF, 0xE0]), Err(Problem::Unreadable));
+    assert_eq!(size(&[0xFF, 0xD8, 0xFF, 0xDA, 0, 4, 1, 2]), Err(Problem::Unreadable));
+    let webp = |kind: &[u8], rest: &[u8]| [b"RIFF\0\0\0\0WEBP", kind, b"\0\0\0\0", rest].concat();
+    assert_eq!(size(&webp(b"VP8X", &[0, 0, 0, 0, 0x3F, 0x06, 0, 0xE7, 0x03, 0])), Ok((1600, 1000)));
+    assert_eq!(size(&webp(b"VP8L", &[0x2F, 0x3F, 0xC6, 0xF9, 0])), Ok((1600, 1000)));
+    assert_eq!(size(&webp(b"VP8 ", &[0, 0, 0, 0x9D, 0x01, 0x2A, 0x40, 0x06, 0xE8, 0x03])), Ok((1600, 1000)));
+    assert_eq!(size(&webp(b"VP8X", &[0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0, 0, 0])), Err(Problem::TooBig));
+    // anything else, and each cut short anywhere
+    for odd in [&b"<svg xmlns='x'/>"[..], b"GIF89a\x10\0\x10\0", b"<!DOCTYPE html>", b"", b"RIFF\0\0\0\0WAVE"] {
+        assert_eq!(size(odd), Err(Problem::Unreadable));
+    }
+    for whole in [png(16, 16), jpeg, webp(b"VP8X", &[0, 0, 0, 0, 1, 0, 0, 1, 0, 0]), webp(b"VP8L", &[0x2F, 1, 1, 1, 1])]
+    {
+        for cut in 0..whole.len() {
+            let _ = size(&whole[..cut]);
+        }
+    }
+    let mut heavy = png(16, 16);
+    heavy.resize(pictures::MOST_PICTURE + 1, 0);
+    assert_eq!(size(&heavy), Err(Problem::TooBig));
+    heavy.pop();
+    assert_eq!(size(&heavy), Ok((16, 16)));
+}
+
+#[test]
+fn a_picture_is_kept_asked_for_again_after_a_day_and_shown_offline() {
+    let (store, folder) = store("pictures");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    let shot = "jane/grid/HEAD/shot.png";
+    let url = format!("{RAW}/{shot}");
+    net.answer(&url, 200, &[("ETag", "\"p1\"")], &png(16, 9));
+    assert_eq!(store.kept_picture(shot), None);
+    let day = pictures::PICTURE_AGE;
+    let got = store.picture(shot, day, &fetch).unwrap();
+    assert_eq!((got.width, got.height), (16, 9));
+    assert_eq!(store.kept_picture(shot).as_ref(), Some(&got));
+    // within the day nothing is asked; after it, with its ETag, and unchanged it is as kept
+    net.forget_asked();
+    assert_eq!(store.picture(shot, day * 2 - 1, &fetch).as_ref(), Ok(&got));
+    assert!(net.asked().is_empty());
+    assert_eq!(store.picture(shot, day * 2, &fetch).as_ref(), Ok(&got));
+    assert!(net.asked()[0].headers.contains(&("If-None-Match".to_owned(), "\"p1\"".to_owned())));
+    assert_eq!(store.picture(shot, day * 3 - 1, &fetch).as_ref(), Ok(&got));
+    assert_eq!(net.asked().len(), 1);
+    // something else in its place, or no network: the good copy stays
+    net.answer(&url, 200, &[("ETag", "\"p2\"")], b"<html>");
+    assert_eq!(store.picture(shot, day * 4, &fetch).as_ref(), Ok(&got));
+    *net.down.lock().unwrap() = true;
+    assert_eq!(store.picture(shot, day * 5, &fetch).as_ref(), Ok(&got));
+    *net.down.lock().unwrap() = false;
+    // never kept: not a picture, sent to another host, an address that isn't a picture's
+    let at = |name: &str| format!("jane/grid/HEAD/{name}");
+    net.answer(&format!("{RAW}/{}", at("html.png")), 200, &[], b"<html>");
+    assert_eq!(store.picture(&at("html.png"), 1, &fetch), Err(Problem::Unreadable));
+    net.answer(&format!("{RAW}/{}", at("away.png")), 302, &[("Location", "https://example.com/a.png")], b"");
+    net.answer("https://example.com/a.png", 200, &[], &png(1, 1));
+    assert_eq!(store.picture(&at("away.png"), 1, &fetch), Err(Problem::Redirected));
+    net.forget_asked();
+    for odd in ["jane/grid/HEAD/../../x.png", "https://example.com/a.png", "jane/grid/HEAD/state.json", ""] {
+        assert_eq!(store.picture(odd, 1, &fetch), Err(Problem::NotAnAddress), "{odd}");
+    }
+    assert!(net.asked().is_empty());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_pictures_kept_stay_under_their_most_the_ones_read_longest_ago_going_first() {
+    let (store, folder) = store("pictures-most");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    let mut full = png(16, 16);
+    full.resize(pictures::MOST_PICTURE, 0);
+    let fit = pictures::MOST_KEPT / pictures::MOST_PICTURE as u64;
+    let at = |n: u64| format!("jane/grid/HEAD/{n}.png");
+    for n in 0..fit + 2 {
+        net.answer(&format!("{RAW}/{}", at(n)), 200, &[], &full);
+        assert!(store.picture(&at(n), 100 + n, &fetch).is_ok());
+    }
+    let kept = |n: u64| store.kept_picture(&at(n)).is_some();
+    assert!(!kept(0) && !kept(1) && kept(2) && kept(fit + 1));
+    let files = std::fs::read_dir(folder.join("plugin-store").join(PICTURES)).unwrap().count() as u64;
+    assert_eq!(files, fit);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_page_s_pictures_stand_where_they_are_written_at_most_ten_of_them() {
+    let home = Home { repo: LIST_REPO.to_owned(), folder: Some("colours".to_owned()) };
+    let md = "# Colours\n\n![The wheel](screenshots/1.png \"a title\")\n![ ](screenshots/2.png)\n*The wheel.*\n\n\
+        Open it ![here](<screenshots/a b.png>) and draw.\nThen\n![badge](https://img.shields.io/x.png)\nstop.\n\n\
+        - one ![in a list](screenshots/3.png)\n\n| ![a](screenshots/4.png) | words |\n\
+        [![linked **bold**](screenshots/5.png)](https://example.com)\n\n![by name][shot]\n\n```\n![code](screenshots/6.png)\n```";
+    let got: Vec<(Kind, String, String)> =
+        readme::page(md, &home).into_iter().map(|b| (b.kind, b.text, b.picture)).collect();
+    let at = |name: &str| format!("{LIST_REPO}/HEAD/plugins/colours/screenshots/{name}");
+    let words = |kind: Kind, text: &str| (kind, text.to_owned(), String::new());
+    let picture = |text: &str, name: &str| (Kind::Picture, text.to_owned(), at(name));
+    let want = [
+        words(Kind::Heading(1), "Colours"),
+        picture("The wheel", "1.png"),
+        picture("", "2.png"),
+        words(Kind::Paragraph, "The wheel."),
+        words(Kind::Paragraph, "Open it and draw. Then"),
+        picture("here", "a%20b.png"),
+        words(Kind::Paragraph, "stop."),
+        words(Kind::Item { depth: 0, number: None }, "one"),
+        picture("in a list", "3.png"),
+        words(Kind::Paragraph, "words"),
+        picture("a", "4.png"),
+        picture("linked bold", "5.png"),
+        words(Kind::Code, "![code](screenshots/6.png)"),
+    ];
+    assert_eq!(got, want);
+    let many: String = (0..30).map(|n| format!("![{n}](screenshots/{n}.png)\n")).collect();
+    let shown = readme::page(&many, &home);
+    assert_eq!(shown.len(), pictures::MOST_PICTURES);
+    assert_eq!(shown.last().map(|b| b.text.as_str()), Some("9"));
+}
+
+#[test]
+fn a_readme_of_brackets_alone_reads_at_once() {
+    let started = std::time::Instant::now();
+    for piece in ["[", "![", "[(", "<", "[]", "![](", "(", "&", "*_"] {
+        let _ = blocks(&piece.repeat(MOST_README / piece.len()));
+    }
+    let half = MOST_README / 2;
+    let deep = blocks(&format!("{}x{}", "[".repeat(half), "]".repeat(half)));
+    assert_eq!(deep.len(), 1);
+    // (a debug build reads each in well under a second; before, one line took minutes)
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }

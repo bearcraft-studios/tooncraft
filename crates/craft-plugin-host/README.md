@@ -57,7 +57,10 @@ copied into each app (ProCraft: `crates/craft-plugin-host`) by its `tools/sync_c
   (`get`); the store's folder (`Store`: the list, releases and READMEs as last read with their
   `ETag`s, kept for offline; a download checked by its size, its SHA-256 and the id it must have;
   where each plugin installed from it came from; the updates known); how long ago (`ago`), in
-  steps a person reads; and a README's Markdown read into blocks of words (`registry::readme`).
+  steps a person reads; a README's Markdown read into blocks of words and pictures
+  (`registry::readme`), only of the plugin's own files and within their limits
+  (`registry::pictures`); and plugins kept in folders of the list's repository (`Home`), their
+  newest releases from `stats.json`.
   The words shown are each app's.
 - `dispatch`: plugins stepping in on the app's own commands however a person runs them
   (`commands.wrap`: told `before` and `after`; `commands.replace`: told `instead`, `commands.pass`

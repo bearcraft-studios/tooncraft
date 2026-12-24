@@ -66,10 +66,18 @@ fn dir(name: &str) -> String {
 
 /// A plugin file of `id` at `version`, doing nothing.
 fn plugin_file(id: &str, version: &str) -> Vec<u8> {
-    let manifest = json!({
+    plugin_file_with(id, version, json!({}))
+}
+
+/// [plugin_file]'s, its manifest given the fields of `more` as well.
+fn plugin_file_with(id: &str, version: &str, more: serde_json::Value) -> Vec<u8> {
+    let mut manifest = json!({
         "id": id, "name": "Hello", "version": version, "minAppVersion": "0.0.1", "api": 1,
         "author": "Jane Doe", "description": "Says hello.", "apps": { "tooncraft": "0.0.1" }
     });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        manifest[key] = value.clone();
+    }
     package_of(&manifest, &module(START_AND_MESSAGE), &[])
 }
 
@@ -262,6 +270,36 @@ fn an_update_is_known_shown_and_installed_keeping_the_plugin_on() {
 }
 
 #[test]
+fn a_page_links_its_releases_and_once_installed_its_author_and_where_to_support_them() {
+    let (registry, _plugins, net, folder) = registry("links");
+    let links = json!({ "authorUrl": "https://example.com/jane", "fundingUrl": "https://example.com/support" });
+    serve(&net, "1.0.0", &plugin_file_with(HELLO, "1.0.0", links));
+    registry.refresh(true);
+    let page = registry.load_page(HELLO.to_owned()).unwrap();
+    assert!(page.updated_line.is_some());
+    assert_eq!(page.updated_url.as_deref(), Some("https://github.com/jane/hello/releases/latest"));
+    // its manifest isn't read until it's downloaded
+    assert_eq!((page.author_url, page.funding_url), (None, None));
+    // the address copied from the page is one Install from URL takes
+    assert_eq!(page.repo_url, "https://github.com/jane/hello");
+    registry.offer(HELLO.to_owned());
+    assert_eq!(registry.install(), None);
+    let page = registry.load_page(HELLO.to_owned()).unwrap();
+    assert_eq!(page.author_url.as_deref(), Some("https://example.com/jane"));
+    assert_eq!(page.funding_url.as_deref(), Some("https://example.com/support"));
+    // a manifest without them: none
+    let (registry, _plugins, net, folder2) = self::registry("links-none");
+    serve(&net, "1.0.0", &plugin_file(HELLO, "1.0.0"));
+    registry.refresh(true);
+    registry.offer(HELLO.to_owned());
+    assert_eq!(registry.install(), None);
+    let page = registry.load_page(HELLO.to_owned()).unwrap();
+    assert_eq!((page.author_url, page.funding_url), (None, None));
+    let _ = std::fs::remove_dir_all(folder);
+    let _ = std::fs::remove_dir_all(folder2);
+}
+
+#[test]
 fn offline_browse_shows_the_list_kept_and_says_how_old_it_is() {
     let (registry, _plugins, net, folder) = registry("offline");
     serve(&net, "1.0.0", &plugin_file(HELLO, "1.0.0"));
@@ -359,5 +397,134 @@ fn a_core_plugin_removed_stays_removed_and_comes_back_off_when_restored() {
     assert!(plugins.restore_core("jane.other".to_owned()).is_some());
     // the app's own plugins never stand in the store's list
     assert!(plugins.is_shipped("jane.own") && !plugins.is_shipped(HELLO));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+// Plugins in folders of the list's repository, and pictures
+
+const LIST_REPO: &str = "bearcraft-studios/tooncraft-plugins";
+const TOOLS: &str = "org.example.tools";
+const TOOLS_README: &str =
+    "https://raw.githubusercontent.com/bearcraft-studios/tooncraft-plugins/HEAD/plugins/tools/README.md";
+const TOOLS_SHOT: &str = "bearcraft-studios/tooncraft-plugins/HEAD/plugins/tools/screenshots/1.png";
+
+/// A PNG's header, of 16 by 10 pixels.
+fn png() -> Vec<u8> {
+    [&b"\x89PNG\r\n\x1a\n\0\0\0\x0DIHDR"[..], &16_u32.to_be_bytes(), &10_u32.to_be_bytes()].concat()
+}
+
+/// The list with `org.example.tools` in its folder `tools`, at `version` with `file`, its README
+/// and its picture.
+fn serve_folder(net: &Net, version: &str, file: &[u8]) {
+    let list = json!({ "schema": 1, "plugins": [], "folders": [{
+        "id": TOOLS, "name": "Tools", "author": "Bearcraft Studios", "description": "More tools.",
+        "folder": "tools", "apps": ["tooncraft"], "picture": "screenshots/1.png"
+    }]});
+    net.answer(LIST, 200, &[], list.to_string().as_bytes());
+    let url = format!("https://github.com/{LIST_REPO}/releases/download/tools-{version}/tools.craft-plugin");
+    let stats = json!({ "plugins": { TOOLS: {
+        "downloads": 12, "latest": version, "updated": "2026-12-20T10:00:00Z", "url": url, "size": file.len(),
+        "sha256": craft_plugin_host::digest::sha256(file), "notes": "- Better.\n\n![no](screenshots/1.png)"
+    }}});
+    net.answer(STATS, 200, &[("ETag", &format!("\"{version}\""))], stats.to_string().as_bytes());
+    net.answer(&url, 302, &[("Location", "https://release-assets.githubusercontent.com/tools")], b"");
+    net.answer("https://release-assets.githubusercontent.com/tools", 200, &[], file);
+    let readme = b"# Tools\n\n![The panel](screenshots/1.png)\n![away](https://example.com/a.png)\n![up](../kit/a.png)";
+    net.answer(TOOLS_README, 200, &[], readme);
+    net.answer(&format!("https://raw.githubusercontent.com/{TOOLS_SHOT}"), 200, &[], &png());
+}
+
+#[test]
+fn a_plugin_in_a_folder_of_the_list_s_repository_shows_installs_and_updates_like_any_other() {
+    let (registry, plugins, net, folder) = registry("folder");
+    serve_folder(&net, "1.0.0", &plugin_file(TOOLS, "1.0.0"));
+    let list = registry.refresh(true);
+    assert_eq!(list.cards.len(), 1);
+    let card = &list.cards[0];
+    assert_eq!((card.repo.as_str(), card.picture.as_deref()), (LIST_REPO, Some(TOOLS_SHOT)));
+    assert_eq!((card.downloads, card.installed.as_deref()), (12, None));
+    // its page: its README from its folder, its own picture and no other, its notes without any
+    let page = registry.load_page(TOOLS.to_owned()).unwrap();
+    assert_eq!(page.note, None);
+    assert_eq!(page.version_line.as_deref(), Some("Version 1.0.0"));
+    assert_eq!(page.repo_line, format!("github.com/{LIST_REPO}"));
+    assert_eq!(page.repo_url, format!("https://github.com/{LIST_REPO}/tree/HEAD/plugins/tools"));
+    // a folder's releases are the list repository's
+    let releases = format!("https://github.com/{LIST_REPO}/releases");
+    assert_eq!(page.updated_url.as_deref(), page.updated_line.as_ref().map(|_| releases.as_str()));
+    assert_eq!(
+        page.readme,
+        [
+            ReadmeBlock::Heading { level: 1, text: "Tools".to_owned() },
+            ReadmeBlock::Picture { caption: "The panel".to_owned(), address: TOOLS_SHOT.to_owned() },
+        ]
+    );
+    assert_eq!(page.notes, [ReadmeBlock::Item { depth: 0, number: None, text: "Better.".to_owned() }]);
+    let picture = registry.load_picture(TOOLS_SHOT.to_owned()).unwrap();
+    assert_eq!((picture.width, picture.height, picture.bytes), (16, 10, png()));
+    assert_eq!(registry.load_picture("https://example.com/a.png".to_owned()), None);
+    // installed, off, after the import screen
+    let offered = registry.offer(TOOLS.to_owned());
+    assert_eq!(offered.offer.refused, None);
+    assert!(
+        offered.offer.message.ends_with("From github.com/bearcraft-studios/tooncraft-plugins."),
+        "{}",
+        offered.offer.message
+    );
+    assert_eq!(registry.install(), None);
+    assert!(plugins.plugins().iter().any(|p| p.id == TOOLS && !p.on));
+    assert_eq!(registry.updates_known(), 0);
+    assert_eq!(registry.list().cards[0].badge.as_deref(), Some("Installed"));
+    // a new version, known once its page is opened, and taken from the folder's address on GitHub
+    serve_folder(&net, "1.1.0", &plugin_file(TOOLS, "1.1.0"));
+    let page = registry.load_page(TOOLS.to_owned()).unwrap();
+    assert!(page.card.update);
+    assert_eq!(page.version_line.as_deref(), Some("Version 1.1.0 (installed: 1.0.0)"));
+    assert_eq!((registry.updates_known(), registry.check_updates().as_str()), (1, "1 plugin has an update."));
+    let offered = registry.offer_url(format!("https://github.com/{LIST_REPO}/tree/main/plugins/tools"));
+    assert!(offered.offer.message.contains("1.1.0"), "{}", offered.offer.message);
+    assert_eq!(registry.install(), None);
+    assert_eq!(registry.updates_known(), 0);
+    // the repository as a whole is no one plugin, nor is a folder the list doesn't have
+    for text in [LIST_REPO.to_owned(), format!("https://github.com/{LIST_REPO}/tree/main/plugins/kit")] {
+        let offered = registry.offer_url(text);
+        assert_eq!(offered.offer.refused.as_deref(), Some("This plugin isn't on the plugin list."));
+    }
+    // GitHub's API was never asked: its hourly allowance is for the others
+    assert!(net.asked.lock().unwrap().iter().all(|u| !u.starts_with("https://api.github.com")));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_plugin_the_app_comes_with_shows_installed_and_updates_from_its_folder() {
+    let folder = dir("folder-core");
+    let first: &'static [u8] = Box::leak(plugin_file(TOOLS, "1.0.0").into_boxed_slice());
+    let next = plugin_file(TOOLS, "1.1.0");
+    let files: &'static [(&'static str, &'static [u8])] = Box::leak(Box::new([("tools", first)]));
+    let start = || {
+        let plugins = Plugins::kept_in(Some(format!("{folder}/plugins").into()), files);
+        plugins.use_core_files(files);
+        plugins
+    };
+    let plugins = start();
+    let net = Arc::new(Net::default());
+    let registry = PluginRegistry::new(plugins.clone(), format!("{folder}/plugin-store"), net.clone());
+    serve_folder(&net, "1.0.0", first);
+    let list = registry.refresh(true);
+    assert_eq!((list.cards.len(), list.cards[0].badge.as_deref(), list.updates), (1, Some("Installed"), 0));
+    assert_eq!(plugins.set_on(TOOLS.to_owned(), true), None, "its own plugins run in Restricted mode");
+    // a newer one: offered with what Restricted mode does to a file the app didn't come with
+    serve_folder(&net, "1.1.0", &next);
+    assert_eq!(registry.refresh(true).updates, 1);
+    let offered = registry.offer(TOOLS.to_owned());
+    assert!(offered.offer.message.contains("Restricted mode is on"), "{}", offered.offer.message);
+    assert_eq!(registry.install(), None);
+    let page = registry.page(TOOLS.to_owned()).unwrap();
+    assert!(page.restricted_note.is_some() && !page.card.update, "{page:?}");
+    // the app started again with the older file of its own leaves the newer one
+    drop(registry);
+    drop(plugins);
+    let again = start();
+    assert_eq!(again.plugins()[0].version, "1.1.0");
     let _ = std::fs::remove_dir_all(folder);
 }

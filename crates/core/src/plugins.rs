@@ -679,6 +679,16 @@ impl Plugins {
         self.shipped.0.contains_key(id)
     }
 
+    /// The plugin `id` kept here: its author's page and where to support its author, as its manifest
+    /// says (each a web address, checked as the manifest was read); none if it isn't here.
+    pub(crate) fn links_of(&self, id: &str) -> (Option<String>, Option<String>) {
+        let list = self.listed();
+        match list.files.iter().find(|p| p.manifest.id == id) {
+            Some(p) => (p.manifest.author_url.clone(), p.manifest.funding_url.clone()),
+            None => (None, None),
+        }
+    }
+
     /// What plugin `id` can do, as the import screen says it; none if it isn't here.
     pub(crate) fn can_do_of(&self, id: &str) -> Option<String> {
         let here = self.listed().files.iter().any(|p| p.manifest.id == id);
