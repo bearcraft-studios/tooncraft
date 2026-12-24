@@ -17,28 +17,63 @@ use super::{Editor, UNDO_STORED_MOST};
 pub(crate) struct UndoStore {
     dir: PathBuf,
     next: u64,
+    /// The run's lock, held while it lives: another run (a second window) sees by it that the
+    /// folder is in use, however long ago it was last written to. None where files can't be locked.
+    lock: Option<std::fs::File>,
 }
 
-/// Run folders older than this (hours) left in the undo folder by earlier runs are removed.
+/// Run folders whose runs can't be asked after (no lock beside them) are removed once older than
+/// this (hours).
 const STALE_HOURS: u64 = 6;
+
+/// A run's lock found free is left this long after it was made (seconds): its run may be about to
+/// take it.
+const LOCK_TAKEN_WITHIN: u64 = 60;
+
+/// Where the lock of the run in folder `dir` is: beside it.
+fn lock_of(dir: &Path) -> PathBuf {
+    dir.with_extension("lock")
+}
+
+/// Whether the run that made folder `dir` is over: its lock is free (a run that ended, however it
+/// did, holds none); without one, the folder is older than [`STALE_HOURS`].
+fn is_over(dir: &Path) -> bool {
+    let older = |path: &Path, seconds: u64| {
+        let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        changed.and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > seconds)
+    };
+    let lock = lock_of(dir);
+    if let Ok(file) = std::fs::File::open(&lock) {
+        match file.try_lock() {
+            Ok(()) => return older(&lock, LOCK_TAKEN_WITHIN),
+            Err(std::fs::TryLockError::WouldBlock) => return false,
+            // (locks can't be had here: by its age)
+            Err(std::fs::TryLockError::Error(_)) => {}
+        }
+    }
+    older(dir, STALE_HOURS * 3600)
+}
 
 impl UndoStore {
     /// A folder of its own for this run inside `folder` (made), the run folders earlier runs left
-    /// there more than [`STALE_HOURS`] ago removed; none when it can't be made.
+    /// there removed ([`is_over`]); none when it can't be made.
     pub(crate) fn in_folder(folder: &Path) -> Option<UndoStore> {
         if let Ok(entries) = std::fs::read_dir(folder) {
-            let stale = std::time::Duration::from_secs(STALE_HOURS * 3600);
-            for e in entries.flatten() {
-                let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok());
-                if e.file_name().to_string_lossy().starts_with("run-") && old.is_some_and(|age| age > stale) {
-                    let _ = std::fs::remove_dir_all(e.path());
+            for dir in entries.flatten().map(|e| e.path()) {
+                let is_run = dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("run-")) && dir.is_dir();
+                if is_run && is_over(&dir) {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let _ = std::fs::remove_file(lock_of(&dir));
                 }
             }
         }
         let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let dir = folder.join(format!("run-{}-{started}", std::process::id()));
         match std::fs::create_dir_all(&dir) {
-            Ok(()) => Some(UndoStore { dir, next: 0 }),
+            Ok(()) => {
+                let lock = std::fs::File::create(lock_of(&dir)).ok().filter(|file| file.try_lock().is_ok());
+                Some(UndoStore { dir, next: 0, lock })
+            }
             Err(e) => {
                 log::warn!("the undo history's folder couldn't be made: {e}");
                 None
@@ -55,7 +90,9 @@ impl UndoStore {
 impl Drop for UndoStore {
     fn drop(&mut self) {
         // (its files go with the steps; the folder once empty)
-        let _ = std::fs::remove_dir(&self.dir);
+        if std::fs::remove_dir(&self.dir).is_ok() && self.lock.take().is_some() {
+            let _ = std::fs::remove_file(lock_of(&self.dir));
+        }
     }
 }
 

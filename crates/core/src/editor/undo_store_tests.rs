@@ -133,3 +133,58 @@ fn a_run_folder_left_long_ago_is_removed_and_a_new_one_kept() {
     drop(store);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A second window opened while the first has been idle for hours leaves the first's pictures: its
+/// steps still undo. What a run that is over left goes, and so does an old folder with no lock.
+#[test]
+fn a_second_window_leaves_the_pictures_of_one_still_open() {
+    let root = folder("windows");
+    let hours_ago = |path: &std::path::Path, hours: u64| {
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        // (Windows opens a folder only when asked for one)
+        let file = if path.is_dir() {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                std::fs::OpenOptions::new().write(true).custom_flags(BACKUP_SEMANTICS).open(path)
+            }
+            #[cfg(not(windows))]
+            std::fs::File::open(path)
+        } else {
+            std::fs::OpenOptions::new().write(true).open(path)
+        };
+        file.and_then(|f| f.set_modified(at)).unwrap();
+    };
+    let first = super::UndoStore::in_folder(&root).unwrap();
+    let kept = first.dir.join("1.dvtx");
+    std::fs::write(&kept, b"a picture").unwrap();
+    hours_ago(&first.dir, 9);
+    hours_ago(&super::lock_of(&first.dir), 9);
+    // a run that crashed: its folder and its lock, held by nobody; an old one from before locks; a
+    // new one with none yet
+    let make = |name: &str, lock: bool, hours: u64| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.dvtx"), b"x").unwrap();
+        if lock {
+            std::fs::write(super::lock_of(&dir), b"").unwrap();
+            hours_ago(&super::lock_of(&dir), hours);
+        }
+        hours_ago(&dir, hours);
+        dir
+    };
+    let (crashed, old, new) = (make("run-1-1", true, 1), make("run-2-2", false, 7), make("run-3-3", false, 1));
+    let second = super::UndoStore::in_folder(&root).unwrap();
+    assert!(kept.exists(), "the open window's picture is still there");
+    assert!(!crashed.exists() && !super::lock_of(&crashed).exists(), "what a crash left goes at the next start");
+    assert!(!old.exists() && new.exists());
+    // closed, a window leaves nothing (once its pictures are gone)
+    std::fs::remove_file(&kept).unwrap();
+    let (a, b) = (first.dir.clone(), second.dir.clone());
+    drop((first, second));
+    for dir in [a, b] {
+        assert!(!dir.exists() && !super::lock_of(&dir).exists());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
