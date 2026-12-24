@@ -18,9 +18,13 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.artcraftandroid.tooncraft.core.ExportResult
 import io.github.artcraftandroid.tooncraft.core.FileException
 import io.github.artcraftandroid.tooncraft.core.ImportPath
 import io.github.artcraftandroid.tooncraft.core.LibraryWork
+import io.github.artcraftandroid.tooncraft.core.exportCheckCopied
+import io.github.artcraftandroid.tooncraft.core.exportOverlay
+import io.github.artcraftandroid.tooncraft.core.exportSaveChoices
 import io.github.artcraftandroid.tooncraft.core.libraryWorkTitle
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
@@ -28,8 +32,10 @@ import io.github.artcraftandroid.tooncraft.core.ProjectsImportReport
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
 import io.github.artcraftandroid.tooncraft.core.projectsImportEndings
+import io.github.artcraftandroid.tooncraft.export.ExportWork
 import io.github.artcraftandroid.tooncraft.ui.Look
 import io.github.artcraftandroid.tooncraft.ui.copyPicked
+import io.github.artcraftandroid.tooncraft.ui.failureText
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -274,6 +280,70 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The Export page shows. */
     var exporting by mutableStateOf(false)
+
+    /** The Export page's work, kept here while the page goes and comes back (see [ExportWork]). */
+    val export = ExportWork({ Thread(it, "tooncraft-export").start() }, { job -> post { job.run() } })
+
+    /**
+     * Opens the system's picker of where an export is saved, under a name to start from; false if it
+     * couldn't. The activity's: its answer comes even to an app the system ended meanwhile.
+     */
+    var openExportPlacePicker: ((String) -> Boolean)? = null
+
+    /** The export's file while the picker of its place is in front, kept past the app's end. */
+    private val exportKept = app.getSharedPreferences("export", Context.MODE_PRIVATE)
+
+    /** [file] (what [result] made) to be saved where the user picks. */
+    fun saveExport(file: File?, result: ExportResult) {
+        exportKept.edit().putString(EXPORT_FILE, file?.absolutePath).commit()
+        if (openExportPlacePicker?.invoke(file?.name ?: result.fileName) != true) exportPlacePicked(null)
+    }
+
+    /**
+     * The place picked for the export ([uri]; none: called off, and the alert asks again). The file is
+     * copied there off the app's thread (a long movie takes a while); one that fails, or whose export
+     * is gone, leaves no empty or half-written file and is told.
+     */
+    fun exportPlacePicked(uri: Uri?) {
+        val file = exportKept.getString(EXPORT_FILE, null)?.let { File(it) }
+        exportKept.edit().remove(EXPORT_FILE).apply()
+        if (uri == null) return exportUnsaved()
+        export.saving = true
+        val app = getApplication<Application>()
+        val resolver = app.contentResolver
+        Thread {
+            val failed = runCatching {
+                val from = file?.takeIf { it.exists() } ?: error("What was exported is no longer there. Export it again.")
+                val out = resolver.openOutputStream(uri, "wt") ?: error("the place picked can't be written")
+                out.use { o -> from.inputStream().use { exportCheckCopied(from.length().toULong(), it.copyTo(o).toULong()) } }
+            }.exceptionOrNull()
+            if (failed != null) runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
+            post {
+                export.saving = false
+                if (failed == null) {
+                    export.made = null
+                } else {
+                    io.github.artcraftandroid.tooncraft.RunLog.failed("saving the export", failed)
+                    val text = failureText(failed, app.cacheDir.usableSpace)
+                    // (the app started again since: its projects screen may show, or the editor without the page)
+                    if (showingProjects) {
+                        message = "The export couldn't be saved: $text"
+                    } else {
+                        if (!exporting) openExport()
+                        export.alert = Triple("Export", text, listOf("OK" to false))
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** The alert when what was made went nowhere: its buttons save it to the gallery or a folder, or let it go. */
+    fun exportUnsaved() {
+        val result = export.made ?: return
+        val o = exportOverlay()
+        export.choices = exportSaveChoices(result, android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
+        export.alert = Triple(o.unsavedTitle, o.unsavedMessage, export.choices.map { it.label to it.destructive })
+    }
 
     /** The effect being renamed in place: the row's (or the drawing layer's) effects, its id. */
     var renamingEffect by mutableStateOf<Pair<Boolean, ULong>?>(null)
@@ -790,7 +860,11 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         if (!showingProjects) {
             // (copied while the editor still takes no input: its project is let go of by then, and a
             // big file takes a while)
-            leaveEditor(copied, take)
+            leaveEditor(copied) { files ->
+                // the next project opens on its canvas (on the page only while an export is under way there)
+                if (!export.underWay) exporting = false
+                take(files)
+            }
         } else {
             saver.execute {
                 val files = copied()
@@ -825,7 +899,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val uris = ArrayList<Uri>()
         if (files.isEmpty()) return CopiedOut(uris, null)
         val dir = File(context.cacheDir, "export").apply {
-            deleteRecursively()
+            // (not the folder of an export still under way)
+            if (!export.underWay) deleteRecursively()
             mkdirs()
         }
         var failed: String? = null
@@ -865,6 +940,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         plugins.stopAll()
         pauseAutosave()
+        if (export.cancel()) session.exportCancel()
         saver.shutdown()
         fileThread.shutdown()
         session.detachWindow()
@@ -874,5 +950,6 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val TAG = "ToonCraft"
+        const val EXPORT_FILE = "file"
     }
 }

@@ -12,8 +12,6 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,7 +43,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -75,10 +72,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
-import io.github.artcraftandroid.tooncraft.core.SaveChoice
 import io.github.artcraftandroid.tooncraft.core.SaveTarget
 import io.github.artcraftandroid.tooncraft.core.exportGalleryFolder
-import io.github.artcraftandroid.tooncraft.core.exportSaveChoices
 import io.github.artcraftandroid.tooncraft.core.ExportBox
 import io.github.artcraftandroid.tooncraft.core.ExportCard
 import io.github.artcraftandroid.tooncraft.core.ExportControl
@@ -154,11 +149,6 @@ private fun pictureOf(width: Int, height: Int, pixels: ByteArray): ImageBitmap {
     return bitmap.asImageBitmap()
 }
 
-/** A job under way: its progress, and whether it was called off. */
-private class Job(val steps: Int) {
-    @Volatile var cancelled = false
-}
-
 /**
  * The Export page: the title bar, the types' tabs on the left when the screen is wide, the
  * column of cards (or a choice row's pushed list), the preview with its frame slider, Cancel and
@@ -172,25 +162,14 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     val context = LocalContext.current
     val sizes = remember { exportSizes() }
     var picker by remember { mutableStateOf<ExportControl?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    // a job called off whose thread hasn't ended yet (the next waits for it)
-    var stopping by remember { mutableStateOf<Job?>(null) }
-    // what was made being copied where the user picked
-    var saving by remember { mutableStateOf(false) }
-    var done by remember { mutableFloatStateOf(0f) }
-    var made by remember { mutableStateOf<ExportResult?>(null) }
-    var alert by remember { mutableStateOf<Triple<String, String, List<Pair<String, Boolean>>>?>(null) }
-    // the unsaved alert's buttons, as the core gives them (none for other alerts)
-    var choices by remember { mutableStateOf<List<SaveChoice>>(emptyList()) }
-    /** The alert when what was made went nowhere: its buttons save it to the gallery or a folder, or let it go. */
-    fun unsaved() {
-        val result = made ?: return
-        val o = exportOverlay()
-        choices = exportSaveChoices(result, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-        alert = Triple(o.unsavedTitle, o.unsavedMessage, choices.map { it.label to it.destructive })
-    }
-    var sharing by remember { mutableStateOf(false) }
-    var chosen by remember { mutableStateOf(false) }
+    // the job and what it made, kept by the model: the page goes while the window is too small for it
+    val work = vm.export
+    val job = work.job
+    var saving by work::saving
+    var made by work::made
+    var alert by work::alert
+    var sharing by work::sharing
+    var chosen by work::chosen
     val version = vm.version
     // the wide layout's file types (MP4 | MOV, the picture formats) in a column of their own
     val fileTypes = remember(version) { s.exportFileTypes() }
@@ -199,11 +178,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
 
     // Cancel: the sheet goes at once, and the job's thread stops at its next look
     fun cancel() {
-        val running = job ?: return
-        running.cancelled = true
-        s.exportCancel()
-        stopping = running
-        job = null
+        if (work.cancel()) s.exportCancel()
     }
 
     BackHandler {
@@ -242,7 +217,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
             if (event == Lifecycle.Event.ON_RESUME && sharing) {
                 sharing = false
                 if (!chosen) {
-                    unsaved()
+                    vm.exportUnsaved()
                 } else {
                     made = null
                 }
@@ -250,32 +225,6 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
-    }
-    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
-        val file = made?.let { shareFile(it) }
-        if (uri != null && file != null) {
-            // copied off the app's thread (a long movie takes a while); one that fails leaves no half-written file
-            saving = true
-            val resolver = context.contentResolver
-            Thread {
-                val failed = runCatching {
-                    val out = resolver.openOutputStream(uri, "wt") ?: error("the place picked can't be written")
-                    out.use { o -> file.inputStream().use { exportCheckCopied(file.length().toULong(), it.copyTo(o).toULong()) } }
-                }.exceptionOrNull()
-                if (failed != null) runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
-                vm.post {
-                    saving = false
-                    if (failed == null) {
-                        made = null
-                    } else {
-                        io.github.artcraftandroid.tooncraft.RunLog.failed("saving the export", failed)
-                        alert = Triple("Export", failureText(failed, context.cacheDir.usableSpace), listOf("OK" to false))
-                    }
-                }
-            }.start()
-        } else if (made != null) {
-            unsaved()
-        }
     }
 
     /** What was made, into the device's pictures or movies (copied off the app's thread). */
@@ -317,7 +266,18 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
         context.startActivity(io.github.artcraftandroid.tooncraft.canvas.ShareSheet.of(context, send, back.intentSender))
     }
 
+    // what the job made, handed out (as the page is back, when the job ended with it away)
+    val toShare = work.toShare
+    LaunchedEffect(toShare) {
+        if (toShare) {
+            work.toShare = false
+            work.made?.let { share(it) }
+        }
+    }
+
     fun start() {
+        // (never the folder of a job still under way emptied)
+        if (!work.free) return
         val folder = File(context.cacheDir, "export").apply {
             deleteRecursively()
             mkdirs()
@@ -335,17 +295,16 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
             alert = Triple("Export", short, listOf("OK" to false))
             return
         }
-        val running = Job(info.steps.toInt())
-        job = running
-        done = 0f
-        Thread {
-            val outcome: Result<ExportResult> = runCatching {
+        val app = context.applicationContext
+        work.start(
+            info.steps.toInt(),
+            work = { running ->
                 if (info.kind == ExportJobKind.VIDEO) {
-                    VideoEncoder(s, info).run(progress = { done = it.toFloat() / running.steps.coerceAtLeast(1) }, cancelled = { running.cancelled })
+                    VideoEncoder(s, info).run(progress = { work.done = it.toFloat() / running.steps.coerceAtLeast(1) }, cancelled = { running.cancelled })
                 } else {
                     while (!running.cancelled) {
                         val p = s.exportStep()
-                        done = p.done.toFloat() / p.steps.toFloat().coerceAtLeast(1f)
+                        work.done = p.done.toFloat() / p.steps.toFloat().coerceAtLeast(1f)
                         if (p.done >= p.steps) break
                     }
                 }
@@ -358,29 +317,18 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
                 val result = s.exportFinish()
                 if (result.folder) zipFolder(result.path, result.path + ".zip")
                 result
-            }
-            vm.post {
-                if (stopping === running) stopping = null
-                // called off: the sheet went already, and nothing is shared or told
-                if (running.cancelled) {
-                    s.exportCancel()
-                    return@post
+            },
+            // (the app may have closed meanwhile, its session with it)
+            letGo = { runCatching { s.exportCancel() } },
+            failed = { e ->
+                if (e !is ExportException.Cancelled) {
+                    io.github.artcraftandroid.tooncraft.RunLog.failed("exporting", e)
+                    val text = failureText(e, app.cacheDir.usableSpace)
+                    io.github.artcraftandroid.tooncraft.core.logLine(io.github.artcraftandroid.tooncraft.core.LogLevel.ERROR, "export", "failed: $text")
+                    work.alert = Triple("Export", text, listOf("OK" to false))
                 }
-                job = null
-                outcome.onSuccess { result ->
-                    made = result
-                    share(result)
-                }.onFailure { e ->
-                    s.exportCancel()
-                    if (e !is ExportException.Cancelled) {
-                        io.github.artcraftandroid.tooncraft.RunLog.failed("exporting", e)
-                        val text = failureText(e, folder.usableSpace)
-                        io.github.artcraftandroid.tooncraft.core.logLine(io.github.artcraftandroid.tooncraft.core.LogLevel.ERROR, "export", "failed: $text")
-                        alert = Triple("Export", text, listOf("OK" to false))
-                    }
-                }
-            }
-        }.start()
+            },
+        )
     }
 
     Box(Modifier.fillMaxSize().background(rgb(t.background3)).blockTouches())
@@ -462,23 +410,22 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     }
     At(layout.exportX, layout.buttonsY, layout.exportW, 44f) {
         Box(Modifier.fillMaxSize().background(k.export.faded(page.canExport), RoundedCornerShape(10.dp)).tap {
-            if (job == null && stopping == null && !saving && alert == null && page.canExport) start()
+            if (page.canExport) start()
         }, contentAlignment = Alignment.Center) { T("Export", 18f, Color.White.faded(page.canExport)) }
     }
-    val running = job
-    if (running != null) ProgressOverlay(w, h, remember { exportOverlay() }.title, done) { cancel() }
+    if (job != null) ProgressOverlay(w, h, remember { exportOverlay() }.title, work.done) { cancel() }
     if (saving) ProgressOverlay(w, h, remember { exportOverlay() }.title, null, null)
     val shownAlert = alert
     if (shownAlert != null) {
         Alert(w, h, shownAlert.first, shownAlert.second, shownAlert.third) { i ->
             alert = null
             val result = made
-            val choice = choices.getOrNull(i)
-            choices = emptyList()
+            val choice = work.choices.getOrNull(i)
+            work.choices = emptyList()
             when {
                 result == null || choice == null -> made = null
                 choice.target == SaveTarget.GALLERY -> toGallery(result)
-                choice.target == SaveTarget.FOLDER -> saver.launch(shareFile(result)?.name ?: result.fileName)
+                choice.target == SaveTarget.FOLDER -> vm.saveExport(shareFile(result), result)
                 else -> made = null
             }
         }
@@ -515,7 +462,7 @@ private fun saveToGallery(resolver: ContentResolver, file: File, result: ExportR
 }
 
 /** A failed export or save in words: the core's, with the free space ([free] bytes) when it is short. */
-private fun failureText(e: Throwable, free: Long): String =
+internal fun failureText(e: Throwable, free: Long): String =
     if (e is ExportException) exportFailureText(e, free.toULong())
     else (e.message ?: "The export stopped on an error the system gave no reason for (${e.javaClass.simpleName}).")
 

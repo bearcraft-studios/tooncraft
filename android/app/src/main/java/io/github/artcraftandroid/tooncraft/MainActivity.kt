@@ -54,6 +54,15 @@ class MainActivity : ComponentActivity() {
         runCatching { pluginFolderPicker.launch(null) }.onFailure { android.util.Log.w("ToonCraft", "opening the folder picker for a plugin", it) }.isSuccess
     }
 
+    // where an export is saved: the system's picker, its answer back to the model. The activity's own, so
+    // that it comes even when the system ended the app behind the picker
+    private val exportPlacePicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*")) { place ->
+        vm.exportPlacePicked(place)
+    }
+    private val exportPlaceOpener: (String) -> Boolean = { name ->
+        runCatching { exportPlacePicker.launch(name) }.onFailure { android.util.Log.w("ToonCraft", "opening the picker for an export", it) }.isSuccess
+    }
+
     /** In front: the core's clock saves the project every 30 seconds (if it changed). */
     override fun onResume() {
         super.onResume()
@@ -220,6 +229,7 @@ class MainActivity : ComponentActivity() {
         FrameWatch.watch(window) { ms, parts -> model.session.noteInterfaceFrame(ms, parts) }
         DeviceWatch.start(this)
         model.openPluginFolderPicker = pluginFolderOpener
+        model.openExportPlacePicker = exportPlaceOpener
         setContent {
             // the one-line field holding the keyboard, its typing ended by a press outside it
             val typing = remember { TypingWatch() }
@@ -252,6 +262,7 @@ class MainActivity : ComponentActivity() {
     /** The app closes (not the screen made again for a change): the log's last line says so. */
     override fun onDestroy() {
         if (vm.openPluginFolderPicker === pluginFolderOpener) vm.openPluginFolderPicker = null
+        if (vm.openExportPlacePicker === exportPlaceOpener) vm.openExportPlacePicker = null
         FrameWatch.stop(window)
         DeviceWatch.stop(this)
         if (isFinishing && logStarted) {
