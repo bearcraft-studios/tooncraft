@@ -357,6 +357,29 @@ fn deleting_a_bone_takes_its_keys_and_moves_the_later_ones_down() {
 }
 
 #[test]
+fn an_undo_closes_a_bones_menu_which_never_deletes_the_bone_that_took_its_place() {
+    // B1 and B2; B1 deleted by its menu, so B2 is the rig's first bone
+    let mut e = one_bone();
+    drag(&mut e, &[(200.0, 100.0), (230.0, 140.0), (200.0, 200.0)]);
+    e.pick_bone_mode(BoneMode::Transform);
+    tap(&mut e, 150.0, 110.0);
+    tap(&mut e, 150.0, 110.0);
+    assert!(e.transform_action(TransformAction::BoneDelete));
+    assert_eq!(rig(&e).bones.len(), 1);
+    // B2's menu open, the delete is undone: B1 is the first bone again
+    tap(&mut e, 205.0, 150.0);
+    tap(&mut e, 205.0, 150.0);
+    assert!(e.transform_menu().is_some());
+    assert!(e.undo());
+    assert_eq!(rig(&e).bones.len(), 2);
+    // the menu is closed, and its Delete takes no bone
+    assert!(e.transform_menu().is_none());
+    assert!(!e.transform_action(TransformAction::BoneDelete));
+    let names: Vec<String> = rig(&e).bones.iter().map(|b| b.name.clone()).collect();
+    assert_eq!(names, ["B1", "B2"]);
+}
+
+#[test]
 fn the_gizmo_draws_kites_the_limits_and_the_spots() {
     // a kite's widest part: 6 % of its length out, 8 % along; held to 40, and nearer the head
     let k = kite(Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0)).unwrap();

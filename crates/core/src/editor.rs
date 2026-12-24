@@ -1921,6 +1921,9 @@ impl Editor {
                 after.keys_other = Some(current.keys.clone());
                 after.keys = keys;
             }
+            // a menu open on the canvas names its bone or point by its place in a list this may
+            // change: it closes rather than act on what took that place
+            self.close_transform_menu();
             self.restore(current);
             Some(step_name::told(name))
         } else {
@@ -1960,6 +1963,9 @@ impl Editor {
                 before.keys_other = Some(current.keys.clone());
                 before.keys = keys;
             }
+            // a menu open on the canvas names its bone or point by its place in a list this may
+            // change: it closes rather than act on what took that place
+            self.close_transform_menu();
             self.restore(current);
             Some(step_name::told(name))
         } else {
