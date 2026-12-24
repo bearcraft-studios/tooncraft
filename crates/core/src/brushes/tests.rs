@@ -260,6 +260,31 @@ fn a_library_kept_before_the_stock_sets_with_nothing_changed_comes_back_as_a_new
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A brush of a collection folded into Legacy whose file can't be read as the stock sets come: its
+/// file stays, and Legacy names it, so that it is there again once it can be read.
+#[test]
+fn a_brush_not_read_as_its_collection_goes_into_legacy_comes_back_later() {
+    let dir = temp("folded-unread");
+    let mut before = legacy::collections();
+    let mut mine = BrushSettings::new_brush();
+    mine.id = "3c8d5e2a-1b4f-4e6d-9a7c-2f1e0d9c8b7b".into();
+    let group = before[0].id.clone();
+    before[0].brushes.push(mine.clone());
+    keep_as_earlier(&dir, &before);
+    let at_brush = dir.join(file_name(&mine.id, "tsbrush"));
+    let whole = std::fs::read(&at_brush).unwrap();
+    std::fs::write(&at_brush, b"{cut").unwrap();
+    let (lib, earlier) = BrushLibrary::load_kept(&dir);
+    assert!(earlier && lib.find(&mine.id).is_none());
+    lib.save(&dir).unwrap();
+    assert!(!dir.join(file_name(&group, "tsbrushes")).exists());
+    std::fs::write(&at_brush, whole).unwrap();
+    let (lib, _) = BrushLibrary::load_kept(&dir);
+    let (collection, _) = lib.find(&mine.id).expect("named by the collection its own went into");
+    assert_eq!(lib.collections[collection].name, LEGACY_NAME);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_library_cut_short_while_kept_reads_its_last_whole_list() {
     // the list is written last: brushes and collections written, the list not yet, reads as before

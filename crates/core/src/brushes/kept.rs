@@ -12,8 +12,8 @@ use serde_json::Value;
 use tooncraft_engine::brush::{BrushSettings, file};
 
 use super::{
-    BrushLibrary, Collection, DEFAULTS, LEGACY_GROUPS, LIBRARY_VERSION, UNNAMED, USER_COLLECTION_ICON, file_name,
-    write_json,
+    BrushLibrary, Collection, DEFAULTS, LEGACY_COLLECTION, LEGACY_GROUPS, LIBRARY_VERSION, UNNAMED,
+    USER_COLLECTION_ICON, file_name, write_json,
 };
 
 const LIST: &str = "library.json";
@@ -64,6 +64,8 @@ pub(super) struct Folder {
     missing: HashSet<String>,
     /// Brushes a collection names (its id, theirs) whose files are there but can't be read.
     unread: Vec<(String, String)>,
+    /// The collections of an earlier version, by id, whose brushes Legacy holds from here on.
+    folded: Vec<String>,
 }
 
 impl Folder {
@@ -82,6 +84,7 @@ impl Folder {
             earlier,
             missing: HashSet::new(),
             unread: Vec::new(),
+            folded: Vec::new(),
         };
         // the collections the app ships, by id: the stock sets and Legacy now, and those our brushes
         // from before shipped in
@@ -151,10 +154,17 @@ impl Folder {
                 .filter(|id| !dir.join(file_name(id, BRUSH)).exists())
                 .map(str::to_owned)
                 .collect();
-            return Folder { library, earlier, missing, unread: out.unread };
+            return Folder { library, earlier, missing, unread: out.unread, folded: Vec::new() };
         }
         if out.earlier {
+            let before: Vec<String> = out.library.collections.iter().map(|c| c.id.clone()).collect();
             out.library.join_stock_sets();
+            let stays = |id: &String| out.library.collections.iter().any(|c| c.id == *id);
+            out.folded = before.into_iter().filter(|id| !stays(id)).collect();
+            // (what couldn't be read of them is named with them)
+            for (of, _) in out.unread.iter_mut().filter(|(of, _)| out.folded.contains(of)) {
+                LEGACY_COLLECTION.clone_into(of);
+            }
             let files: HashSet<String> = stems(dir, BRUSH).into_iter().collect();
             let has = |id: &str| file_name(id, BRUSH).strip_suffix(".tsbrush").is_some_and(|s| files.contains(s));
             out.missing = by_id(&out.library).into_keys().filter(|id| !has(id)).map(str::to_owned).collect();
@@ -165,7 +175,8 @@ impl Folder {
     /// Writes `now` into the folder this was read from, each file beside and moved over: the brushes
     /// that differ and the collections first, the list naming them last (so a library cut short
     /// keeps its last whole list, whose files are all still there). Then the files of what `since`
-    /// or the folder held and `now` doesn't go; no other file does.
+    /// or the folder held and `now` doesn't go, and those of the collections folded into Legacy (a
+    /// list lost later would bring them back beside it); no other file does.
     pub(super) fn put(&self, dir: &Path, now: &BrushLibrary, since: &BrushLibrary) -> std::io::Result<()> {
         let there = by_id(&self.library);
         for c in &now.collections {
@@ -190,7 +201,10 @@ impl Folder {
             collections.chain(by_id(l).into_keys().map(|id| file_name(id, BRUSH))).collect()
         };
         let kept = files(now);
-        for name in files(since).union(&files(&self.library)).filter(|n| !kept.contains(*n)) {
+        let mut held = files(since);
+        held.extend(files(&self.library));
+        held.extend(self.folded.iter().map(|id| file_name(id, COLLECTION)));
+        for name in held.difference(&kept) {
             match std::fs::remove_file(dir.join(name)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
                 _ => {}
