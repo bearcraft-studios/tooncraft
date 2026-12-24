@@ -6147,6 +6147,16 @@ impl Editor {
     }
 
     /// The memory the effects' pictures kept for frames out of sight hold, and their budget.
+    /// Drawing layer `id` as the canvas shows it at `frame`, under its effects and the rigs round it
+    /// (none when nothing changes it).
+    #[cfg(test)]
+    pub(crate) fn layer_shown(&mut self, id: Id, frame: u32) -> Option<&Raster> {
+        self.go_to_frame(frame);
+        assert!(self.effects_shown(), "frame {frame}");
+        self.render_frame();
+        self.effects.get(id)
+    }
+
     #[cfg(test)]
     pub(crate) fn effects_kept(&self) -> (u64, u64) {
         (self.effects.kept_bytes(), self.effects_budget)
