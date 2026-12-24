@@ -1,11 +1,13 @@
 //! What a rig reaches and which of its bones bend what.
 //!
 //! A rig bends the layer carrying it (its host). A rig on a group (of layers or of rows) also
-//! bends what the group holds, and one on a row the layers of the drawing it shows; a layer reached
-//! by several rigs is bent by the nearest (its own, then the groups round it inside out, its row,
-//! the row's groups inside out). Pixel layers bend through their warp, vector and path layers point
-//! by point, text and symbol layers rigidly (their pivot follows the bones and they turn with them,
-//! their size kept); groups and rows aren't bent themselves, only what they hold.
+//! bends what the group holds, and one on a row the layers of the drawing it shows. A layer reached
+//! by several rigs is bent by all of them, from the inside out: its own first, then those of the
+//! groups round it, its row's and the row's groups', each carrying what the ones before it left. A
+//! rig at rest, or none of whose bones pull the layer, changes nothing. Pixel layers bend through
+//! their warp, vector and path layers point by point, text and symbol layers rigidly (their pivot
+//! follows the bones and they turn with them, their size kept); groups and rows aren't bent
+//! themselves, only what they hold.
 //!
 //! Bones bound to layers (their UUIDs, as the file names them) bend only those layers and what
 //! they hold: a layer is pulled by the bones bound to it or to a layer round it (its groups, its
@@ -27,8 +29,8 @@ use crate::transform::{Transform, parents_at};
 /// A point moving less than this (pixels) is taken as still.
 const STILL: f32 = 1e-3;
 
-/// What bends one layer: the rig of the layer that carries it, posed at that layer's frame, which
-/// of its bones pull this one, and the maps between the space the points are in and the rig's.
+/// What one rig does to a layer: the rig of the layer that carries it, posed at that layer's frame,
+/// which of its bones pull this one, and the maps between the space the points are in and the rig's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bend {
     pub rig: Bones,
@@ -48,8 +50,9 @@ impl Bend {
 
     /// The same rig and pull for points in a space `m` takes into this bend's (the map rounded,
     /// see [`steady`]).
-    pub fn in_space(&self, m: Affine) -> Option<Bend> {
-        Bend::new(self.rig.clone(), self.pose.clone(), self.pulls.clone(), steady(m.then(self.to_rig)))
+    pub fn in_space(self, m: Affine) -> Option<Bend> {
+        let to_rig = steady(m.then(self.to_rig));
+        Bend::new(self.rig, self.pose, self.pulls, to_rig)
     }
 
     /// Where point `p` goes; none when no bone pulls it.
@@ -60,9 +63,70 @@ impl Bend {
         out.is_finite().then_some(out)
     }
 
-    /// Whether any bone pulls at all (none: nothing is bent).
-    pub fn pulls_any(&self) -> bool {
-        self.pulls.iter().any(|p| *p)
+    /// A text or symbol layer's transform `t` (this bend's space being the one `t` places the layer
+    /// in) carried rigidly: its pivot goes where the bones take it, it turns to where they take its
+    /// x axis (a point one pixel along it), its scale kept. None when no bone pulls it.
+    pub fn rigid(&self, t: Transform) -> Option<Transform> {
+        let at = t.position;
+        let (s, c) = t.rotation.sin_cos();
+        let to = self.point(at)?;
+        let along = self.point(at + Vec2::new(c, s))?;
+        let d = along - to;
+        let rotation = if d.length() > 0.0 { d.y.atan2(d.x) } else { t.rotation };
+        Some(Transform { position: to, rotation, ..t })
+    }
+}
+
+/// What bends one layer: every rig reaching it that moves anything, from the inside out (its own
+/// first), each bending what the ones before it left. Never empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bends(Vec<Bend>);
+
+impl From<Bend> for Bends {
+    fn from(bend: Bend) -> Bends {
+        Bends(vec![bend])
+    }
+}
+
+impl Bends {
+    /// The bends of `rigs`, the innermost first; none for no rig.
+    pub fn new(rigs: Vec<Bend>) -> Option<Bends> {
+        (!rigs.is_empty()).then_some(Bends(rigs))
+    }
+
+    /// Each rig's bend, the innermost first.
+    pub fn rigs(&self) -> &[Bend] {
+        &self.0
+    }
+
+    /// The same rigs and pulls for points in a space `m` takes into this one's.
+    pub fn in_space(self, m: Affine) -> Option<Bends> {
+        Bends::new(self.0.into_iter().filter_map(|b| b.in_space(m)).collect())
+    }
+
+    /// The points' map into each rig's space.
+    pub fn maps(&self) -> Vec<Affine> {
+        self.0.iter().map(|b| b.to_rig).collect()
+    }
+
+    /// The same rigs and pulls with the points lying in the rigs' spaces by `maps` (as
+    /// [`Bends::maps`] gave them); as they are when those are of another number of rigs.
+    pub fn with_maps(self, maps: &[Affine]) -> Option<Bends> {
+        if maps.len() != self.0.len() || self.0.iter().zip(maps).all(|(b, m)| b.to_rig == *m) {
+            return Some(self);
+        }
+        Bends::new(self.0.into_iter().zip(maps).filter_map(|(b, m)| Bend::new(b.rig, b.pose, b.pulls, *m)).collect())
+    }
+
+    /// Where point `p` goes; none when no bone of any rig pulls it.
+    pub fn point(&self, p: Vec2) -> Option<Vec2> {
+        let (mut at, mut pulled) = (p, false);
+        for bend in &self.0 {
+            if let Some(to) = bend.point(at) {
+                (at, pulled) = (to, true);
+            }
+        }
+        pulled.then_some(at)
     }
 
     /// The 4 × 4 warp bending a picture whose painted part is `area`: its points at the part's
@@ -81,17 +145,16 @@ impl Bend {
         points.iter().map(|&p| self.point(p).unwrap_or(p)).collect()
     }
 
-    /// A text or symbol layer's transform `t` (this bend's space being the one `t` places the layer
-    /// in) carried rigidly: its pivot goes where the bones take it, it turns to where they take its
-    /// x axis (a point one pixel along it), its scale kept. None when no bone pulls it.
+    /// A text or symbol layer's transform `t` carried rigidly by each rig (see [`Bend::rigid`]); none
+    /// when no bone pulls it.
     pub fn rigid(&self, t: Transform) -> Option<Transform> {
-        let at = t.position;
-        let (s, c) = t.rotation.sin_cos();
-        let to = self.point(at)?;
-        let along = self.point(at + Vec2::new(c, s))?;
-        let d = along - to;
-        let rotation = if d.length() > 0.0 { d.y.atan2(d.x) } else { t.rotation };
-        Some(Transform { position: to, rotation, ..t })
+        let (mut at, mut pulled) = (t, false);
+        for bend in &self.0 {
+            if let Some(to) = bend.rigid(at) {
+                (at, pulled) = (to, true);
+            }
+        }
+        pulled.then_some(at)
     }
 }
 
@@ -249,20 +312,20 @@ impl<'a> InScene<'a> {
         Some(parents_at(&l.groups, self.local()).then(row.space_at(time, true)))
     }
 
-    /// The nearest rig reaching the layer that moves anything at its host's frame: its host, and
-    /// its bend of points in the canvas's space (`in_space` puts it in the layer's). Bones bound to
-    /// layers are matched against the file's UUIDs `ids` gives.
-    pub fn bend(&self, ids: &FileIds) -> Option<(Host, Bend)> {
+    /// The rigs reaching the layer that move anything at their hosts' frames, as bends of points in
+    /// the canvas's space (`in_space` puts them in the layer's). Bones bound to layers are matched
+    /// against the file's UUIDs `ids` gives.
+    pub fn bend(&self, ids: &FileIds) -> Option<Bends> {
         self.bend_of(ids, None)
     }
 
     /// As [`InScene::bend`], for the points of the layer's Mesh or Warp effect `effect`: bones bound
     /// to the effect bend them too.
-    pub fn effect_bend(&self, ids: &FileIds, effect: Id) -> Option<(Host, Bend)> {
+    pub fn effect_bend(&self, ids: &FileIds, effect: Id) -> Option<Bends> {
         self.bend_of(ids, Some(effect))
     }
 
-    fn bend_of(&self, ids: &FileIds, effect: Option<Id>) -> Option<(Host, Bend)> {
+    fn bend_of(&self, ids: &FileIds, effect: Option<Id>) -> Option<Bends> {
         let l = self.drawing.layers.get(self.layer)?;
         if l.is_group() {
             return None;
@@ -273,33 +336,46 @@ impl<'a> InScene<'a> {
             let mine = self.chain(ids);
             effect.map_or_else(|| mine.clone(), |e| effect_chain(e, &mine, ids))
         };
-        nearest_bend(&self.hosts(), |h| self.effects_of(h), |h| self.host_space(h), chain, size)
+        bends_of(&self.hosts(), |h| self.effects_of(h), |h| self.host_space(h), chain, size)
     }
 }
 
-/// The nearest of `hosts` carrying a rig (its effects by `effects_of`, its space and frame by
-/// `space`) that moves anything there: the host and its bend of points in the canvas's space; none
-/// when that rig rests or pulls nothing. Bound bones are matched against `chain`'s UUIDs; `size` is
-/// the clip's (IK reaches nearer on a small one).
-fn nearest_bend<'e>(
+/// The rigs of `hosts` (nearest first; a host's effects by `effects_of`, its space and frame by
+/// `space`) that move anything there, as bends of points in the canvas's space, in the same order;
+/// one at rest or pulling nothing is passed over. Bound bones are matched against `chain`'s UUIDs;
+/// `size` is the clip's (IK reaches nearer on a small one).
+fn bends_of<'e>(
     hosts: &[Host],
     effects_of: impl Fn(Host) -> Option<&'e [Effect]>,
     space: impl Fn(Host) -> Option<(Affine, i64)>,
-    chain: impl FnOnce() -> Vec<String>,
+    chain: impl Fn() -> Vec<String>,
     size: (u32, u32),
-) -> Option<(Host, Bend)> {
+) -> Option<Bends> {
+    // (asked for by the first rig with bound bones, once)
+    let mut uuids: Option<Vec<String>> = None;
+    let mut rigs = Vec::new();
     for &h in hosts {
         let Some((rig, keys)) = effects_of(h).and_then(rig_of) else { continue };
         let Some((world, frame)) = space(h) else { continue };
+        #[cfg(test)]
+        POSED.with(|n| n.set(n.get() + 1));
         let pose = Pose::at_within(rig, keys, frame, ik::tolerance(size));
         if pose.posed == pose.rest {
-            return None;
+            continue;
         }
-        let pulls = if binds(rig) { pulls(rig, &chain()) } else { vec![true; rig.bones.len()] };
-        let bend = Bend::new(rig.clone(), pose, pulls, world.inverse()?)?;
-        return bend.pulls_any().then_some((h, bend));
+        let pulls = if binds(rig) { pulls(rig, uuids.get_or_insert_with(&chain)) } else { vec![true; rig.bones.len()] };
+        if !pulls.contains(&true) {
+            continue;
+        }
+        rigs.extend(world.inverse().and_then(|to_rig| Bend::new(rig.clone(), pose, pulls, to_rig)));
     }
-    None
+    Bends::new(rigs)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many rigs [`bends_of`] posed on this thread, for the tests that count its work.
+    static POSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A row of a scene as it shows: the scene, its rows' times and the row's index.
@@ -328,10 +404,10 @@ impl<'a> RowInScene<'a> {
             .collect()
     }
 
-    /// The nearest rig reaching the points of the row's own Mesh or Warp effect `effect` (bones
-    /// bound to the effect, the row or a group round it bend them): its host, and its bend of points
-    /// in the canvas's space. `size` is the clip's.
-    pub fn effect_bend(&self, ids: &FileIds, effect: Id, size: (u32, u32)) -> Option<(Host, Bend)> {
+    /// The rigs reaching the points of the row's own Mesh or Warp effect `effect` (bones bound to
+    /// the effect, the row or a group round it bend them), as bends of points in the canvas's
+    /// space. `size` is the clip's.
+    pub fn effect_bend(&self, ids: &FileIds, effect: Id, size: (u32, u32)) -> Option<Bends> {
         let rows = &self.clip.layers;
         let effects_of = |h: Host| -> Option<&'a [Effect]> {
             match h {
@@ -354,7 +430,7 @@ impl<'a> RowInScene<'a> {
             }
         };
         let chain = || effect_chain(effect, &self.chain(ids), ids);
-        nearest_bend(&self.hosts(), effects_of, space, chain, size)
+        bends_of(&self.hosts(), effects_of, space, chain, size)
     }
 }
 

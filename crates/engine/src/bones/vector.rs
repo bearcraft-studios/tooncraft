@@ -11,7 +11,7 @@
 use std::f32::consts::PI;
 
 use super::VectorSkinning;
-use super::bind::Bend;
+use super::bind::{Bend, Bends};
 use super::pose::wrap;
 use super::skin::skin;
 use crate::geom::{Affine, Vec2};
@@ -120,10 +120,19 @@ pub fn bent_shape(shape: &VectorShape, mode: VectorSkinning, bend: &dyn Fn(Vec2)
     VectorShape { subpaths: shape.subpaths.iter().map(|s| bent_subpath(s, mode, bend)).collect(), ..shape.clone() }
 }
 
-/// Shapes `art` (a vector or path layer's, in the space `bent` works in) bent by it point by
-/// point, their handles as its rig's Vector Skinning Mode says (worked out in the rig's space);
+/// Shapes `art` (a vector or path layer's, in the space `bends` works in) bent by each of its rigs
+/// in turn, the innermost first; none when no point moves.
+pub fn bent_art(art: &VectorArt, bends: &Bends) -> Option<VectorArt> {
+    let mut out: Option<VectorArt> = None;
+    for bend in bends.rigs() {
+        out = bent_by(out.as_ref().unwrap_or(art), bend).or(out);
+    }
+    out
+}
+
+/// Shapes `art` bent by one rig's `bent` point by point, their handles as its rig's Vector Skinning Mode says (worked out in the rig's space);
 /// none when no point moves.
-pub fn bent_art(art: &VectorArt, bent: &Bend) -> Option<VectorArt> {
+fn bent_by(art: &VectorArt, bent: &Bend) -> Option<VectorArt> {
     let moves = art
         .shapes
         .iter()

@@ -18,7 +18,7 @@
 //! there, after an alert when that one has keys or bones bound to it.
 
 use crate::editor::Step;
-use tooncraft_engine::bones::bind::Bend;
+use tooncraft_engine::bones::bind::Bends;
 use tooncraft_engine::effects::mesh::{self, Mesh, generate, smudge};
 use tooncraft_engine::effects::{Effect, EffectKind};
 use tooncraft_engine::geom::{Affine, Vec2};
@@ -144,7 +144,7 @@ struct MeshSmudge {
     keyed: Vec<Vec2>,
     /// The canvas into the mesh's space, and the bend the bones put on its points there.
     back: Affine,
-    bend: Option<Bend>,
+    bend: Option<Bends>,
     /// The frame it works at, and whether effects show (its points are keyed there).
     frame: u32,
     shown: bool,
@@ -200,7 +200,7 @@ pub(crate) fn is_mesh_control(control: EffectControl) -> bool {
 /// `from` (where the point is keyed now: the finger starts on it): the bend is smooth, and near
 /// a bone's turn and move, so a few steps land within a thousandth of a pixel. `p` itself if the
 /// bend can't be followed back.
-fn unbent(bend: &Bend, p: Vec2, from: Vec2) -> Vec2 {
+fn unbent(bend: &Bends, p: Vec2, from: Vec2) -> Vec2 {
     let at = |q: Vec2| bend.point(q).unwrap_or(q);
     let mut q = from;
     for _ in 0..16 {
@@ -310,7 +310,7 @@ impl Editor {
     }
 
     /// The bend the bones reaching the mesh's layer put on its points (a drawing layer's mesh only).
-    fn mesh_bent_by_bones(&self, host: MeshHost) -> Option<Bend> {
+    fn mesh_bent_by_bones(&self, host: MeshHost) -> Option<Bends> {
         use tooncraft_engine::bones::bind::InScene;
         if host.row {
             return None;
@@ -320,8 +320,7 @@ impl Editor {
         let drawing = self.current_drawing()?;
         let layer = self.selected_drawing_layer();
         let at = InScene { clip, times: &times, row: self.layer, drawing, layer };
-        let (_, bend) = at.effect_bend(&self.project.file, host.effect)?;
-        bend.in_space(self.drawing_layer_world(layer)?)
+        at.effect_bend(&self.project.file, host.effect)?.in_space(self.drawing_layer_world(layer)?)
     }
 
     /// Whether the mesh's layer can be worked on: it and its row shown and unlocked.

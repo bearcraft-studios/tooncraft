@@ -5,12 +5,15 @@
 use std::f32::consts::FRAC_PI_2;
 
 use super::*;
-use crate::bones::{Bone, LENGTH, NONE, ROTATION, VectorSkinning, X, channel};
+use crate::bones::skin::SKINNED;
+use crate::bones::{Bone, LENGTH, NONE, ROTATION, VectorSkinning, X, Y, channel};
 use crate::easing::Easing;
 use crate::effects::{BONES, Effect, EffectCache, EffectKind};
 use crate::keyframes::{FLOAT, KeyValue, Keyframes};
 use crate::project::{DrawingLayer, Project};
 use crate::text::TextArt;
+use crate::vector::path::{PathPoint, Subpath};
+use crate::vector::{Paint, VectorArt, VectorShape};
 
 /// A bone with no parent from `(hx, hy)` to `(tx, ty)`.
 fn stick(name: &str, (hx, hy): (f32, f32), (tx, ty): (f32, f32)) -> Bone {
@@ -119,20 +122,260 @@ fn a_rows_rig_bends_its_drawings_layers_and_a_group_of_rows_the_rows_in_it() {
     assert_eq!(cache.get(a.id).unwrap().pixel(45, 100)[3], 0);
 }
 
-#[test]
-fn the_nearest_rig_bends_a_layer() {
-    // the group's rig moves things 40 right, A's own (at rest) holds it where it is
-    let mut p = grouped();
+/// What a rig sits on, round the bar A.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum On {
+    Group,
+    Row,
+    RowGroup,
+}
+
+/// How the bar A is drawn, and so bent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Art {
+    Pixels,
+    Mesh,
+    Warp,
+    Shapes,
+}
+
+const ART: [Art; 4] = [Art::Pixels, Art::Mesh, Art::Warp, Art::Shapes];
+
+/// The bar along y 100 from x 20 to 140 as `art`, inside group G, with a rig of its own (one bone
+/// along it, keyed by `own`), and a rig keyed by `outer` on what `on` says: B1 along the bar, bound
+/// to it when `bound`, and then B2, bound to nothing, far to the right and moved 500 down.
+fn hair(art: Art, own: Keyframes, on: On, mut outer: Keyframes, bound: bool) -> Project {
+    let mut p = Project::new("t", 200, 200, 24);
+    let mut a = if art == Art::Shapes {
+        let mut l = p.new_vector_layer("A");
+        let points = vec![PathPoint::corner(20.0, 100.0), PathPoint::corner(140.0, 100.0)];
+        let shape = VectorShape {
+            subpaths: vec![Subpath { points, closed: false }],
+            stroke: Paint::Colour(crate::colour::Rgba::new(0.0, 0.0, 0.0, 1.0)),
+            stroke_width: 10.0,
+            ..VectorShape::default()
+        };
+        l.vector = Some(VectorArt { shapes: vec![shape].into() });
+        l.redraw();
+        l
+    } else {
+        bar(&mut p, "A", 100)
+    };
+    if art == Art::Mesh {
+        let mut fx = Effect::new(p.new_id(), crate::effects::MESH);
+        if let EffectKind::Mesh(m) = &mut fx.kind {
+            m.points = [(0.0, 80.0), (200.0, 80.0), (200.0, 120.0), (0.0, 120.0)].map(|(x, y)| Vec2::new(x, y)).into();
+            m.triangulate();
+        }
+        a.effects.push(fx);
+    } else if art == Art::Warp {
+        a.effects.push(Effect::new(p.new_id(), crate::effects::WARP));
+    }
+    a.effects.push(rig_effect(&mut p, vec![stick("H1", (20.0, 100.0), (140.0, 100.0))], own));
+    a.depth = 1;
+    let mut bones = vec![stick("B1", (20.0, 100.0), (140.0, 100.0))];
+    if bound {
+        bones[0].bound_layers = vec![p.file.uuid(Kind::Object, a.id)];
+        bones.push(stick("B2", (180.0, 90.0), (180.0, 110.0)));
+        key(&mut outer, Y, 1, 590.0);
+    }
+    let rig = rig_effect(&mut p, bones, outer);
+    let mut g = p.new_layer_group("G");
+    let mut rows = p.new_row_group("Rows");
+    let clip = &mut p.scenes[0];
+    match on {
+        On::Group => g.effects.push(rig),
+        On::Row => clip.layers[0].effects.push(rig),
+        On::RowGroup => rows.effects.push(rig),
+    }
+    clip.layers[0].drawings[0].layers = vec![g, a];
+    clip.layers[0].drawings[0].settle_groups();
+    if on == On::RowGroup {
+        clip.layers[0].depth = 1;
+        clip.layers.insert(0, rows);
+        clip.settle_groups();
+    }
+    p
+}
+
+/// The row showing the hair's drawing.
+fn hairs_row(p: &Project) -> &AnimationLayer {
+    p.scenes[0].layers.last().unwrap()
+}
+
+/// Whether the hair as the canvas shows it covers `(x, y)`.
+fn hair_at(p: &Project, cache: &EffectCache, (x, y): (u32, u32)) -> bool {
+    let l = &hairs_row(p).drawings[0].layers[1];
+    cache.get(l.id).unwrap_or(&l.pixels).pixel(x, y)[3] > 0
+}
+
+fn moved_by(name: &str, v: f32) -> Keyframes {
     let mut k = Keyframes::default();
-    key(&mut k, X, 0, 60.0);
-    let group_rig = rig_effect(&mut p, vec![stick("B1", (20.0, 100.0), (140.0, 100.0))], k);
-    let own = rig_effect(&mut p, vec![stick("B1", (20.0, 100.0), (140.0, 100.0))], Keyframes::default());
-    let d = &mut p.scenes[0].layers[0].drawings[0];
-    d.layers[0].effects.push(group_rig);
-    d.layers[1].effects.push(own);
+    key(&mut k, name, 0, v);
+    k
+}
+
+/// The hair of a character (Discord): with a rig of its own, at rest, it stood still while the
+/// skeleton round it moved everything else. It goes with that skeleton, bound to its bone or not,
+/// however it is drawn, and wherever the skeleton sits.
+#[test]
+fn a_layer_whose_own_rig_rests_goes_with_the_skeleton_round_it() {
+    for on in [On::Group, On::Row, On::RowGroup] {
+        for art in ART {
+            for bound in [false, true] {
+                let what = format!("{on:?} {art:?} bound {bound}");
+                let p = hair(art, Keyframes::default(), on, moved_by(X, 60.0), bound);
+                let cache = updated(&p);
+                // 40 right: x 60 to 180
+                assert!(hair_at(&p, &cache, (170, 100)) && hair_at(&p, &cache, (66, 100)), "{what}");
+                assert!(!hair_at(&p, &cache, (45, 100)), "{what}");
+                // neither moving: as drawn
+                let p = hair(art, Keyframes::default(), on, Keyframes::default(), false);
+                let cache = updated(&p);
+                assert!(hair_at(&p, &cache, (30, 100)) && !hair_at(&p, &cache, (170, 100)), "{what}");
+            }
+        }
+    }
+}
+
+/// Both moving: its own rig bends it first (40 right), then the skeleton round it turns the result a
+/// quarter about (20, 100), so it hangs from (20, 140) down. The other way round it would hang from
+/// (60, 100).
+#[test]
+fn a_layers_own_rig_bends_it_first_and_the_skeleton_round_it_carries_that() {
+    for on in [On::Group, On::Row, On::RowGroup] {
+        for art in ART {
+            for bound in [false, true] {
+                let what = format!("{on:?} {art:?} bound {bound}");
+                let p = hair(art, moved_by(X, 60.0), on, moved_by(ROTATION, FRAC_PI_2), bound);
+                let cache = updated(&p);
+                assert!(hair_at(&p, &cache, (20, 150)) && hair_at(&p, &cache, (20, 195)), "{what}");
+                assert!(!hair_at(&p, &cache, (20, 125)), "{what}");
+                assert!(!hair_at(&p, &cache, (60, 150)) && !hair_at(&p, &cache, (100, 100)), "{what}");
+            }
+        }
+    }
+}
+
+/// Three rigs, one inside the other: each carries what the ones inside it left.
+#[test]
+fn rigs_on_the_layer_its_group_and_its_row_add_up() {
+    let mut p = hair(Art::Mesh, moved_by(X, 30.0), On::Group, moved_by(X, 30.0), false);
+    let fx = rig_effect(&mut p, vec![stick("R1", (20.0, 100.0), (140.0, 100.0))], moved_by(Y, 150.0));
+    p.scenes[0].layers[0].effects.push(fx);
     let cache = updated(&p);
-    assert!(cache.get(layer(&p, 1).id).is_none());
-    assert!(covers(&p, &cache, 2, 175, 160));
+    // 10 right, 10 right, 50 down: x 40 to 160, y 150
+    assert!(hair_at(&p, &cache, (155, 150)) && hair_at(&p, &cache, (45, 150)));
+    assert!(!hair_at(&p, &cache, (30, 150)) && !hair_at(&p, &cache, (100, 100)));
+}
+
+/// An exported frame shows the hair where the canvas does, to the pixel.
+#[test]
+fn an_export_bends_by_every_rig_as_the_canvas_does() {
+    use crate::export::render::{Resampling, frame};
+    for on in [On::Group, On::Row, On::RowGroup] {
+        for own in [Keyframes::default(), moved_by(X, 60.0)] {
+            // (black shapes, for the white paper under them)
+            let p = hair(Art::Shapes, own, on, moved_by(ROTATION, FRAC_PI_2), true);
+            let cache = updated(&p);
+            let out = frame(&p.scenes[0], &p.file, 1, (200, 200), 200, 200, Resampling::Standard, 2048);
+            let canvas = |x: u32, y: u32| {
+                let l = &hairs_row(&p).drawings[0].layers[1];
+                cache.get(l.id).unwrap_or(&l.pixels).pixel(x, y)[3]
+            };
+            let mut inked = 0;
+            for (x, y) in (0..200).flat_map(|y| (0..200).map(move |x| (x, y))) {
+                let (ink, paper) = (canvas(x, y), out[((y * 200 + x) * 4) as usize]);
+                assert!(ink.abs_diff(255 - paper) <= 1, "{on:?} ({x}, {y}): {ink} on the canvas, {paper} exported");
+                inked += u32::from(ink > 0);
+            }
+            assert!(inked > 500, "{on:?}: {inked}");
+        }
+    }
+}
+
+/// A text layer's pivot and turn are carried by each rig in turn too.
+#[test]
+fn text_goes_with_every_rig_round_it() {
+    let mut p = hair(Art::Pixels, Keyframes::default(), On::Group, moved_by(X, 60.0), false);
+    let mut text = p.new_text_layer("T", TextArt::default());
+    text.transform.position = Vec2::new(80.0, 100.0);
+    text.depth = 1;
+    let fx = rig_effect(&mut p, vec![stick("R1", (20.0, 100.0), (140.0, 100.0))], moved_by(ROTATION, FRAC_PI_2));
+    let clip = &mut p.scenes[0];
+    clip.layers[0].effects.push(fx);
+    clip.layers[0].drawings[0].layers[1] = text;
+    let cache = updated(&p);
+    let (row, time) = (&p.scenes[0].layers[0], crate::group_loop::RowTime::plain(1));
+    let t = cache.world(row, &row.drawings[0].layers[1], &time, 0, 24, true);
+    // 40 right by the group's, then a quarter about (20, 100) by the row's
+    assert!(t.apply(Vec2::ZERO).distance(Vec2::new(20.0, 200.0)) < 1e-2, "{:?}", t.apply(Vec2::ZERO));
+    assert!((t.rotation() - FRAC_PI_2).abs() < 1e-3);
+}
+
+/// A picture kept is made again when any of the rigs moves, and only then.
+#[test]
+fn a_bent_picture_is_made_again_when_any_of_its_rigs_moves() {
+    let mut p = hair(Art::Pixels, moved_by(X, 30.0), On::Group, moved_by(X, 60.0), false);
+    let mut cache = updated(&p);
+    let made = cache.made();
+    cache.update(&p.scenes[0], 1, 2048, &p.file);
+    assert_eq!(cache.made(), made, "nothing moved");
+    p.scenes[0].layers[0].drawings[0].layers[0].effects[0].keyframes = moved_by(X, 40.0);
+    cache.update(&p.scenes[0], 1, 2048, &p.file);
+    assert_eq!(cache.made(), made + 1, "the group's moved");
+    assert!(hair_at(&p, &cache, (165, 100)) && !hair_at(&p, &cache, (175, 100)));
+    p.scenes[0].layers[0].drawings[0].layers[1].effects[0].keyframes = moved_by(X, 20.0);
+    cache.update(&p.scenes[0], 1, 2048, &p.file);
+    assert_eq!(cache.made(), made + 2, "its own moved");
+    assert!(hair_at(&p, &cache, (155, 100)) && !hair_at(&p, &cache, (165, 100)));
+}
+
+/// A layer slow to bend, dragged within the skeleton's reach, keeps its picture until let go, with
+/// two rigs as with one.
+#[test]
+fn a_layer_with_two_rigs_is_held_bent_while_it_is_dragged() {
+    let mut p = hair(Art::Pixels, moved_by(X, 30.0), On::Group, moved_by(ROTATION, 0.5), false);
+    let mut cache = updated(&p);
+    let made = cache.made();
+    cache.slow_bends();
+    cache.hold_bends(true);
+    for x in [5.0, 9.0] {
+        let d = &mut p.scenes[0].layers[0].drawings[0];
+        d.layers[1].transform.position.x += x;
+        d.settle_groups();
+        cache.update(&p.scenes[0], 1, 2048, &p.file);
+        assert_eq!(cache.made(), made, "held");
+    }
+    cache.hold_bends(false);
+    cache.update(&p.scenes[0], 1, 2048, &p.file);
+    assert_eq!(cache.made(), made + 1, "bent where it lies");
+}
+
+/// What a frame of playback costs, counted: a layer with one rig has that rig posed once and the
+/// sixteen points of its picture's warp bent once each, as before several rigs added up; a rig at
+/// rest beside it adds its pose alone; a second moving one its pose and sixteen points. A frame the
+/// same as the last bends nothing.
+#[test]
+fn a_layer_with_one_rig_costs_one_pose_and_sixteen_points_a_frame() {
+    let count = |p: &Project| {
+        let mut cache = EffectCache::default();
+        let mut frame = || {
+            POSED.with(|n| n.set(0));
+            SKINNED.with(|n| n.set(0));
+            cache.update(&p.scenes[0], 1, 2048, &p.file);
+            (POSED.with(|n| n.get()), SKINNED.with(|n| n.get()))
+        };
+        [frame(), frame()]
+    };
+    let (still, moves) = (Keyframes::default, || moved_by(X, 60.0));
+    let mut one = hair(Art::Pixels, still(), On::Group, moves(), false);
+    one.scenes[0].layers[0].drawings[0].layers[1].effects.clear();
+    assert_eq!(count(&one), [(1, 16), (1, 0)], "one rig");
+    let resting = hair(Art::Pixels, still(), On::Group, moves(), false);
+    assert_eq!(count(&resting), [(2, 16), (2, 0)], "one at rest");
+    let both = hair(Art::Pixels, moves(), On::Group, moves(), false);
+    assert_eq!(count(&both), [(2, 32), (2, 0)], "both moving");
 }
 
 #[test]
@@ -284,11 +527,11 @@ fn a_bend_works_in_the_layers_own_space() {
     let clip = &p.scenes[0];
     let times = clip.row_times(1);
     let at = InScene { clip, times: &times, row: 0, drawing: &clip.layers[0].drawings[0], layer: 1 };
-    let (host, bend) = at.bend(&p.file).unwrap();
-    assert_eq!(host, Host::Layer(0));
+    let bend = at.bend(&p.file).unwrap();
+    assert_eq!(bend.rigs().len(), 1);
     let world = clip.layers[0].world_at(&clip.layers[0].drawings[0].layers[1], &times[0].clone().unwrap(), 0, 24, true);
     let own = bend.in_space(world).unwrap();
-    assert!(own.to_rig.apply(Vec2::ZERO).distance(Vec2::new(0.0, 5.0)) < 1e-4);
+    assert!(own.maps()[0].apply(Vec2::ZERO).distance(Vec2::new(0.0, 5.0)) < 1e-4);
     // the bone doubled in length from its head: a point on its tail goes twice as far
     let p1 = own.point(Vec2::new(140.0, 95.0)).unwrap();
     assert!(p1.distance(Vec2::new(260.0, 95.0)) < 1e-2, "{p1:?}");
@@ -301,7 +544,7 @@ fn a_warps_and_a_meshs_points_follow_the_bones() {
     let mut k = Keyframes::default();
     key(&mut k, X, 0, 60.0);
     let pose = Pose::at(&rig, &k, 0);
-    let bend = Bend::new(rig.clone(), pose.clone(), vec![true], Affine::IDENTITY).unwrap();
+    let bend = Bends::from(Bend::new(rig.clone(), pose.clone(), vec![true], Affine::IDENTITY).unwrap());
     let area = IRect::new(20, 95, 140, 105);
     let mut rest = Warp::default();
     rest.offsets[5] = Vec2::new(0.1, 0.0);
@@ -320,12 +563,13 @@ fn a_warps_and_a_meshs_points_follow_the_bones() {
     };
     let mut k = Keyframes::default();
     key(&mut k, X, 1, 60.0);
-    let bend = Bend::new(rig.clone(), Pose::at(&rig, &k, 0), vec![true, true], Affine::IDENTITY).unwrap();
+    let bend = Bends::from(Bend::new(rig.clone(), Pose::at(&rig, &k, 0), vec![true, true], Affine::IDENTITY).unwrap());
     let m = bend.mesh_points(&[Vec2::new(80.0, 100.0), Vec2::new(80.0, 300.0)]);
     assert!(m[0].distance(Vec2::new(80.0, 100.0)) < 0.05, "{:?}", m[0]);
     assert!(m[1].distance(Vec2::new(120.0, 300.0)) < 0.05, "{:?}", m[1]);
     // pulled by neither (both bound elsewhere): the points stay
-    let none = Bend::new(rig.clone(), Pose::at(&rig, &k, 0), vec![false, false], Affine::IDENTITY).unwrap();
+    let none =
+        Bends::from(Bend::new(rig.clone(), Pose::at(&rig, &k, 0), vec![false, false], Affine::IDENTITY).unwrap());
     assert_eq!(none.mesh_points(&[Vec2::new(80.0, 300.0)]), vec![Vec2::new(80.0, 300.0)]);
     assert_eq!(none.warp_points(area, &rest), rest);
 }

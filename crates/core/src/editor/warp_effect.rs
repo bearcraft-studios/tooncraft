@@ -242,9 +242,8 @@ impl Editor {
         let drawing = self.current_drawing()?;
         let layer = self.selected_drawing_layer();
         let at = InScene { clip, times: &times, row: self.layer, drawing, layer };
-        let bend = at
-            .effect_bend(&self.project.file, host.effect)
-            .and_then(|(_, b)| b.in_space(self.drawing_layer_world(layer)?));
+        let bend =
+            at.effect_bend(&self.project.file, host.effect).and_then(|b| b.in_space(self.drawing_layer_world(layer)?));
         match (bend, drawing.layers.get(layer)) {
             (Some(bend), Some(l)) => Some((bend.warp_points(l.content_bounds(), &w), true)),
             _ => Some((w, false)),

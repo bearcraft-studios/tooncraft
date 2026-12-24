@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use super::render::FullPicture;
 use super::timing::{self, EffectTime, Owner};
 use super::{EffectKind, drawn_at, render};
-use crate::bones::bind::{Bend, InScene, RowInScene};
+use crate::bones::bind::{Bends, InScene, RowInScene};
 use crate::bones::{self, Follows};
 use crate::brush::BlendMode;
 use crate::effects::Effect;
@@ -78,13 +78,14 @@ type Source = (Vec<u64>, u32, [u32; 6], (Masking, i64, usize, bool, bool));
 
 /// What a picture of effects was made from: the pictures under them (by their tiles' versions,
 /// their opacities and where they show), the effects' settings and the working size; for a layer
-/// bent by bones, the rig, its pose, its pull and where the layer lies in its space.
+/// bent by bones, every rig bending it, with its pose, its pull and where the layer lies in its
+/// space.
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
     sources: Vec<Source>,
     effects: Vec<EffectKind>,
     cap: u32,
-    bend: Option<Bend>,
+    bend: Option<Bends>,
 }
 
 fn bits(m: Affine) -> [u32; 6] {
@@ -278,7 +279,7 @@ impl OwnSpace {
 
 /// What a picture at full size was drawn from: the pictures under it (as a [`Key`]'s), the working
 /// size and the bend of bones.
-type FullKey = (Vec<Source>, u32, Option<Bend>);
+type FullKey = (Vec<Source>, u32, Option<Bends>);
 
 fn full_key(key: &Key) -> FullKey {
     (key.sources.clone(), key.cap, key.bend.clone())
@@ -330,13 +331,13 @@ pub struct EffectCache {
     length: u32,
     /// What each effect run took since they were last asked for (see [`EffectCache::take_times`]).
     times: Vec<EffectTime>,
-    /// Whether bends are held (see [`EffectCache::hold_bends`]), and each held layer's map into
-    /// its rig's space as the hold found it.
+    /// Whether bends are held (see [`EffectCache::hold_bends`]), and each held layer's maps into
+    /// its rigs' spaces as the hold found it.
     hold: bool,
-    held_maps: HashMap<Id, Affine>,
+    held_maps: HashMap<Id, Vec<Affine>>,
     /// The last picture made of each layer bent by bones: what it took to make, and the layer's
-    /// map into its rig's space it was bent at.
-    bent_last: HashMap<Id, (Duration, Affine)>,
+    /// maps into its rigs' spaces it was bent at.
+    bent_last: HashMap<Id, (Duration, Vec<Affine>)>,
     /// How many pictures were drawn at full size, and how many pictures effects made (for the
     /// tests).
     #[cfg(test)]
@@ -420,22 +421,17 @@ impl EffectCache {
     }
 
     /// Layer `id`'s bend `bend` (in its own space): while bends are held and its last bend was
-    /// slow (see [`EffectCache::hold_bends`]), as the layer lay in its rig's space in the picture
-    /// shown as the hold began (a rig moving with the layer leaves that the same, one it moves
+    /// slow (see [`EffectCache::hold_bends`]), as the layer lay in its rigs' spaces in the picture
+    /// shown as the hold began (a rig moving with the layer leaves its own the same, one it moves
     /// within doesn't; the first frame of a drag may come after its first moves).
-    fn held_bend(&mut self, id: Id, bend: Option<Bend>) -> Option<Bend> {
+    fn held_bend(&mut self, id: Id, bend: Option<Bends>) -> Option<Bends> {
         let bend = bend?;
-        let Some(&(took, shown)) = self.bent_last.get(&id) else { return Some(bend) };
-        if !(self.hold && took >= LIVE_BEND_MOST) {
+        let Some((took, shown)) = self.bent_last.get(&id) else { return Some(bend) };
+        if !(self.hold && *took >= LIVE_BEND_MOST) {
             return Some(bend);
         }
-        let to_rig = *self.held_maps.entry(id).or_insert(shown);
-        if to_rig == bend.to_rig {
-            return Some(bend);
-        }
-        // (the map came from a bend made: it turns back)
-        let Bend { rig, pose, pulls, .. } = bend;
-        Bend::new(rig, pose, pulls, to_rig)
+        // (the maps came from bends made: they turn back)
+        bend.with_maps(self.held_maps.entry(id).or_insert_with(|| shown.clone()))
     }
 
     /// Lets go of the pictures drawn at the quality's full size (each can be large): drawn again
@@ -454,6 +450,12 @@ impl EffectCache {
     #[cfg(test)]
     pub(crate) fn made(&self) -> usize {
         self.made
+    }
+
+    /// Takes every bend made so far for a slow one, so that they are held while bends are.
+    #[cfg(test)]
+    pub(crate) fn slow_bends(&mut self) {
+        self.bent_last.values_mut().for_each(|(took, _)| *took = LIVE_BEND_MOST);
     }
 
     /// Puts the pictures shown aside for while effects aren't shown: none is shown (the layers show
@@ -867,25 +869,25 @@ impl EffectCache {
     /// Layer `l`'s effects drawing at `local` (at `at`), and the bend of the bones reaching it: the
     /// first shown Mesh or Warp effect takes the bones for its points (the layer itself is then
     /// left as it is); else see [`EffectCache::bones_of`]. Last, when bones bend it either way, its
-    /// map into the rig's space it is bent at.
+    /// map into each rig's space it is bent at.
     fn effects_of(
         &mut self,
         scene: &Scene<'_>,
         at: &InScene<'_>,
         l: &DrawingLayer,
         local: i64,
-    ) -> (Vec<EffectKind>, Option<Bend>, Option<Affine>) {
+    ) -> (Vec<EffectKind>, Option<Bends>, Option<Vec<Affine>>) {
         let Some(target) = l.effects.iter().find(|e| e.visible && bends_points(e)) else {
             let bend = self.bones_of(scene, at, l);
-            let bent = bend.as_ref().map(|b| b.to_rig);
+            let bent = bend.as_ref().map(Bends::maps);
             return (drawn_at(&l.effects, local), bend, bent);
         };
-        let bend = at.effect_bend(scene.ids, target.id).and_then(|(_, bend)| {
+        let bend = at.effect_bend(scene.ids, target.id).and_then(|bend| {
             let (row, time) = (scene.clip.layers.get(at.row)?, scene.times.get(at.row)?.as_ref()?);
             bend.in_space(row.world_at(l, time, at.local(), scene.clip.fps, true))
         });
         let bend = self.held_bend(l.id, bend);
-        let bent = bend.as_ref().map(|b| b.to_rig);
+        let bent = bend.as_ref().map(Bends::maps);
         let effects = l
             .effects
             .iter()
@@ -910,9 +912,9 @@ impl EffectCache {
 
     /// Where the bones reaching layer `l` (at `at`) carry it: a text or symbol layer placed (kept
     /// in `placed`); for a pixel, vector or path layer, its bend in its own space.
-    fn bones_of(&mut self, scene: &Scene<'_>, at: &InScene<'_>, l: &DrawingLayer) -> Option<Bend> {
+    fn bones_of(&mut self, scene: &Scene<'_>, at: &InScene<'_>, l: &DrawingLayer) -> Option<Bends> {
         let how = bones::follows(l)?;
-        let (_, bend) = at.bend(scene.ids)?;
+        let bend = at.bend(scene.ids)?;
         if how == Follows::Rigidly {
             let parent = at.parent_space()?;
             let t = bend.in_space(parent)?.rigid(l.transform_at(at.local(), scene.clip.fps, true))?;
@@ -1064,8 +1066,8 @@ impl EffectCache {
                     }
                 });
                 self.entries.insert(l.id, (key, made));
-                if let Some(map) = bent {
-                    self.bent_last.insert(l.id, (started.elapsed(), map));
+                if let Some(maps) = bent {
+                    self.bent_last.insert(l.id, (started.elapsed(), maps));
                 }
                 timing::keep(&mut self.times, Owner::Layer, &l.name, list);
             }
@@ -1174,7 +1176,7 @@ impl EffectCache {
         };
         let size = d.layers.first().map_or((1, 1), canvas);
         let at = RowInScene { clip: scene.clip, times: scene.times, row: r };
-        let Some((_, bend)) = at.effect_bend(scene.ids, target.id, size) else {
+        let Some(bend) = at.effect_bend(scene.ids, target.id, size) else {
             return laid_by(drawn_at(&row.effects, frame), space);
         };
         let area = self.row_area(row, d, time, scene.clip.fps);

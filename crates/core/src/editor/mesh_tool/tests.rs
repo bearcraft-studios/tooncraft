@@ -363,6 +363,56 @@ fn a_point_bent_by_a_turned_bone_follows_the_finger() {
     }
 }
 
+/// A mesh on a layer with a rig of its own, on a row with another: its points show, and are drawn,
+/// where the two take them one after the other (its own first), and a point dragged stays under the
+/// finger; the same with its own rig at rest.
+#[test]
+fn a_mesh_under_two_rigs_is_shown_drawn_and_dragged_where_both_take_it() {
+    use tooncraft_engine::bones::{Bone, Bones, NONE};
+    use tooncraft_engine::easing::Easing;
+    use tooncraft_engine::effects::Effect;
+    use tooncraft_engine::keyframes::{FLOAT, KeyValue};
+    // one bone along y 150 from x 100 to 200, its channel `name` at `v`
+    let rig = |e: &mut Editor, name: &str, v: f32| {
+        let mut fx = Effect::new(e.project.new_id(), effects::BONES);
+        let mut bone = Bone::new("B1", NONE, Vec2::new(100.0, 150.0));
+        bone.length = 100.0;
+        fx.kind = EffectKind::Bones(Bones { bones: vec![bone], ..Bones::default() });
+        fx.keyframes.channel_mut(name, FLOAT).unwrap().set(0, KeyValue::Float(v), &Easing::default());
+        fx
+    };
+    // its own moves it 40 right (or rests), the row's turns that a quarter about (100, 150)
+    for (own, middle) in [(140.0, (100.0, 240.0)), (100.0, (100.0, 200.0))] {
+        let mut e = laid();
+        let mesh_id = mesh_id(&e);
+        let (inner, outer) = (rig(&mut e, "bx,0", own), rig(&mut e, "brot,0", std::f32::consts::FRAC_PI_2));
+        let row = &mut e.project.scenes[0].layers[0];
+        row.drawings[0].layers[0].effects.push(inner);
+        row.effects.push(outer);
+        e.select_effect(Some(mesh_id));
+        e.pick_mesh_mode(MeshMode::Transform);
+        let shown = |e: &Editor| {
+            let p = e.mesh_gizmo().unwrap().points[4];
+            Vec2::new(p.x, p.y)
+        };
+        let want = screen(&e, middle.0, middle.1);
+        assert!(shown(&e).distance(want) < 0.05, "own at {own}: {:?}, not {want:?}", shown(&e));
+        e.render_frame();
+        let picture = e.effects.get(e.project.scenes[0].layers[0].drawings[0].layers[0].id).unwrap();
+        // the block, 100 a side, round its middle point
+        let (x, y) = (middle.0 as i32, middle.1 as i32);
+        for (dx, dy, inside) in [(0, 0, true), (-45, -45, true), (45, 45, true), (-55, 0, false), (0, -55, false)] {
+            assert_eq!(picture.pixel_at(x + dx, y + dy)[3] > 0, inside, "own at {own}: ({dx}, {dy}) off its middle");
+        }
+        let to = want + Vec2::new(30.0, -40.0);
+        assert!(e.stroke_begin(want, 1.0));
+        e.stroke_to(want.lerp(to, 0.5), 1.0);
+        e.stroke_to(to, 1.0);
+        e.stroke_end();
+        assert!(shown(&e).distance(to) < 0.05, "own at {own}: {:?}, the finger at {to:?}", shown(&e));
+    }
+}
+
 /// The canvas of [`checked`], whole.
 const PAGE: tooncraft_engine::geom::IRect = tooncraft_engine::geom::IRect { x0: 0, y0: 0, x1: 400, y1: 300 };
 

@@ -44,6 +44,8 @@ pub fn weight(strength: f32, length: f32, longest: f32, distance: f32) -> f32 {
 /// Where point `p` (resting, in the host layer's space) goes as `rig` is posed (`pose`), bent
 /// by the bones `pulls` lets pull it; none when none pulls it at all.
 pub fn skin(rig: &Bones, pose: &Pose, pulls: &dyn Fn(usize) -> bool, p: Vec2) -> Option<Vec2> {
+    #[cfg(test)]
+    SKINNED.with(|n| n.set(n.get() + 1));
     let (mut sum, mut total) = (Vec2::ZERO, 0.0f32);
     for (j, b) in rig.bones.iter().enumerate() {
         let (Some(rest), Some(Some(map))) = (pose.rest.get(j), pose.skinning.get(j)) else { continue };
@@ -58,6 +60,12 @@ pub fn skin(rig: &Bones, pose: &Pose, pulls: &dyn Fn(usize) -> bool, p: Vec2) ->
     }
     let out = sum * (1.0 / total);
     (total > 0.0 && out.is_finite()).then_some(out)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many points [`skin`] was asked for on this thread, for the tests that count its work.
+    pub(super) static SKINNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Which bones bend a layer: with no bone bound to any layer, all of them; else those bound to
@@ -101,9 +109,9 @@ pub fn pixel_warp(rig: &Bones, pose: &Pose, pulls: &dyn Fn(usize) -> bool, area:
 /// The cells of the mesh a bent picture is drawn through, across and down.
 pub const MESH: u32 = 20;
 
-/// Picture `src` (a pixel layer's, in the space `bend` works in) bent through its warp, drawn on a
+/// Picture `src` (a pixel layer's, in the space `bend` works in) bent through the warp of all its rigs, drawn on a
 /// picture of its size; none when nothing moves.
-pub fn bent(src: &Raster, bend: &super::bind::Bend) -> Option<Raster> {
+pub fn bent(src: &Raster, bend: &super::bind::Bends) -> Option<Raster> {
     let area = src.content_bounds();
     let warp = bend.warp(area)?;
     let bounds = [area.x0 as f32, area.y0 as f32, area.x1 as f32, area.y1 as f32];

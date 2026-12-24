@@ -304,7 +304,7 @@ fn a_layer_bent_by_bones_timed() {
             continue;
         };
         let start = Instant::now();
-        let out = crate::bones::skin::bent(&layer, &bend);
+        let out = crate::bones::skin::bent(&layer, &bend.into());
         let took = start.elapsed().as_secs_f64() * 1000.0;
         println!(
             "fx | {side}² @ - | discs | bones (two, one turned) | {took:.1} ms | {:016x}",
