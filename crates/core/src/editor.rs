@@ -6151,7 +6151,10 @@ impl Editor {
     /// (none when nothing changes it).
     #[cfg(test)]
     pub(crate) fn layer_shown(&mut self, id: Id, frame: u32) -> Option<&Raster> {
-        self.go_to_frame(frame);
+        // (going to a frame, the same one too, ends a press)
+        if self.frame != frame {
+            self.go_to_frame(frame);
+        }
         assert!(self.effects_shown(), "frame {frame}");
         self.render_frame();
         self.effects.get(id)

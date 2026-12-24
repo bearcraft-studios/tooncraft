@@ -686,7 +686,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// What holds the character's skeleton, round the hair's folder.
+    /// What holds the character's skeleton: a group of the drawing's layers or the row, the hair in a
+    /// folder under it; or a group of rows, the hair a layer of one of them (as the tester has it).
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Skeleton {
         LayerGroup,
@@ -694,10 +695,11 @@ mod tests {
         RowGroup,
     }
 
-    /// The hair of a character (Discord): a layer in a folder, bound to the head bone of a skeleton
-    /// on what holds the folder, with a mesh a smart bone drives (a bone of its own, or with `own`
-    /// off the head bone itself). At each frame it shows where the head bone carries it, its own
-    /// motion on top; with its own effects hidden, where the head bone carries it at rest.
+    /// The hair of a character (Discord): a layer bound to the head bone of the skeleton `on` holds,
+    /// with a mesh a smart bone drives (a bone of its own, or with `own` off the head bone itself). At
+    /// each frame, and as the head bone is turned with the bone tool, it shows where the head bone
+    /// carries it, its own motion on top; with its own effects hidden, where the head bone carries it
+    /// at rest.
     fn hair_follows_the_head(on: Skeleton, own: bool) {
         use tooncraft_engine::bones::{Bone, Bones, NONE};
         use tooncraft_engine::easing::Easing;
@@ -710,6 +712,7 @@ mod tests {
         let dir = crate::plugins::tests::store(&format!("smart-bones-hair-{on:?}-{own}"));
         let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
         let session = crate::Session::with_canvas(200, 200, 24);
+        session.set_viewport(640.0, 480.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         session.use_plugins(Arc::clone(&plugins));
         assert_eq!(plugins.set_on(SMART_BONES.into(), true), None);
         let wait = Duration::from_secs(20);
@@ -719,8 +722,10 @@ mod tests {
         assert!(crate::plugins::tests::wait_for(wait, started), "{what}");
         // the head's joint, and the middle of the hair (a block 20 a side) over it
         let (joint, middle) = (Vec2::new(100.0, 120.0), Vec2::new(100.0, 60.0));
-        let rest = -std::f32::consts::FRAC_PI_2;
         let quarter = std::f32::consts::FRAC_PI_2;
+        // the head bone's turn at rest: straight up, or on from the neck's
+        let up = -quarter;
+        let rest = if own { 0.0 } else { up };
         let (hair, holder, skeleton, rig, mesh) = {
             let mut st = session.shared.state.lock();
             let e = &mut st.editor;
@@ -743,15 +748,20 @@ mod tests {
                 hair.effects.push(fx);
             }
             hair.effects.push(bend);
-            // the head bone, bound to the hair alone, and a bone bound to nothing thrown far off
-            let mut head = Bone::new("Head", NONE, joint);
+            // the head bone, bound to the hair alone, at the end of the neck's (unless it is the
+            // smart one), and a bone bound to nothing thrown far off
+            let mut neck = Bone::new("Neck", NONE, Vec2::new(100.0, 180.0));
+            (neck.rotation, neck.length) = (up, 60.0);
+            let mut head = if own { Bone::new("Head", 0, Vec2::new(1.0, 0.0)) } else { Bone::new("Head", NONE, joint) };
             (head.rotation, head.length) = (rest, 40.0);
             head.bound_layers = vec![p.file.uuid(Kind::Object, hair.id)];
-            let mut body = Bone::new("Body", NONE, Vec2::new(100.0, 180.0));
-            (body.rotation, body.length) = (rest, 40.0);
+            let mut arm = Bone::new("Arm", NONE, Vec2::new(100.0, 180.0));
+            (arm.rotation, arm.length) = (up, 40.0);
+            let bones = if own { vec![neck, head, arm] } else { vec![head, arm] };
+            let thrown = format!("bx,{}", bones.len() - 1);
             let mut fx = Effect::new(p.new_id(), effects::BONES);
-            fx.kind = EffectKind::Bones(Bones { bones: vec![head, body], ..Bones::default() });
-            fx.keyframes.channel_mut("bx,1", FLOAT).unwrap().set(0, KeyValue::Float(600.0), &Easing::default());
+            fx.kind = EffectKind::Bones(Bones { bones, ..Bones::default() });
+            fx.keyframes.channel_mut(&thrown, FLOAT).unwrap().set(0, KeyValue::Float(600.0), &Easing::default());
             let skeleton = fx.id;
             let mut character = p.new_layer_group("Character");
             let mut rows = p.new_row_group("Group");
@@ -768,12 +778,16 @@ mod tests {
             let id = hair.id;
             let drawing = &mut clip.layers[0].drawings[0];
             (drawing.start, drawing.length) = (1, 24);
-            drawing.layers = if on == Skeleton::LayerGroup {
-                (folder.depth, hair.depth) = (1, 2);
-                vec![character, folder, hair]
-            } else {
-                hair.depth = 1;
-                vec![folder, hair]
+            drawing.layers = match on {
+                Skeleton::LayerGroup => {
+                    (folder.depth, hair.depth) = (1, 2);
+                    vec![character, folder, hair]
+                }
+                Skeleton::Row => {
+                    hair.depth = 1;
+                    vec![folder, hair]
+                }
+                Skeleton::RowGroup => vec![hair],
             };
             drawing.settle_groups();
             if on == Skeleton::RowGroup {
@@ -809,10 +823,9 @@ mod tests {
         assert!(near(key_at(&session, hair, mesh, "cx,0", 5), 92.0), "{what}");
         if own {
             // the head turns a quarter over the same frames
-            person_keys(&session, holder, skeleton, "brot,0", 0, rest);
-            person_keys(&session, holder, skeleton, "brot,0", 20, rest + quarter);
+            person_keys(&session, holder, skeleton, "brot,1", 0, rest);
+            person_keys(&session, holder, skeleton, "brot,1", 20, rest + quarter);
         }
-        plugins.stop_all();
         // the middle of the hair as the canvas shows it at `frame`
         let shown = |frame: u32| {
             let mut st = session.shared.state.lock();
@@ -835,6 +848,7 @@ mod tests {
         let turned = |v: Vec2, by: f32| Vec2::new(v.x * by.cos() - v.y * by.sin(), v.x * by.sin() + v.y * by.cos());
         for smart in [true, false] {
             if !smart {
+                plugins.stop_all();
                 // its own bones and mesh hidden, as the eyes on its Effects card do
                 assert!(session.shared.state.lock().editor.plugin_edit_effects(hair, |list| {
                     list.iter_mut().for_each(|e| e.visible = false);
@@ -858,6 +872,42 @@ mod tests {
                     "{what}, smart bones {smart}, frame {frame}: the hair's middle at {got:?}, not {want:?}"
                 );
             }
+            if on != Skeleton::RowGroup {
+                continue;
+            }
+            // the skeleton's row picked, the head bone turned with the bone tool at frame 11 by a
+            // press near its tail: the hair goes along with the finger, and stays there once it lifts
+            let pose = if smart { turned(Vec2::new(24.0, 0.0), 1.0) } else { Vec2::new(0.0, 0.0) };
+            let finger = |by: f32| joint + turned(Vec2::new(0.0, -36.0), quarter / 2.0 + by);
+            let on_screen = |st: &crate::State, at: Vec2| st.editor.view().to_screen().apply(at);
+            {
+                let mut st = session.shared.state.lock();
+                st.editor.go_to_frame(11);
+                st.editor.select_layer(0);
+                st.editor.select_effect(Some(skeleton));
+                st.editor.select_hierarchy_bone(1);
+                st.editor.pick_bone_mode(crate::BoneMode::Transform);
+                let at = on_screen(&st, finger(0.0));
+                assert!(st.editor.stroke_begin(at, 1.0), "{what}");
+            }
+            for (by, lifted) in [(0.2, false), (0.4, false), (0.6, false), (0.6, true)] {
+                {
+                    let mut st = session.shared.state.lock();
+                    let at = on_screen(&st, finger(by));
+                    if lifted {
+                        st.editor.stroke_end();
+                    } else {
+                        st.editor.stroke_to(at, 1.0);
+                    }
+                }
+                let want = joint + turned(middle + pose - joint, quarter / 2.0 + by);
+                let got = shown(11);
+                assert!(
+                    got.distance(want) < 0.75,
+                    "{what}, smart bones {smart}, the head turned {by} (lifted {lifted}): {got:?}, not {want:?}"
+                );
+            }
+            assert!(session.undo(), "{what}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
