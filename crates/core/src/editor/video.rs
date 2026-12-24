@@ -80,7 +80,7 @@ pub const IMAGE_ROW: &str = "Image";
 #[derive(Debug)]
 pub(crate) enum SequenceFile {
     Picture(Picture),
-    Svg(Vec<u8>),
+    Svg(super::svg_import::SvgFile),
 }
 
 /// The name a file of `name` gives what is made of it: its name without its extension.
@@ -254,23 +254,23 @@ impl Editor {
     /// centred and shrunk to fit, an SVG file's shapes as path layers in a group over the drawing's
     /// layer (see `svg_import`); the row selected. One undo step; how many went in (those that
     /// can't be read are left out).
-    pub(crate) fn import_image_sequence(&mut self, files: &mut [(String, SequenceFile)]) -> u32 {
+    pub(crate) fn import_image_sequence(&mut self, mut files: Vec<(String, SequenceFile)>) -> u32 {
         files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
         let canvas = self.canvas_size();
         let mut count = 0;
         self.step(Step::Import, |e| {
             let mut drawings = Vec::new();
-            for (name, file) in files.iter() {
+            for (name, file) in files {
                 let frame = drawings.len() as u32 + 1;
                 let d = match file {
-                    SequenceFile::Picture(p) => placed_picture(p, canvas).map(|pixels| {
+                    SequenceFile::Picture(p) => placed_picture(&p, canvas).map(|pixels| {
                         let mut d = e.project.new_drawing(frame, 1);
                         if let Some(l) = d.layers.first_mut() {
                             l.pixels = pixels;
                         }
                         d
                     }),
-                    SequenceFile::Svg(bytes) => e.svg_frame(name, bytes, frame),
+                    SequenceFile::Svg(file) => e.svg_frame(&name, file, frame),
                 };
                 drawings.extend(d);
             }

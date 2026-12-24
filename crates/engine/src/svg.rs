@@ -445,6 +445,18 @@ pub fn import(
     name: &str,
     target: [f32; 4],
 ) -> Result<Vec<DrawingLayer>, SvgError> {
+    import_while(project, bytes, name, target, &mut |_| true).map(Option::unwrap_or_default)
+}
+
+/// As [`import`], `go_on` asked before each shape's layer is made how far it is (0 to 1): none once
+/// it says no.
+pub fn import_while(
+    project: &mut Project,
+    bytes: &[u8],
+    name: &str,
+    target: [f32; 4],
+    go_on: &mut dyn FnMut(f32) -> bool,
+) -> Result<Option<Vec<DrawingLayer>>, SvgError> {
     if bytes.is_empty() {
         return Err(SvgError::Unreadable);
     }
@@ -497,7 +509,11 @@ pub fn import(
     let mut entries: Vec<Entry> = Vec::new();
     // the runs of clipped shapes: each clip path's id and the first layer it clips
     let mut runs_of: Vec<(String, u64, ClipOutlines)> = Vec::new();
-    for shape in shapes {
+    let count = shapes.len().max(1) as f32;
+    for (k, shape) in shapes.into_iter().enumerate() {
+        if !go_on(k as f32 / count) {
+            return Ok(None);
+        }
         let mut style = shrink(&shape.style);
         let fill_shows = shows(&style.fill);
         let stroke_shows = shows(&style.stroke) && style.stroke_width > 0.0;
@@ -606,7 +622,7 @@ pub fn import(
             }
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 #[cfg(test)]

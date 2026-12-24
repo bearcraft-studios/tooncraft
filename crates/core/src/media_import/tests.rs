@@ -724,3 +724,27 @@ fn add_layer_image_is_read_aside_and_one_that_cant_be_read_is_told() {
     }
     assert_eq!(row_names(&s), was);
 }
+
+/// An SVG file's layers are made on the import's thread: the interface's only puts them in.
+#[test]
+fn an_svgs_layers_are_made_away_from_the_interfaces_thread() {
+    use crate::editor::svg_import::BUILT;
+    let dir = folder("svg-aside");
+    let svg =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path fill="#f00" d="M1 1h5v5z"/></svg>"##;
+    for target in [ImportFor::Library, ImportFor::Image, ImportFor::ImageSequence] {
+        let s = Session::with_canvas(64, 64, 24);
+        BUILT.with(|b| b.set(0));
+        assert!(s.start_import(target, vec![file(&dir, "Shape.svg", svg)]));
+        let report = done(&s);
+        assert_eq!((report.clips, report.failed.len()), (1, 0), "{target:?}");
+        assert_eq!(BUILT.with(std::cell::Cell::get), 0, "{target:?}: made on the interface's thread");
+        s.edit(|e| assert!(e.project.drawing_layers().any(|l| l.path.is_some()), "{target:?}"));
+    }
+    // one that can't be read is told
+    let s = Session::with_canvas(64, 64, 24);
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Broken.svg", b"<html></html>")]));
+    let report = done(&s);
+    assert!(report.clips == 0 && report.failed.len() == 1, "{:?}", report.failed);
+    let _ = std::fs::remove_dir_all(&dir);
+}

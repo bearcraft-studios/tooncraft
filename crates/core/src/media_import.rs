@@ -28,6 +28,7 @@ use parking_lot::Mutex;
 use tooncraft_engine::audio::{self, Pcm, SoundType};
 
 use crate::Session;
+use crate::editor::svg_import::{SvgFile, SvgPlace};
 use crate::editor::video::{MovieFacts, VideoRefusal, stem};
 use crate::library_import::{BRUSH_ENDINGS, ImportReport, PALETTE_ENDINGS, PICTURE_ENDINGS, Picture, decode_picture};
 use crate::settings::Pref;
@@ -118,6 +119,8 @@ pub(crate) struct Job {
     started: std::time::Instant,
     /// The memory free as it started (bytes, where known): a project file is read within it.
     free: Option<u64>,
+    /// Where an SVG file's layers go: they are made for it on the import's thread.
+    svg_place: Option<SvgPlace>,
 }
 
 /// What the files of an import gave: what was taken, and the first that couldn't be (none when
@@ -139,7 +142,13 @@ impl Job {
             gathered: Mutex::new(None),
             started: std::time::Instant::now(),
             free: None,
+            svg_place: None,
         }
+    }
+
+    /// Its SVG files' layers made for `place`.
+    fn placing(self, place: Option<SvgPlace>) -> Job {
+        Job { svg_place: place, ..self }
     }
 
     /// Its project files read within `free` bytes of memory (where known).
@@ -178,7 +187,7 @@ pub(crate) enum Taken {
     /// the interface's.
     Project(Box<tooncraft_engine::project::Project>),
     /// An SVG file (its shapes go in as path layers).
-    Svg(String, Vec<u8>),
+    Svg(String, SvgFile),
 }
 
 fn ending(name: &str) -> String {
@@ -316,8 +325,9 @@ fn take(
         && crate::editor::svg_import::SVG_ENDINGS.contains(&end.as_str())
     {
         nested(IMPORTING_SVG);
-        let bytes = read_file(job, &f.path, base, share)?;
-        return Ok(Taken::Svg(f.name.clone(), bytes));
+        let bytes = read_file(job, &f.path, base, share * SVG_READ_SHARE)?;
+        let making = (base + share * SVG_READ_SHARE, share * (1.0 - SVG_READ_SHARE));
+        return svg_file(job, &f.name, bytes, making);
     }
     if target == ImportFor::Library && crate::psd_import::PSD_ENDINGS.contains(&end.as_str()) {
         nested(IMPORTING_PSD);
@@ -327,7 +337,7 @@ fn take(
     nested(if end == "gif" { IMPORTING_GIF } else { IMPORTING_IMAGE });
     let bytes = read_file(job, &f.path, base, share)?;
     if target == ImportFor::Image && crate::editor::svg_import::is_svg(&f.name, &bytes) {
-        return Ok(Taken::Svg(f.name.clone(), bytes));
+        return svg_file(job, &f.name, bytes, (base + share, 0.0));
     }
     if matches!(target, ImportFor::Library | ImportFor::Image) && crate::psd_import::is_psd(&f.name, &bytes) {
         return Ok(Taken::Psd(f.name.clone(), bytes));
@@ -339,6 +349,23 @@ fn take(
             _ => why,
         }),
     }
+}
+
+/// The share of an SVG's part of the bar its reading fills (its layers made fill the rest).
+const SVG_READ_SHARE: f32 = 0.1;
+
+/// SVG file `bytes` with its layers made (a large file's take seconds), the bar moving from `base`
+/// over `share` meanwhile; an empty line when the job was called off.
+fn svg_file(job: &Job, name: &str, bytes: Vec<u8>, (base, share): (f32, f32)) -> Result<Taken, String> {
+    let file = match job.svg_place {
+        Some(place) => SvgFile::made(name, bytes, place, &mut |f| {
+            job.set_progress(base + share * f);
+            !job.cancelled()
+        })
+        .ok_or_else(String::new)?,
+        None => bytes.into(),
+    };
+    Ok(Taken::Svg(name.to_owned(), file))
 }
 
 /// Every file of `files` taken in for `target`, in turn, the bar split evenly among them: what
@@ -388,8 +415,8 @@ impl Session {
                 Taken::Picture(name, p) => pictures.push((name, p)),
                 // into the open clip's drawing, each one an undo step (an image sequence's own
                 // frames)
-                Taken::Svg(name, bytes) if target == ImportFor::ImageSequence => svgs.push((name, bytes)),
-                Taken::Svg(name, bytes) => match self.edit(|e| e.import_svg(&name, &bytes)) {
+                Taken::Svg(name, file) if target == ImportFor::ImageSequence => svgs.push((name, file)),
+                Taken::Svg(name, file) => match self.edit(|e| e.import_svg_file(&name, file)) {
                     Ok(()) => report.clips += 1,
                     Err(why) => report.failed.push(format!("{name}: {why}")),
                 },
@@ -486,12 +513,12 @@ impl Session {
             }
             ImportFor::ImageSequence => {
                 use crate::editor::video::SequenceFile;
-                let mut files: Vec<(String, SequenceFile)> = pictures
+                let files: Vec<(String, SequenceFile)> = pictures
                     .into_iter()
                     .map(|(name, p)| (name, SequenceFile::Picture(p)))
-                    .chain(svgs.into_iter().map(|(name, bytes)| (name, SequenceFile::Svg(bytes))))
+                    .chain(svgs.into_iter().map(|(name, file)| (name, SequenceFile::Svg(file))))
                     .collect();
-                report.clips += self.edit(|e| e.import_image_sequence(&mut files));
+                report.clips += self.edit(|e| e.import_image_sequence(files));
             }
         }
         projects
@@ -504,7 +531,8 @@ impl Session {
     /// while they are read, and the next [`Session::import_done`] after puts in what they gave.
     /// False while another import runs.
     pub fn start_import(&self, target: ImportFor, files: Vec<ImportPath>) -> bool {
-        let job = Arc::new(Job::new(target, files.len()).within(self.memory_free()));
+        let svg_place = self.with(|st| st.editor.svg_place());
+        let job = Arc::new(Job::new(target, files.len()).within(self.memory_free()).placing(svg_place));
         let decoder = self.with(|st| {
             if st.import.is_some() || st.rasterize.is_some() {
                 return None;

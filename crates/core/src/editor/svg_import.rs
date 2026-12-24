@@ -37,18 +37,105 @@ fn put_on_top(d: &mut Drawing, layers: Vec<DrawingLayer>) {
     d.layers.splice(0..0, layers);
 }
 
+/// Where a file's layers go: what they are fitted into (see [`insert_target`]), and the size of the
+/// project's canvas, which their pictures are drawn at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SvgPlace {
+    pub(crate) target: [f32; 4],
+    pub(crate) size: (u32, u32),
+}
+
+/// An SVG file read, and what was made of it already.
+#[derive(Clone, Debug)]
+pub(crate) struct SvgFile {
+    bytes: Vec<u8>,
+    made: Option<Made>,
+}
+
+/// The layers a file gave (none: it can't be read), made for `place`, in a project of
+/// their own: they get ids of the editor's as they go in.
+#[derive(Clone, Debug)]
+struct Made {
+    layers: Option<Vec<DrawingLayer>>,
+    place: SvgPlace,
+}
+
+impl From<Vec<u8>> for SvgFile {
+    fn from(bytes: Vec<u8>) -> SvgFile {
+        SvgFile { bytes, made: None }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many files' layers this thread made.
+    pub(crate) static BUILT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn build(
+    project: &mut Project,
+    bytes: &[u8],
+    name: &str,
+    target: [f32; 4],
+    go_on: &mut dyn FnMut(f32) -> bool,
+) -> Result<Option<Vec<DrawingLayer>>, svg::SvgError> {
+    #[cfg(test)]
+    BUILT.with(|b| b.set(b.get() + 1));
+    svg::import_while(project, bytes, &super::video::stem(name), target, go_on)
+}
+
+impl SvgFile {
+    /// File `bytes` (named `name`) with its layers made for `place`, away from the editor, `go_on`
+    /// asked on the way how far it is (0 to 1): none once it says no.
+    pub(crate) fn made(
+        name: &str,
+        bytes: Vec<u8>,
+        place: SvgPlace,
+        go_on: &mut dyn FnMut(f32) -> bool,
+    ) -> Option<SvgFile> {
+        let layers =
+            match build(&mut Project::new("", place.size.0, place.size.1, 1), &bytes, name, place.target, go_on) {
+                Ok(None) => return None,
+                Ok(layers) => layers,
+                Err(svg::SvgError::Unreadable) => None,
+            };
+        Some(SvgFile { bytes, made: Some(Made { layers, place }) })
+    }
+
+    /// Its layers to put in `project` for `target`: those made already, when they were made for it.
+    fn layers(self, project: &mut Project, name: &str, target: [f32; 4]) -> Option<Vec<DrawingLayer>> {
+        let place = SvgPlace { target, size: (project.width, project.height) };
+        match self.made {
+            Some(m) if m.place == place => {
+                let mut layers = m.layers?;
+                layers.iter_mut().for_each(|l| l.id = project.new_id());
+                Some(layers)
+            }
+            _ => build(project, &self.bytes, name, target, &mut |_| true).ok().flatten(),
+        }
+    }
+}
+
 impl Editor {
+    /// Where an SVG file taken in now goes (see [`SvgFile::made`]).
+    pub(crate) fn svg_place(&self) -> Option<SvgPlace> {
+        let target = insert_target(self.clip()?, self.canvas_size(), self.frame);
+        Some(SvgPlace { target, size: (self.project.width, self.project.height) })
+    }
+
     /// SVG file `bytes` (named `name`) taken into the open clip, as the module says. One undo
     /// step; why not, when it isn't (nothing changed then).
     pub(crate) fn import_svg(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let canvas = self.canvas_size();
-        let frame = self.frame;
-        let Some(target) = self.clip().map(|c| insert_target(c, canvas, frame)) else {
+        self.import_svg_file(name, bytes.to_vec().into())
+    }
+
+    /// As [`Editor::import_svg`], of a file whose layers may be made already.
+    pub(crate) fn import_svg_file(&mut self, name: &str, file: SvgFile) -> Result<(), String> {
+        let Some(SvgPlace { target, .. }) = self.svg_place() else {
             return Err(UNREADABLE_SVG.to_owned());
         };
         // read first: a file that can't be read changes nothing
-        let layers = svg::import(&mut self.project, bytes, &super::video::stem(name), target)
-            .map_err(|svg::SvgError::Unreadable| UNREADABLE_SVG.to_owned())?;
+        let layers = file.layers(&mut self.project, name, target).ok_or_else(|| UNREADABLE_SVG.to_owned())?;
         let done = self.step(Step::SvgImport, |e| {
             // the row: the selected one when it takes drawings, else a new one above it
             let usable = e
@@ -84,10 +171,10 @@ impl Editor {
     /// An SVG file as frame `frame`'s drawing of an image sequence (on the open clip's canvas): a
     /// drawing of one frame with its first layer and the file's group on top of it. None when it
     /// can't be read.
-    pub(crate) fn svg_frame(&mut self, name: &str, bytes: &[u8], frame: u32) -> Option<Drawing> {
+    pub(crate) fn svg_frame(&mut self, name: &str, file: SvgFile, frame: u32) -> Option<Drawing> {
         let canvas = self.canvas_size();
         let target = insert_target(self.clip()?, canvas, frame);
-        let layers = svg::import(&mut self.project, bytes, &super::video::stem(name), target).ok()?;
+        let layers = file.layers(&mut self.project, name, target)?;
         let mut d = self.project.new_drawing(frame, 1);
         put_on_top(&mut d, layers);
         Some(d)

@@ -208,17 +208,17 @@ impl Session {
     /// frame in their names' order. How many were put in.
     pub fn import_image_sequence(&self, files: Vec<ImportFile>) -> u32 {
         use crate::editor::video::SequenceFile;
-        let mut items: Vec<(String, SequenceFile)> = files
+        let items: Vec<(String, SequenceFile)> = files
             .into_iter()
             .filter_map(|f| {
                 if crate::editor::svg_import::is_svg(&f.name, &f.bytes) {
-                    return Some((f.name, SequenceFile::Svg(f.bytes)));
+                    return Some((f.name, SequenceFile::Svg(f.bytes.into())));
                 }
                 decode_picture(&f.bytes).ok().map(|p| (f.name, SequenceFile::Picture(p)))
             })
             .collect();
         let read = items.len();
-        let put = self.edit(|e| e.import_image_sequence(&mut items));
+        let put = self.edit(|e| e.import_image_sequence(items));
         crate::applog::work::told(
             "import",
             put == 0,

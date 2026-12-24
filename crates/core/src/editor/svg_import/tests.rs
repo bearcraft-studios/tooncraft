@@ -87,14 +87,42 @@ fn svg_files_are_told_by_their_ending_or_their_start() {
 #[test]
 fn an_image_sequence_takes_svg_files_a_frame_each() {
     let mut e = editor();
-    let mut files = vec![
-        ("f2.svg".to_owned(), SequenceFile::Svg(STAR.as_bytes().to_vec())),
-        ("f1.svg".to_owned(), SequenceFile::Svg(STAR.as_bytes().to_vec())),
-        ("f3.svg".to_owned(), SequenceFile::Svg(b"broken".to_vec())),
+    let files = vec![
+        ("f2.svg".to_owned(), SequenceFile::Svg(STAR.as_bytes().to_vec().into())),
+        ("f1.svg".to_owned(), SequenceFile::Svg(STAR.as_bytes().to_vec().into())),
+        ("f3.svg".to_owned(), SequenceFile::Svg(b"broken".to_vec().into())),
     ];
-    assert_eq!(e.import_image_sequence(&mut files), 2);
+    assert_eq!(e.import_image_sequence(files), 2);
     let row = &e.clip().unwrap().layers[e.selected_layer()];
     assert_eq!(row.name, "Image Sequence");
     let firsts: Vec<(u32, String)> = row.drawings.iter().map(|d| (d.start, d.layers[0].name.clone())).collect();
     assert_eq!(firsts, [(1, "f1".to_owned()), (2, "f2".to_owned())]);
+}
+
+/// Layers made ahead go in as those made on the spot do, with ids of the project's own; made for
+/// another place (the camera moved meanwhile), they are made again for this one.
+#[test]
+fn layers_made_ahead_go_in_as_those_made_on_the_spot() {
+    let mut direct = editor();
+    assert!(direct.import_svg("Star.svg", STAR.as_bytes()).is_ok());
+    let place = direct.svg_place().unwrap();
+    let elsewhere = SvgPlace { target: [0.0, 0.0, 10.0, 10.0], ..place };
+    for (made_for, builds) in [(place, 0), (elsewhere, 1), (SvgPlace { size: (20, 10), ..place }, 1)] {
+        let file = SvgFile::made("Star.svg", STAR.as_bytes().to_vec(), made_for, &mut |_| true).unwrap();
+        let mut e = editor();
+        BUILT.with(|b| b.set(0));
+        assert!(e.import_svg_file("Star.svg", file).is_ok());
+        assert_eq!(BUILT.with(std::cell::Cell::get), builds);
+        assert_eq!(names(&e), names(&direct));
+        let (a, b) = (e.current_drawing().unwrap(), direct.current_drawing().unwrap());
+        assert!(a.layers.iter().zip(&b.layers).all(|(a, b)| a.pixels == b.pixels && a.transform == b.transform));
+        let mut ids: Vec<u64> = e.project.drawing_layers().map(|l| l.id).collect();
+        let all = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), all);
+        assert!(e.project.new_id() > ids.last().copied().unwrap());
+    }
+    // called off on the way
+    assert!(SvgFile::made("Star.svg", STAR.as_bytes().to_vec(), place, &mut |f| f == 0.0).is_none());
 }
