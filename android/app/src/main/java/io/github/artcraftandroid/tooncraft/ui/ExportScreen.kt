@@ -594,8 +594,8 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
             var dragging by remember { mutableStateOf(false) }
             Box(rowModifier) {
                 val ink = k.label.faded(on)
-                val (size, weight) = if (kind.title) 16f to FontWeight.SemiBold else 14f to FontWeight.Medium
-                NameAndValue(row.label, kind.text, 14f, ink, ink, Modifier.padding(horizontal = inset.dp), size, weight, nameSizes.slider, nameBox = 46f, valueBox = 42.5f)
+                val (nameSize, weight) = if (kind.title) 16f to FontWeight.SemiBold else 14f to FontWeight.Medium
+                NameAndValue(row.label, kind.text, 14f, ink, ink, Modifier.padding(horizontal = inset.dp), nameSize, weight, nameSizes.slider, nameBox = 46f, valueBox = 42.5f)
                 Canvas(
                     Modifier.fillMaxSize().pointerInput(on) {
                         if (!on) return@pointerInput

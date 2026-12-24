@@ -1364,7 +1364,10 @@ impl ProjectLibrary {
     pub fn show_renamed(&self, id: String, name: String) {
         let name = name.trim();
         if !name.is_empty() {
-            self.inner.lock().naming.insert(id, name.to_owned());
+            let mut st = self.inner.lock();
+            // (named while a rename before it ended: by the id it has now, as the rename goes by)
+            let id = st.now_at(&id);
+            st.naming.insert(id, name.to_owned());
         }
     }
 
@@ -1625,14 +1628,17 @@ impl ProjectLibrary {
     fn after_renames(&self, id: &str) -> String {
         let mut st = self.inner.lock();
         let until = std::time::Instant::now() + RENAME_WAIT;
-        let within = |n: &String| id.is_empty() || followed(n, id, "").is_some();
-        while st.naming.keys().any(within) {
+        loop {
+            // (one renamed again before the rename before it was over waits under the id that gave it)
+            let now = st.now_at(id);
+            if !st.naming.keys().any(|n| id.is_empty() || followed(n, &now, "").is_some()) {
+                return now;
+            }
             if self.renamed.wait_until(&mut st, until).timed_out() {
                 log::warn!("a rename goes on for long: not waited for");
-                break;
+                return st.now_at(id);
             }
         }
-        st.now_at(id)
     }
 
     /// [`ProjectLibrary::rename`]'s work on item `id`: its id under `name`, at which it lies then.
@@ -2543,9 +2549,14 @@ mod tests {
         assert_eq!(projfile::peek_path(&dir.0.join("March.tsproj")).unwrap().name, "March");
         // opened by the tap: the one open last, under the name it has now
         assert_eq!(l.inner.lock().settings.last.as_deref(), Some("March.tsproj"));
+        // named again by the id it had, its field open since before: nothing is left waiting for it
+        l.show_renamed(id.clone(), "April".into());
+        assert!(names(&l).contains(&"April".to_owned()));
+        assert_eq!(l.rename(id.clone(), "April".into()).unwrap(), "April.tsproj");
+        assert!(l.inner.lock().naming.is_empty());
         // deleted by the id it had: that is the one it means
         l.delete_items(vec![id]).unwrap();
-        assert!(!dir.0.join("March.tsproj").exists());
+        assert!(!dir.0.join("April.tsproj").exists());
         assert!(!dir.0.join(".Walk.tsproj.renaming").exists());
     }
 
