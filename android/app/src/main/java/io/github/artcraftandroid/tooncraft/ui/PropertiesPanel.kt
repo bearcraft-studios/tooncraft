@@ -564,14 +564,14 @@ private fun BoneHierarchyPage(s: Session, vm: CanvasViewModel, left: Float, top:
             val held = view?.takeIf { it.index.toInt() == i }
             if (held != null && !held.inPlace) return@forEachIndexed
             key(r.bone) {
-                MovedRow(left, y, width, z.panelRow, held?.scale ?: 1f, 1f) { BoneRow(r, indentOf(r)) }
+                MovedRow(left, y, width, z.panelRow, held?.scale ?: 1f, 1f) { BoneRow(r, indentOf(r), width) }
             }
         }
     }
     view?.preview?.let { p ->
         val r = rows.getOrNull(view.index.toInt()) ?: return@let
         val k = (p.width / width).coerceIn(0.001f, 1f)
-        MovedRow(left + p.x - width / 2f, listTop + p.y - ls - p.height / k / 2f, width, p.height / k, k, p.alpha) { BoneRow(r, indentOf(r)) }
+        MovedRow(left + p.x - width / 2f, listTop + p.y - ls - p.height / k / 2f, width, p.height / k, k, p.alpha) { BoneRow(r, indentOf(r), width) }
     }
 }
 
@@ -607,7 +607,8 @@ private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: 
     }
     val y0 = top + head
     val fg = rgb(t.foreground)
-    At(left + 16f, y0 + 16f, width - 32f - 120f, 20f) {
+    // (as wide as Reset's letters leave it, not its whole box)
+    At(left + 16f, y0 + 16f, width - 32f - 60f, 20f) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Bone Bindings", 20f, fg, semibold = true) }
     }
     // Reset: 120 × 50, its label at its right, centred on the title's line
@@ -632,7 +633,7 @@ private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: 
         return
     }
     At(left + 16f, titleBottom + 12f, width - 32f, 24f) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(bone, 20f, fg, semibold = true) }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(bone, 20f, fg, semibold = true, shorten = true) }
     }
     val listTop = titleBottom + 12f + 24f + 16f
     val deepest = page.rows.maxOfOrNull { it.depth } ?: 0u
@@ -648,15 +649,19 @@ private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: 
             val y = listTop + i * z.panelRow - shown
             if (y >= listTop + visible || y + z.panelRow <= listTop) return@forEachIndexed
             key(r.id) {
-                At(left, y, width, z.panelRow) { BindingRow(s, vm, r, listIndent(r.depth, deepest, width)) }
+                At(left, y, width, z.panelRow) { BindingRow(s, vm, r, listIndent(r.depth, deepest, width), width) }
             }
         }
     }
 }
 
-/** A row of the Bone Bindings page, inside a box the row's size, its ground starting [indent] in. */
+/**
+ * A row of the Bone Bindings page, [width] wide, inside a box the row's size, its ground starting
+ * [indent] in. Its pieces are laid from the row's left in a box of their own: the box round it
+ * would put each in its middle, the thumbnail over the name.
+ */
 @Composable
-private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, indent: Float) {
+private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, indent: Float, width: Float) = Box(Modifier.fillMaxSize()) {
     val t = Look.theme
     val z = Look.sizes
     val ground = when (r.state) {
@@ -706,19 +711,22 @@ private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, inden
         }
     }
     val nameX = if (version != null) indent + z.layerNameX + shift else indent + z.disclosureX + shift + 8f
-    At(nameX, 0f, 260f, z.panelRow) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.name, 15f, ink) }
+    At(nameX, 0f, (width - nameX - ROW_END).coerceAtLeast(0f), z.panelRow) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.name, 15f, ink, shorten = true) }
     }
 }
+
+/** How far before a page's right edge its rows' names end. */
+private const val ROW_END = 8f
 
 /** The Bone Bindings page's thumbnails, by layer and version (kept small: the last page's). */
 private val bindingThumbs = object : LinkedHashMap<Pair<ULong, ULong>, ImageBitmap?>(16, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<ULong, ULong>, ImageBitmap?>?) = size > 64
 }
 
-/** A row of the Bone Hierarchy page, inside a box the row's size, its ground starting [indent] in. */
+/** A row of the Bone Hierarchy page, [width] wide, inside a box the row's size, its ground starting [indent] in. */
 @Composable
-private fun BoneRow(r: BoneHierarchyRow, indent: Float) {
+private fun BoneRow(r: BoneHierarchyRow, indent: Float, width: Float) {
     val t = Look.theme
     val z = Look.sizes
     val ground = if (r.selected) t.rowSelected else t.row
@@ -727,8 +735,8 @@ private fun BoneRow(r: BoneHierarchyRow, indent: Float) {
     Canvas(Modifier.offset((indent + 31.5f - 19f).dp, (z.panelRow / 2f - 3.5f - 19f).dp).size(38.dp)) {
         drawIcon(Icon.HIERARCHY_ARROW, ink, rgb(ground))
     }
-    At(indent + 68.5f, 0f, 200f, z.panelRow) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.name, 15f, ink) }
+    At(indent + 68.5f, 0f, (width - indent - 68.5f - ROW_END).coerceAtLeast(0f), z.panelRow) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.name, 15f, ink, shorten = true) }
     }
 }
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -409,7 +410,8 @@ fun PluginPanelView(vm: CanvasViewModel, w: Float, h: Float) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(Modifier.weight(1f)) { Words(row.label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
-                            Words(row.options.getOrElse(row.chosen.toInt()) { "" }, 14f, rgb(t.accent1))
+                            // a long name (a bone's, a layer's) on one line, leaving the label its room
+                            Box(Modifier.widthIn(max = 190.dp)) { Label(row.options.getOrElse(row.chosen.toInt()) { "" }, 14f, rgb(t.accent1), shorten = true) }
                         }
                         is PanelRow.Button -> ButtonRow(row.label) { touch(1f) }
                         is PanelRow.Colours -> Row(Modifier.fillMaxWidth().height(47.dp).padding(horizontal = 11.25.dp), verticalAlignment = Alignment.CenterVertically) {

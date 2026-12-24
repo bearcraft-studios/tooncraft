@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.Text
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.core.ChromeSizes
@@ -320,10 +322,14 @@ fun IconButton(
     }
 }
 
-/** A label in the bars' look. */
+/**
+ * A label in the bars' look, one line, its middle on its box's: a box lower than the line (a title's,
+ * as tall as its letters are said to be) cuts nothing off it. [overflow]: kept on one line past its
+ * box, centred on it, rather than broken at a space; [shorten]: ended with an ellipsis where its box
+ * ends instead (a name somebody gave).
+ */
 @Composable
-fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false, overflow: Boolean = false) {
-    // [overflow]: kept on one line past its box, centred on it, rather than broken at a space
+fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false, overflow: Boolean = false, shorten: Boolean = false) {
     Text(
         text,
         color = colour,
@@ -331,8 +337,9 @@ fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false, o
         fontFamily = Look.family,
         fontWeight = if (semibold) FontWeight.SemiBold else FontWeight.Normal,
         maxLines = 1,
-        softWrap = !overflow,
-        modifier = if (overflow) Modifier.wrapContentWidth(unbounded = true) else Modifier,
+        softWrap = !overflow && !shorten,
+        overflow = if (shorten) TextOverflow.Ellipsis else TextOverflow.Clip,
+        modifier = (if (overflow) Modifier.wrapContentWidth(unbounded = true) else Modifier).wrapContentHeight(unbounded = true),
     )
 }
 

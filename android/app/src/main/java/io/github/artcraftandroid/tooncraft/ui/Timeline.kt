@@ -658,7 +658,8 @@ private fun RowCell(
         shift += z.layerThumb + 6f
     }
     Box(
-        Modifier.size(z.layerColumn.dp, z.timelineRow.dp).padding(start = (14f + shift).dp),
+        // (the name ends before the row's eye)
+        Modifier.size(z.layerColumn.dp, z.timelineRow.dp).padding(start = (14f + shift).dp, end = (z.layerColumn - z.rowEyeX).dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         if (live && renamingRow != null && renamingRow.first == index.toInt()) {
@@ -681,7 +682,7 @@ private fun RowCell(
             )
             androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
         } else {
-            Label(row?.name ?: tl.paperName, 15f, ink)
+            Label(row?.name ?: tl.paperName, 15f, ink, shorten = true)
         }
     }
     val visible = row?.visible ?: tl.backgroundVisible

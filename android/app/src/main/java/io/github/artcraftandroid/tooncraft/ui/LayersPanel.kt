@@ -315,7 +315,7 @@ private fun LayerRow(
             )
             LaunchedEffect(Unit) { focus.requestFocus() }
         } else {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, ink) }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, ink, shorten = true) }
         }
     }
     RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.alphaLock, layer.fillReference, layer.guide, z.layerEyeX, layer.visible, ground)
