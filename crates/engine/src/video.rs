@@ -175,7 +175,7 @@ impl Video {
     /// As [`Video::picture_at`], for a frame drawn ahead of the one shown (see
     /// [`FrameSource::ready`]).
     pub fn picture_ready_at(&self, frame: u32, canvas: (u32, u32)) -> (Raster, bool) {
-        self.filled_from(frame, canvas, FrameSource::ready)
+        self.filled_from(frame, canvas, |source, index| source.ready(index))
     }
 
     fn filled_from(

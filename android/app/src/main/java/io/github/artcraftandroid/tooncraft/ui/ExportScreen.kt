@@ -450,16 +450,46 @@ private fun saveToGallery(resolver: ContentResolver, file: File, result: ExportR
         put(MediaStore.MediaColumns.RELATIVE_PATH, exportGalleryFolder(result))
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
-    val uri = resolver.insert(place, values) ?: error("the gallery didn't take it")
+    val stamp = nameStamp()
+    val uri = underAFreeName(file.name, stamp) { name ->
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        resolver.insert(place, values)
+    } ?: error("the gallery didn't take it")
     try {
         val out = resolver.openOutputStream(uri, "w") ?: error("the gallery can't be written")
         out.use { o -> file.inputStream().use { exportCheckCopied(file.length().toULong(), it.copyTo(o).toULong()) } }
-        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        underAFreeName(file.name, stamp) { name ->
+            val show = ContentValues().apply {
+                if (name != file.name) put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, show, null, null)
+        }
     } catch (e: Exception) {
         resolver.delete(uri, null, null)
         throw e
     }
 }
+
+/**
+ * [attempt] with [name], and if the media store has no place left for it with [name] dated: from the
+ * 33rd file of one name on (every "Untitled.mp4"), it refuses to number another.
+ */
+internal fun <T> underAFreeName(name: String, stamp: String, attempt: (String) -> T): T = try {
+    attempt(name)
+} catch (_: IllegalStateException) {
+    attempt(datedName(name, stamp))
+}
+
+/** [name] with [stamp] before its extension. */
+internal fun datedName(name: String, stamp: String): String {
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    return "${name.substring(0, dot)} $stamp${name.substring(dot)}"
+}
+
+/** Now as a file name takes it: "2026-01-31 09.05.00". */
+internal fun nameStamp(): String =
+    java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss", java.util.Locale.ROOT))
 
 /** A failed export or save in words: the core's, with the free space ([free] bytes) when it is short. */
 internal fun failureText(e: Throwable, free: Long): String =

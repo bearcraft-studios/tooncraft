@@ -7853,12 +7853,12 @@ mod tests {
         let at = e.view().to_screen().apply(Vec2::new(50.0, 50.0));
         tooncraft_engine::memory::refuse_over_here(Some(1000));
         for tool in [Tool::Brush, Tool::Eraser, Tool::Fill, Tool::Pointer] {
-            e.set_tool(tool);
+            e.pick_tool(tool);
             e.notice = None;
             assert!(!e.stroke_begin(at, 1.0), "{tool:?}");
             assert_eq!(e.notice.as_deref(), Some(MEMORY_SHORT), "{tool:?}");
         }
-        e.set_tool(Tool::Brush);
+        e.pick_tool(Tool::Brush);
         e.flip_layer(true);
         tooncraft_engine::memory::refuse_over_here(None);
         assert_eq!(e.history.len(), steps);

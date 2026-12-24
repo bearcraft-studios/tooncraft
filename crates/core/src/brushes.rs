@@ -441,6 +441,7 @@ pub(crate) fn earlier_collections() -> Vec<Collection> {
 /// 1), each collection's file and each brush's.
 #[cfg(test)]
 pub(crate) fn keep_as_earlier(dir: &Path, collections: &[Collection]) {
+    use tooncraft_engine::brush::file;
     std::fs::create_dir_all(dir).unwrap();
     let ids: Vec<&str> = collections.iter().map(|c| c.id.as_str()).collect();
     write_json(dir, "library.json", &serde_json::json!({"v": 1, "collections": ids})).unwrap();

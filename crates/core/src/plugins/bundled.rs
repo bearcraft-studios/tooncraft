@@ -770,7 +770,10 @@ mod tests {
             clip.layers[0].drawings.truncate(1);
             let holder = match on {
                 Skeleton::LayerGroup => (&mut character.effects, character.id),
-                Skeleton::Row => (&mut clip.layers[0].effects, clip.layers[0].id),
+                Skeleton::Row => {
+                    let row = &mut clip.layers[0];
+                    (&mut row.effects, row.id)
+                }
                 Skeleton::RowGroup => (&mut rows.effects, rows.id),
             };
             holder.0.push(fx);

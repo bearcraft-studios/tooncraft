@@ -65,7 +65,12 @@ fn every_change_of_a_message_waits_for_the_pen() {
     assert!(plugin.join().unwrap() >= Duration::from_millis(150), "the wait isn't counted against its time");
     assert_eq!(steps(), before + 3);
     let strokes = |app: &ToonApp| {
-        app.read_pixels(layer, Area { x: 140, y: 140, w: 70, h: 60 }).unwrap().chunks_exact(4).any(|p| p[3] > 0)
+        app.read_pixels(layer, Area { x: 140, y: 140, w: 70, h: 60 })
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] > 0)
     };
     let now = || (red(&app, layer, 0), strokes(&app), red(&app, layer, 1));
     assert_eq!(now(), (true, true, true));

@@ -303,7 +303,7 @@ mod tests {
                     let r = raster_of(&planes(w, h, c, mixed, 0, false)).unwrap();
                     assert_eq!((r.width(), r.height()), (w as u32, h as u32));
                     for (x, y) in [(0, 0), (w - 1, h - 1), (w / 2, h / 3), (w / 3, h - 1)] {
-                        let got = r.pixel(x as i32, y as i32);
+                        let got = r.pixel(x as u32, y as u32);
                         assert!(near(got, painted(x, y)) && got[3] == 255, "{c:?} {w} x {h} at {x}, {y}: {got:?}");
                     }
                 }
@@ -320,10 +320,10 @@ mod tests {
             assert_eq!((r.width() as usize, r.height() as usize), (uw, uh));
             // the top left corner goes to the top right, the bottom right, the bottom left
             let to = [(0, 0), (uw - 1, 0), (uw - 1, uh - 1), (0, uh - 1)][turns as usize];
-            assert!(near(r.pixel(to.0 as i32, to.1 as i32), painted(0, 0)), "{turns} turns");
+            assert!(near(r.pixel(to.0 as u32, to.1 as u32), painted(0, 0)), "{turns} turns");
             // and the pixel ten to the right of it follows the turn
             let on = [(10, 0), (uw - 1, 10), (uw - 11, uh - 1), (0, uh - 11)][turns as usize];
-            assert!(near(r.pixel(on.0 as i32, on.1 as i32), painted(10, 0)), "{turns} turns");
+            assert!(near(r.pixel(on.0 as u32, on.1 as u32), painted(10, 0)), "{turns} turns");
         }
     }
 
