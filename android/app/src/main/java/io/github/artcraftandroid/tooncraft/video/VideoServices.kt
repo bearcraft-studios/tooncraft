@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.os.SystemClock
 import io.github.artcraftandroid.tooncraft.RunLog
 import io.github.artcraftandroid.tooncraft.audio.SoundServices
+import io.github.artcraftandroid.tooncraft.audio.decodedOrNone
 import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.PictureLayout
 import io.github.artcraftandroid.tooncraft.core.SoundSamples
@@ -29,8 +30,10 @@ import java.nio.ByteBuffer
  * there, a second or more far from one: a video played with it stood still. It gives the pictures
  * where a movie can't be read on (HDR, no decoder to be had, one that fails), and one of each movie
  * to compare: a movie read on shows as the system shows it, or isn't read on.
+ *
+ * [decodeSound] reads a file's sound (a test's own, in a test).
  */
-class VideoServices : VideoDecoder {
+class VideoServices(private val decodeSound: (String) -> SoundSamples = SoundServices::decodeFile) : VideoDecoder {
     private val open = LinkedHashMap<String, MediaMetadataRetriever>()
     private val readers = HashMap<String, MovieReader>()
 
@@ -191,11 +194,10 @@ class VideoServices : VideoDecoder {
         null
     }
 
-    override fun sound(path: String): SoundSamples? = try {
-        SoundServices.decodeFile(path)
-    } catch (e: Exception) {
-        null
-    }
+    // (a sound too long to decode within the memory the app may take is none, as one that can't be read)
+    override fun sound(path: String): SoundSamples? = decodedOrNone(
+        tooBig = { io.github.artcraftandroid.tooncraft.RunLog.failed("decoding a sound too long for the app's memory", it, io.github.artcraftandroid.tooncraft.core.LogLevel.WARNING) },
+    ) { decodeSound(path) }
 
     @Synchronized
     override fun close(path: String) {
