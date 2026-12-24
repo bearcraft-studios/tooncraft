@@ -318,26 +318,128 @@ mod system {
     pub struct Reader {
         pub path: String,
         facts: VideoFacts,
+        on: super::piped::ReadOn,
     }
 
     impl Reader {
         pub fn open(path: &str) -> Option<Reader> {
-            Some(Reader { path: path.to_owned(), facts: probe(Path::new(path))? })
+            let facts = probe(Path::new(path))?;
+            let on = super::piped::ReadOn::new(path, (facts.width, facts.height), facts.fps);
+            Some(Reader { path: path.to_owned(), facts, on })
         }
 
+        /// The picture showing `seconds` in: read on from the last one when it is a little ahead,
+        /// else (or where that gives none) sought.
         pub fn picture(&mut self, seconds: f64) -> Option<VideoPicture> {
-            let out = Command::new("ffmpeg")
-                .args(["-v", "error", "-ss", &format!("{:.6}", seconds.max(0.0)), "-i", &self.path])
-                .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-                .output()
+            let (width, height) = (self.facts.width, self.facts.height);
+            let pixels =
+                self.on.picture(seconds).or_else(|| super::piped::sought(&self.path, (width, height), seconds))?;
+            Some(VideoPicture { width, height, pixels, layout: Default::default() })
+        }
+    }
+}
+
+/// Pictures through ffmpeg (where the system has no decoder of its own).
+#[cfg(any(not(windows), test))]
+mod piped {
+    use std::io::Read;
+    use std::process::{Child, Command, Stdio};
+
+    /// The bytes of a picture `size`, straight RGBA.
+    fn bytes_of((w, h): (u32, u32)) -> usize {
+        w as usize * h as usize * 4
+    }
+
+    /// The picture showing `seconds` into the movie at `path`, by an ffmpeg of its own.
+    pub fn sought(path: &str, size: (u32, u32), seconds: f64) -> Option<Vec<u8>> {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", &format!("{:.6}", seconds.max(0.0)), "-i", path])
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            .output()
+            .ok()?;
+        (out.status.success() && out.stdout.len() == bytes_of(size)).then_some(out.stdout)
+    }
+
+    /// An ffmpeg giving a movie's pictures one after the other from a time on, stopped once dropped.
+    /// (One started for each picture, going back to the key picture before it, took longer than the
+    /// picture shows.)
+    pub struct ReadOn {
+        path: String,
+        size: (u32, u32),
+        fps: f64,
+        running: Option<Running>,
+        /// How many were started.
+        pub started: u32,
+    }
+
+    struct Running {
+        child: Child,
+        /// The time its first picture shows, and how many were read.
+        from: f64,
+        read: u64,
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The most pictures read past to come to a later one.
+    const PAST_MOST: u64 = 24;
+
+    impl ReadOn {
+        pub fn new(path: &str, size: (u32, u32), fps: f64) -> ReadOn {
+            let fps = if fps.is_finite() && fps > 0.0 { fps } else { 30.0 };
+            ReadOn { path: path.to_owned(), size, fps, running: None, started: 0 }
+        }
+
+        fn start(&mut self, seconds: f64) -> Option<()> {
+            // (at an even rate whatever the movie's times: its pictures are counted from here on)
+            let child = Command::new("ffmpeg")
+                .args(["-v", "error", "-ss", &format!("{seconds:.6}"), "-i", &self.path])
+                .args(["-an", "-sn", "-vf", &format!("fps={:.6}:start_time=0:round=near", self.fps)])
+                .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
                 .ok()?;
-            let (w, h) = (self.facts.width, self.facts.height);
-            (out.status.success() && out.stdout.len() == w as usize * h as usize * 4).then_some(VideoPicture {
-                width: w,
-                height: h,
-                pixels: out.stdout,
-                layout: Default::default(),
-            })
+            self.started += 1;
+            self.running = Some(Running { child, from: seconds, read: 0 });
+            Some(())
+        }
+
+        /// The picture showing `seconds` in; none past the last, or where ffmpeg gives none.
+        pub fn picture(&mut self, seconds: f64) -> Option<Vec<u8>> {
+            let seconds = seconds.max(0.0);
+            // which of the pictures of the one running it is, counted from its first
+            let nth = |r: &Running| {
+                let n = ((seconds - r.from) * self.fps).round();
+                (n >= r.read as f64 && n < (r.read + PAST_MOST) as f64).then_some(n as u64)
+            };
+            let nth = match self.running.as_ref().and_then(nth) {
+                Some(n) => n,
+                None => {
+                    self.running = None;
+                    self.start(seconds)?;
+                    0
+                }
+            };
+            let got = self.running.as_mut().and_then(|r| {
+                let out = r.child.stdout.as_mut()?;
+                let mut picture = vec![0u8; bytes_of(self.size)];
+                while r.read <= nth {
+                    out.read_exact(&mut picture).ok()?;
+                    r.read += 1;
+                }
+                Some(picture)
+            });
+            if got.is_none() {
+                self.running = None;
+            }
+            got
         }
     }
 }
@@ -447,6 +549,40 @@ mod tests {
             let p = reader.picture(seconds);
             assert_eq!(p.map(|p| (p.width, p.height)), Some((160, 90)), "{seconds} s in");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A movie played through ffmpeg, its pictures one after the other: one ffmpeg gives them all, as
+    /// one of its own for each would (nothing to check where there is no ffmpeg).
+    #[test]
+    fn pictures_one_after_the_other_come_from_one_ffmpeg() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-decode-on-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("movie.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=24:duration=3"])
+            .args(["-c:v", "libx264", "-g", "72", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            return;
+        }
+        let path = path.to_string_lossy().into_owned();
+        let size = (160, 90);
+        let mut on = super::piped::ReadOn::new(&path, size, 24.0);
+        for i in 0..40 {
+            assert!(on.picture(f64::from(i) / 24.0).is_some(), "{i}");
+        }
+        assert_eq!(on.started, 1);
+        // a few on, back, and past the end: the same pictures as sought
+        for i in [45u32, 46, 10, 11, 71] {
+            let seconds = f64::from(i) / 24.0;
+            assert!(on.picture(seconds) == super::piped::sought(&path, size, seconds), "{i}");
+        }
+        assert_eq!(on.started, 3);
+        assert!(on.picture(4.0).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
