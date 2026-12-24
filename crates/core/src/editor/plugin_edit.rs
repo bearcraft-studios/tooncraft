@@ -400,6 +400,20 @@ mod tests {
         assert_eq!(e.undo_steps(), steps);
     }
 
+    /// A plugin's message still under way as another project opens: no undo of the project opened
+    /// brings the one left back in its place.
+    #[test]
+    fn a_plugins_message_under_way_as_another_project_opens_is_no_step_back_to_the_one_left() {
+        let mut e = Editor::new(Project::new("left", 64, 48, 24));
+        e.begin_plugin_step();
+        assert!(e.add_drawing_layer());
+        e.open(Project::new("opened", 32, 24, 24), &tooncraft_engine::projfile::EditState::default());
+        assert!(e.add_drawing_layer());
+        e.end_plugin_step("jane.test");
+        while e.undo() {}
+        assert_eq!((e.project.width, e.project.height), (32, 24));
+    }
+
     #[test]
     fn a_locked_layer_or_row_refuses_a_plugins_pixels() {
         let mut e = Editor::new(Project::new("t", 64, 48, 24));

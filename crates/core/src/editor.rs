@@ -5709,6 +5709,9 @@ impl Editor {
         self.retime = None;
         self.merging = None;
         self.merge_pasted = None;
+        // a plugin's message still under way began in the project left: what it kept of that one
+        // is no step of this one's (undone, it would put the project left in this one's place)
+        self.plugin_step = None;
         self.player.pause();
         self.history = History::new(UNDO_STEPS);
         // what was copied takes along what it needs of the project it leaves
