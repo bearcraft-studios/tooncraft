@@ -184,18 +184,24 @@ impl Editor {
             shape,
             tool: self.tool,
             at: (self.scene, self.open_symbol(), self.layer, self.frame),
+            layer: self.shape_layer(),
             editing,
             grab: None,
         });
         self.changed();
     }
 
+    /// The drawing layer a stroke goes on now: the selected one.
+    fn shape_layer(&self) -> Option<tooncraft_engine::project::Id> {
+        self.current_drawing()?.layers.get(self.selected_drawing_layer()).map(|l| l.id)
+    }
+
     /// The shape kept for Edit Shape, while nothing has changed since it was laid: the same tool
-    /// in hand, on the same row and frame of the same clip.
+    /// in hand, on the same layer, row and frame of the same clip (its handles take the stroke
+    /// back and lay it again on the layer selected: on another one it would change layers).
     fn kept_shape(&self) -> Option<&ShapeEdit> {
-        self.shape_edit
-            .as_ref()
-            .filter(|k| k.tool == self.tool && k.at == (self.scene, self.open_symbol(), self.layer, self.frame))
+        let at = (self.scene, self.open_symbol(), self.layer, self.frame);
+        self.shape_edit.as_ref().filter(|k| k.tool == self.tool && k.at == at && k.layer == self.shape_layer())
     }
 
     /// The brush's (or eraser's) top bar's Edit Shape button: shown after a stroke Shape Assist
@@ -263,6 +269,8 @@ impl Editor {
             return false;
         }
         kept.grab = Some(k);
+        // (laid again on a layer the stroke itself makes, it is that layer's from now on)
+        kept.layer = self.shape_layer();
         self.shaping = Some(Shaping { inputs: Vec::new(), shape: Some(kept.shape.clone()), dirty: true, round: false });
         self.shape_edit = Some(kept);
         self.shape_flush();
@@ -297,12 +305,14 @@ impl Editor {
 pub const SHAPE_HANDLE_REACH: f32 = 22.0;
 
 /// A shape kept for Edit Shape: the shape, the tool that laid it, where (the scene, the symbol
-/// clip open, the row, the frame), whether it is being edited and the handle held.
+/// clip open, the row, the frame; the drawing layer), whether it is being edited and the handle
+/// held.
 #[derive(Clone, Debug)]
 pub(crate) struct ShapeEdit {
     shape: Shape,
     tool: Tool,
     at: (usize, Option<tooncraft_engine::project::Id>, usize, u32),
+    layer: Option<tooncraft_engine::project::Id>,
     editing: bool,
     grab: Option<usize>,
 }
@@ -451,6 +461,28 @@ mod tests {
         send(&mut e, &mut touches, 3, Phase::Up, 120.0, 80.0, 3.1);
         assert_eq!(e.edit_shape_button(), None);
         assert!(inked(&e, 178, 20), "the shape stays as it was");
+    }
+
+    #[test]
+    fn edit_shape_leaves_the_bar_while_another_layer_of_the_drawing_is_selected() {
+        let mut e = editor();
+        let mut touches = Touches::default();
+        // a second layer over the first, and the shape drawn on the first
+        assert!(e.add_drawing_layer());
+        let added = e.selected_drawing_layer();
+        let drawn = 1 - added;
+        e.select_drawing_layer(drawn);
+        let last = drag(&mut e, &mut touches, &wobbly(80), 0.0);
+        assert!(e.shape_assist_tick(e.shape_assist_due().unwrap()));
+        send(&mut e, &mut touches, 1, Phase::Up, 180.0, 20.0, last + 0.7);
+        assert_eq!(e.edit_shape_button(), Some(false));
+        // the other layer selected: no button (its handles would lay the shape again on that layer)
+        e.select_drawing_layer(added);
+        assert_eq!(e.edit_shape_button(), None);
+        assert!(!e.tap_edit_shape());
+        // back on the shape's own layer it shows again
+        e.select_drawing_layer(drawn);
+        assert_eq!(e.edit_shape_button(), Some(false));
     }
 
     /// A tablet's screen of 2.125 pixels a unit, its canvas turned and zoomed: the handles are told
