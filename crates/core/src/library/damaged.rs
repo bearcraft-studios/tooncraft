@@ -75,19 +75,18 @@ pub fn damaged_popover_place(width: f32, height: f32) -> DamagedPlace {
     DamagedPlace { card: Bounds { x: (width - WIDTH) / 2.0, y: (height - h) / 2.0, width: WIDTH, height: h } }
 }
 
-/// The file in project `uuid`'s folder of backups (in `backups`) written last, if there is one.
+/// The file in project `uuid`'s folders of backups (in `backups`) written last, if there is one.
+/// A project renamed between two backups has a folder under each name (the folder is named after
+/// the project): the newest file of them all, whichever folder the system lists first.
 fn latest_backup(backups: &Path, uuid: &str) -> Option<PathBuf> {
     let ending = format!("({uuid})");
-    let folder = std::fs::read_dir(backups)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .find(|e| e.file_name().to_string_lossy().ends_with(&ending))?
-        .path();
     let ext = format!(".{}", projfile::EXTENSION);
-    let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(folder)
+    let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(backups)
         .ok()?
         .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().ends_with(&ending))
+        .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
+        .flat_map(|list| list.filter_map(Result::ok))
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_string_lossy().ends_with(&ext))
         .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now()), e.path()))
         .collect();
@@ -305,6 +304,32 @@ mod tests {
         assert!(matches!(d.library.restore_damaged(id), RestoreOutcome::Opened { .. }));
         assert_eq!(projfile::peek(&std::fs::read(&d.file).unwrap()).unwrap().id, other.project.file.project);
         assert_eq!(std::fs::read(crate::save_guard::damaged_of(&d.file)).unwrap(), b"no project at all");
+    }
+
+    #[test]
+    fn restore_takes_the_newest_backup_of_a_project_renamed_between_backups() {
+        let d = Damaged::new("names");
+        let good = std::fs::read(&d.file).unwrap();
+        let id = "Walk.tsproj".to_owned();
+        let name = |d: &Damaged| projfile::peek(&std::fs::read(&d.file).unwrap()).unwrap().name;
+        // backed up under one name, renamed, backed up again: a folder of backups under each name
+        let under = |n: &str| d.dir.join("Backup").join(format!("{n} ({})", d.uuid));
+        let (first, second) = (under("Azure"), under("Zebra"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("Backup 1.tsproj"), renamed(&good, "Old")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(second.join("Backup 1.tsproj"), renamed(&good, "New")).unwrap();
+        d.damage();
+        assert!(matches!(d.library.restore_damaged(id.clone()), RestoreOutcome::Opened { .. }));
+        assert_eq!(name(&d), "New");
+        // must-fail either here or above, whichever folder the system lists first: the newest
+        // backup now lies in the other one
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(first.join("Backup 2.tsproj"), renamed(&good, "Newest")).unwrap();
+        d.damage();
+        assert!(matches!(d.library.restore_damaged(id), RestoreOutcome::Opened { .. }));
+        assert_eq!(name(&d), "Newest");
     }
 
     #[test]
