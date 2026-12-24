@@ -360,6 +360,11 @@ fun EditorScreen(vm: CanvasViewModel) {
                 val a = forcedFullscreenAlert()
                 Alert(w, h, a.title, a.message, listOf(a.confirm to false)) { tooSmall = false }
             }
+            // leaving (the system's Back) and a save that failed, here too: both show with the bars
+            // below, which fullscreen leaves out, so the editor took strokes while its project was
+            // saved and let go of (they were lost), and saves failed for as long as it lasted unsaid
+            if (vm.leaving) LeavingBox(vm.leavingShown)
+            SaveTroubleAlert(vm, w, h)
             return@BoxWithConstraints
         }
         // the bars
@@ -566,12 +571,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         // leaving waits on the project's save: no input meanwhile, and (a slow save) a notice saying so
         if (vm.leaving) LeavingBox(vm.leavingShown)
         // a save that failed, told once; a leave's offers to leave without saving
-        vm.saveTrouble?.let { t ->
-            Alert(w, h, t.title, t.message, listOf("OK" to false) + listOfNotNull(t.leave?.let { it to true })) { picked ->
-                vm.saveTrouble = null
-                if (picked == 1) vm.leaveUnsaved()
-            }
-        }
+        SaveTroubleAlert(vm, w, h)
         // no GPU device for the canvas, either way, told once
         vm.canvasTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.canvasTrouble = null } }
         // Share Log (the Help card's) couldn't make the log ready
@@ -1348,6 +1348,16 @@ private fun Crumb(s: Session, vm: CanvasViewModel, path: SymbolPath) {
 @Composable
 private fun keyboardComing(units: androidx.compose.ui.unit.Density): Int =
     androidx.compose.foundation.layout.WindowInsets.imeAnimationTarget.getBottom(units)
+
+/** A save of the open project that failed, told once; a leave's offers to leave without saving. Nothing while there is none to tell. */
+@Composable
+private fun SaveTroubleAlert(vm: CanvasViewModel, w: Float, h: Float) {
+    val trouble = vm.saveTrouble ?: return
+    Alert(w, h, trouble.title, trouble.message, listOf("OK" to false) + listOfNotNull(trouble.leave?.let { it to true })) { picked ->
+        vm.saveTrouble = null
+        if (picked == 1) vm.leaveUnsaved()
+    }
+}
 
 /** A notice over the top of the canvas: whole for the core's hold time, then fading over its own
  *  time on the system's ease in and out; [count] tells one notice from the next of the same words. */
