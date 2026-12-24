@@ -524,40 +524,44 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     var leavingShown by mutableStateOf(false)
         private set
 
-    /** Back to the projects screen, once the project is saved and let go of. */
-    fun toProjects() {
-        if (leaving) return
-        leaving = true
-        val notice = io.github.artcraftandroid.tooncraft.core.leavingNotice()
-        val show = Runnable {
-            if (leaving) {
-                leavingShown = true
-                changed()
-            }
-        }
-        main.postDelayed(show, notice.afterMs.toLong())
-        saver.execute {
+    private val leave = Leaving(
+        run = { saver.execute(it) },
+        post = { main.post(it) },
+        later = { main.postDelayed(it, io.github.artcraftandroid.tooncraft.core.leavingNotice().afterMs.toLong()) },
+        tell = { underWay, shown ->
+            leaving = underWay
+            leavingShown = shown
+            changed()
+        },
+    )
+
+    /**
+     * The editor's project saved and let go of, then [then] on the saver's thread and [done] with
+     * what it gave, the projects screen showing; the editor takes no input from here until then.
+     * Never left with changes that couldn't be saved: the editor stays, and its alert offers to
+     * leave without saving.
+     */
+    private fun <T> leaveEditor(then: () -> T, done: (T) -> Unit) = leave.start(
+        close = {
             try {
                 session.closeProject()
-                main.post {
-                    library.closed()
-                    showingProjects = true
-                    changed()
-                }
+                true
             } catch (e: FileException) {
-                // never left with changes that couldn't be saved: the editor stays, and its alert
-                // offers to leave without saving
                 Log.e(TAG, "saving the project", e)
                 saveFailed()
-            } finally {
-                main.post {
-                    main.removeCallbacks(show)
-                    leaving = false
-                    leavingShown = false
-                    changed()
-                }
+                false
             }
-        }
+        },
+        then = then,
+    ) { result ->
+        library.closed()
+        showingProjects = true
+        done(result)
+    }
+
+    /** Back to the projects screen, once the project is saved and let go of. */
+    fun toProjects() {
+        if (!leaving) leaveEditor({}) {}
     }
 
     /**
@@ -776,27 +780,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             changed()
             return
         }
-        val editing = !showingProjects
-        saver.execute {
-            if (editing) {
-                try {
-                    session.closeProject()
-                } catch (e: FileException) {
-                    // never left with changes that couldn't be saved: the editor stays, and why is told
-                    Log.e(TAG, "saving the project", e)
-                    saveFailed()
-                    return@execute
-                }
-            }
-            val files = copyPicked(context, listOf(uri))
-            main.post {
-                if (editing) {
-                    library.closed()
-                    showingProjects = true
-                }
-                if (files.isEmpty()) message = "${displayName(context, uri)} couldn't be imported: it couldn't be read"
-                startImport(files)
-                changed()
+        val copied = { copyPicked(context, listOf(uri)) }
+        val take = { files: List<ImportPath> ->
+            if (files.isEmpty()) message = "${displayName(context, uri)} couldn't be imported: it couldn't be read"
+            startImport(files)
+            changed()
+        }
+        if (!showingProjects) {
+            // (copied while the editor still takes no input: its project is let go of by then, and a
+            // big file takes a while)
+            leaveEditor(copied, take)
+        } else {
+            saver.execute {
+                val files = copied()
+                main.post { take(files) }
             }
         }
     }
