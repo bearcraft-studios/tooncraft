@@ -361,6 +361,8 @@ pub struct Deck {
     anchor: Option<Anchor>,
     /// The play under way (or played out) and where it began on the output.
     clock: Option<PlayClock>,
+    /// The output was set since [`Deck::take_new_output`] last looked.
+    new_output: bool,
 }
 
 impl Default for Deck {
@@ -373,6 +375,7 @@ impl Default for Deck {
             given: 0,
             anchor: None,
             clock: None,
+            new_output: false,
         }
     }
 }
@@ -490,6 +493,12 @@ impl Deck {
         self.given = 0;
         self.anchor = None;
         self.clock = None;
+        self.new_output = true;
+    }
+
+    /// Whether the output is another one since this was last asked.
+    pub(crate) fn take_new_output(&mut self) -> bool {
+        std::mem::take(&mut self.new_output)
     }
 
     /// A start past the end wraps (or stops) as the picture would.
@@ -589,8 +598,13 @@ impl SoundSync {
     /// Starts, stops or scrubs the deck as the editor has moved since last time (`scrub`: Settings'
     /// Play Audio While Scrubbing), at time `now` (the editor's clock). A frame moved while playing
     /// (or the frames playback runs over changed) starts a new run of playback there, and the
-    /// sound again with it.
+    /// sound again with it; so does another output while playing (the one before lost: headphones
+    /// taken out, the system's sound started again), which would play on from where that one
+    /// stopped, behind the picture.
     pub(crate) fn sync(&mut self, editor: &mut crate::editor::Editor, scrub: bool, now: f64) {
+        if self.out.deck.lock().take_new_output() {
+            editor.playback_on_new_output(now);
+        }
         let cue = editor.keep_playback_in_step(now);
         let Some(last) = self.last.replace(cue) else { return };
         let frame_seconds = tooncraft_engine::playback::frame_time(cue.rate);

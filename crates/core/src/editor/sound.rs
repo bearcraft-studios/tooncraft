@@ -139,6 +139,15 @@ impl Editor {
         cue
     }
 
+    /// The sound goes out through another output from time `now`: while playing, a new run from
+    /// the frame shown, for the sound to start there with it.
+    pub(crate) fn playback_on_new_output(&mut self, now: f64) {
+        if self.player.is_playing() && self.play_key.is_some() {
+            let rate = self.rate();
+            self.player.moved(now, self.frame, rate);
+        }
+    }
+
     /// Playback's run and the frames it has stepped in it.
     pub(crate) fn playback_place(&self) -> (u64, u64) {
         (self.player.run(), self.player.steps())

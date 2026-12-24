@@ -516,3 +516,26 @@ fn a_long_sounds_waveform_lies_where_it_is_heard() {
         near(&bars, second);
     }
 }
+
+/// The output lost while playing and another in its place two seconds later (headphones off, the
+/// app back in front): the sound goes on from the frame shown, not from where the lost one stopped.
+#[test]
+fn another_output_while_playing_takes_the_sound_up_where_the_picture_is() {
+    let (mut e, mut sync) = playing_setup();
+    e.play_pause(0.0);
+    sync.sync(&mut e, false, 0.0);
+    // half a second heard, then nothing takes the sound while the picture plays on for two more
+    sync.out.render(22_050);
+    for k in 1..=150 {
+        let t = f64::from(k) / 60.0 + 1e-6;
+        e.tick(t);
+        sync.sync(&mut e, false, t);
+    }
+    let shown = f64::from(e.frame() - 1) / 24.0;
+    assert!(shown > 2.4, "{shown}");
+    sync.out.set_output(44_100, 0.0);
+    sync.sync(&mut e, false, 2.5);
+    let out = sync.out.render(1);
+    let first = from_i16(i16::from_le_bytes([out[0], out[1]]));
+    assert!((said(first) - shown).abs() < 0.01, "sound at {} s, picture at {shown} s", said(first));
+}

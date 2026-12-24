@@ -20,6 +20,25 @@ pub(crate) fn turn_over(st: &crate::State, turn: u64) -> bool {
     st.render_turn != turn
 }
 
+/// How often in a row a render thread that fell over starts again, and what is waited before.
+const STARTS_AGAIN: u32 = 5;
+const START_WAIT: Duration = Duration::from_millis(100);
+
+/// Runs `run`, again after it panicked while its turn isn't `over` ([`STARTS_AGAIN`] times at most).
+pub(crate) fn run_again_if_it_falls_over(over: impl Fn() -> bool, mut run: impl FnMut()) {
+    for again in 0..=STARTS_AGAIN {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut run)).is_ok() || over() {
+            return;
+        }
+        if again == STARTS_AGAIN {
+            log::error!("the canvas's thread fell over {} times: left until the window is made again", again + 1);
+            return;
+        }
+        log::error!("the canvas's thread fell over: started again ({} of {STARTS_AGAIN})", again + 1);
+        std::thread::sleep(START_WAIT);
+    }
+}
+
 /// A render thread, and what tells when it has ended: the sender it holds is let go of as it ends.
 pub(crate) struct RenderThread {
     pub(crate) handle: JoinHandle<()>,
@@ -86,6 +105,25 @@ mod tests {
             std::thread::sleep(work);
         });
         RenderThread { handle, ended }
+    }
+
+    /// A render thread that falls over starts again on the same window, not for ever, and not once
+    /// its window has gone.
+    #[test]
+    fn a_render_thread_that_falls_over_starts_again() {
+        let runs = std::cell::Cell::new(0);
+        let fall_until = |n: u32| {
+            runs.set(runs.get() + 1);
+            if runs.get() < n {
+                std::panic::resume_unwind(Box::new("a frame that fell over"));
+            }
+        };
+        run_again_if_it_falls_over(|| false, || fall_until(3));
+        assert_eq!(runs.take(), 3);
+        run_again_if_it_falls_over(|| false, || fall_until(u32::MAX));
+        assert_eq!(runs.take(), STARTS_AGAIN + 1);
+        run_again_if_it_falls_over(|| true, || fall_until(u32::MAX));
+        assert_eq!(runs.take(), 1);
     }
 
     /// Letting go of the window waits for a thread on a quick frame to end, but no longer than its

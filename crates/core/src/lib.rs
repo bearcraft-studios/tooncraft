@@ -1817,6 +1817,7 @@ impl Session {
         let now = self.shared.now();
         self.with(|st| {
             st.opens += 1;
+            st.media.opened();
             // an import still under way was for the project left
             media_import::call_off(st);
             rasterize_job::call_off(st);
@@ -4134,7 +4135,13 @@ impl Session {
                 .spawn(move || {
                     // (let go of as the thread ends, however it ends)
                     let _ended = tell_ended;
-                    render::run(shared, native, turn);
+                    // (a frame that fell over takes the canvas's thread with it, and the canvas
+                    // stayed blank until the window went: it starts again)
+                    let over = || render_turns::turn_over(&shared.state.lock(), turn);
+                    render_turns::run_again_if_it_falls_over(over, || {
+                        shared.state.lock().drawn = 0;
+                        render::run(Arc::clone(&shared), native.clone(), turn);
+                    });
                 })
                 .map_err(|e| {
                     log::error!("the canvas's render thread couldn't start: {e}");
