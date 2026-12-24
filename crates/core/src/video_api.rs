@@ -2,9 +2,10 @@
 //! Layer › Video), pictures and picture sequences (Add Layer › Image, Image Sequence), and keeping
 //! every video's pictures and its own sound coming from the decoder.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use tooncraft_engine::projfile::Kind;
 
@@ -46,16 +47,36 @@ pub fn image_add_text() -> Vec<String> {
 #[derive(Debug)]
 pub(crate) struct Media {
     pub deck: Arc<VideoDeck>,
-    sounds_asked: HashSet<String>,
+    /// Those asked for in the project open, by their files' names (forgotten as another opens, or
+    /// the same again: its sounds are to be read again).
+    sounds_asked: HashMap<String, Asked>,
 }
+
+/// How reading a sound goes: how often it was tried, and when it is tried again after it failed
+/// (none: being read, read, or given up on).
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    tries: u32,
+    again: Option<Instant>,
+}
+
+/// How often a sound that can't be read is tried (the system's decoder may be taken by another app,
+/// or its service gone for a moment, as the app comes back), and how long between.
+const SOUND_TRIES: u32 = 3;
+const SOUND_AGAIN: Duration = Duration::from_secs(2);
 
 impl Default for Media {
     fn default() -> Media {
-        Media { deck: VideoDeck::new(), sounds_asked: HashSet::new() }
+        Media { deck: VideoDeck::new(), sounds_asked: HashMap::new() }
     }
 }
 
 impl Media {
+    /// Another project opens (or the same one again): every sound it keeps is to be read for it.
+    pub(crate) fn opened(&mut self) {
+        self.sounds_asked.clear();
+    }
+
     /// Gives every video its picture source and starts reading the sounds of videos not yet
     /// read (each once), when there is a decoder.
     pub(crate) fn keep(st: &mut State, shared: &Weak<Shared>) {
@@ -82,21 +103,41 @@ impl Media {
             .collect();
         let of_videos = of_videos.into_iter().map(|(id, key, bytes)| (id, key, MOVIE, bytes));
         for (sound, key, ending, bytes) in of_videos.chain(kept) {
-            if !st.media.sounds_asked.insert(key.clone()) {
-                continue;
-            }
+            let tries = match st.media.sounds_asked.get(&key) {
+                None => 1,
+                Some(a) if a.again.is_some_and(|at| Instant::now() >= at) => a.tries + 1,
+                Some(_) => continue,
+            };
+            st.media.sounds_asked.insert(key.clone(), Asked { tries, again: None });
+            // (a sound's id is its project's own: one read for a project left is no other's)
+            let open = st.opens;
             let (deck, shared) = (deck.clone(), shared.clone());
             let spawned = std::thread::Builder::new().name("video sound".into()).spawn(move || {
-                let Some(samples) = deck.sound_of(&key, ending, &bytes) else {
-                    log::warn!("a project's .{ending} sound couldn't be read: it is silent, without a waveform");
+                // (a decoder that falls over is one that gave nothing)
+                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    deck.sound_of(&key, ending, &bytes).map(|s| s.pcm())
+                }));
+                let Some(s) = shared.upgrade() else { return };
+                let mut st = s.state.lock();
+                if st.opens != open {
+                    return;
+                }
+                let Ok(Some(pcm)) = read else {
+                    let last = tries >= SOUND_TRIES;
+                    log::warn!(
+                        "a project's .{ending} sound couldn't be read (try {tries}): {}",
+                        if last { "it is silent, without a waveform" } else { "tried again" }
+                    );
+                    if let Some(a) = st.media.sounds_asked.get_mut(&key).filter(|_| !last) {
+                        a.again = Some(Instant::now() + SOUND_AGAIN);
+                    }
                     return;
                 };
-                let pcm = samples.pcm();
-                if let Some(s) = shared.upgrade() {
-                    let mut st = s.state.lock();
-                    st.editor.sound_decoded(sound, pcm);
-                    s.wake.notify_all();
+                if tries > 1 {
+                    log::info!("a project's .{ending} sound read at try {tries}");
                 }
+                st.editor.sound_decoded(sound, pcm);
+                s.wake.notify_all();
             });
             if spawned.is_err() {
                 log::warn!("couldn't start reading a video's sound");

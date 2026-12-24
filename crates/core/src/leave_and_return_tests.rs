@@ -309,3 +309,86 @@ fn an_import_under_way_when_its_project_is_left_never_goes_into_the_next() {
     assert_eq!(next, before);
     assert_eq!(second.clips, 1);
 }
+
+/// The system's decoder: a second of sound, 0 of the first `fails` times it is asked.
+struct Sounds {
+    fails: std::sync::Mutex<u32>,
+}
+
+impl crate::video::VideoDecoder for Sounds {
+    fn probe(&self, _path: String) -> Option<crate::video::VideoFacts> {
+        None
+    }
+
+    fn picture(&self, _path: String, _seconds: f64) -> Option<crate::video::VideoPicture> {
+        None
+    }
+
+    fn sound(&self, _path: String) -> Option<crate::SoundSamples> {
+        let mut fails = self.fails.lock().unwrap();
+        if *fails > 0 {
+            *fails -= 1;
+            return None;
+        }
+        Some(crate::SoundSamples { rate: 44_100, channels: 1, samples: [1, 32].repeat(44_100) })
+    }
+
+    fn close(&self, _path: String) {}
+}
+
+/// A session with a decoder that fails the first `fails` times, and a project file in `dir` whose
+/// sound is kept as an MP3 (read by the system's decoder alone).
+fn with_an_mp3(dir: &Path, fails: u32) -> (Arc<Session>, String) {
+    use tooncraft_engine::audio::{Pcm, SoundType};
+    let made = Session::new();
+    made.with(|st| {
+        let pcm = Pcm { rate: 44_100, channels: 1, samples: vec![900; 44_100].into() };
+        assert!(st.editor.import_sound("Song", &pcm, false));
+        let sound = st.editor.project.sounds.first_mut().unwrap();
+        sound.kind = SoundType::from_extension("mp3").unwrap();
+        sound.bytes = Arc::new(b"an mp3".to_vec());
+    });
+    let path = dir.join("song.toonsong");
+    std::fs::write(&path, made.project_file().unwrap()).unwrap();
+    let s = Session::new();
+    s.set_video_decoder(Arc::new(Sounds { fails: fails.into() }), dir.join("videos").to_string_lossy().into_owned());
+    (s, path.to_string_lossy().into_owned())
+}
+
+/// Whether the open project's sound can be heard within ten seconds, the interface asking on.
+fn heard(s: &Session) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        if s.with(|st| st.editor.project.sounds.iter().all(|x| x.pcm.is_some())) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// A project left and opened again in the same run is heard as the first time: its sounds were
+/// asked for once a run, so it was silent until the app was started again.
+#[test]
+fn a_project_opened_again_in_the_same_run_has_its_sound() {
+    let dir = folder("sound-again");
+    let (s, path) = with_an_mp3(&dir, 0);
+    for open in 1..=3 {
+        s.open_project(path.clone()).unwrap();
+        assert_eq!(s.with(|st| st.editor.project.sounds.len()), 1);
+        assert!(heard(&s), "silent at open {open}");
+        s.close_project().unwrap();
+    }
+}
+
+/// A sound the system's decoder couldn't read at first (taken by another app) is tried again, and
+/// what the project keeps of it is untouched meanwhile.
+#[test]
+fn a_sound_that_couldnt_be_read_at_first_is_tried_again() {
+    let dir = folder("sound-tried");
+    let (s, path) = with_an_mp3(&dir, 1);
+    s.open_project(path).unwrap();
+    assert_eq!(s.with(|st| st.editor.project.sounds[0].bytes.to_vec()), b"an mp3");
+    assert!(heard(&s), "silent after the first try failed");
+    assert_eq!(s.with(|st| st.editor.project.sounds[0].bytes.to_vec()), b"an mp3");
+}
