@@ -59,7 +59,7 @@ import io.github.artcraftandroid.tooncraft.core.soundAddTitle
 fun SoundSpeaker(s: Session, hasSound: Boolean) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(hasSound, lifecycle) {
-        val out = if (hasSound) runCatching { SoundServices.Output(s.soundOut()) }.getOrNull() else null
+        val out = if (hasSound) SoundServices.Output(s.soundOut()) else null
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> out?.rest(true)

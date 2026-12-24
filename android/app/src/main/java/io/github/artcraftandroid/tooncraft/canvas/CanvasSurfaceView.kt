@@ -152,22 +152,35 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             s.resizeWindow(width.toUInt(), height.toUInt())
             return
         }
-        val id = NativeWindows.acquire(holder.surface)
+        size = width to height
+        window.came()
+    }
+
+    /** The window's size as last told, and the tries to attach the canvas to it. */
+    private var size = 0 to 0
+    private val window = WindowTries({ ms, go -> postDelayed(go, ms) }) { attach() }
+
+    /** Attaches the canvas to its window; whether it is. */
+    private fun attach(): Boolean {
+        val id = if (holder.surface.isValid) NativeWindows.acquire(holder.surface) else 0L
         if (id == 0L) {
-            Log.e(TAG, "no native window for the surface")
-            return
+            logLine(LogLevel.WARNING, "canvas", "no native window for the canvas's surface: tried again")
+            return false
         }
-        try {
-            s.attachWindow(id.toULong(), width.toUInt(), height.toUInt())
+        return try {
+            vm.session.attachWindow(id.toULong(), size.first.toUInt(), size.second.toUInt())
             attached = true
             vm.canvasWindowChanged()
+            true
         } catch (e: SessionException) {
             NativeWindows.release(id)
-            Log.e(TAG, "attaching the window", e)
+            logLine(LogLevel.WARNING, "canvas", "the canvas couldn't be attached to its window, tried again: $e")
+            false
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        window.went()
         vm.session.detachWindow()
         attached = false
         // (covered again: the next window is empty until its first frame)

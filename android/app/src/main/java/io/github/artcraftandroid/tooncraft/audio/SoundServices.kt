@@ -13,9 +13,11 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.net.Uri
+import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SoundOut
 import io.github.artcraftandroid.tooncraft.core.SoundSamples
+import io.github.artcraftandroid.tooncraft.core.logLine
 import io.github.artcraftandroid.tooncraft.core.soundSilenceBefore
 import java.io.ByteArrayOutputStream
 import java.nio.ByteOrder
@@ -28,6 +30,10 @@ import java.nio.ByteOrder
  */
 object SoundServices {
     private const val TIMEOUT = 10_000L
+
+    /** The speaker's rate, and the frames it is given at a time. */
+    private const val RATE = 44_100
+    private const val CHUNK = 512
 
     /** The sound of [uri] (a sound file or a movie) as 16-bit samples at its own rate and channels. */
     fun decode(context: Context, uri: Uri): SoundSamples {
@@ -128,43 +134,63 @@ object SoundServices {
 
     /**
      * The speaker, fed from [out] on a thread of its own while it runs (see [SpeakerFeed]), telling
-     * the core when the device plays what it was given (its timestamps) as often as the core asks.
+     * the core when the device plays what it was given (its timestamps) as often as the core asks. One
+     * the system takes back is opened again; the log says what was lost and got back.
      */
     class Output(private val out: SoundOut) {
-        private val rate = 44_100
-        private val chunk = 512
+        private val feed = SpeakerFeed(
+            render = { out.render(CHUNK.toUInt()) },
+            open = { TrackSpeaker(out) },
+            told = { why ->
+                if (why != null) {
+                    logLine(LogLevel.WARNING, "sound", "the sound output was lost, opened again until it plays: $why")
+                } else {
+                    logLine(LogLevel.INFO, "sound", "the sound output is back")
+                }
+            },
+        )
+
+        /** The app out of sight ([on]): the speaker paused and nothing made for it; or back in front. */
+        fun rest(on: Boolean) = feed.rest(on)
+
+        fun stop() = feed.stop(500)
+    }
+
+    /** The system's sound output (an AudioTrack), playing from the start; throws when there is none to have. */
+    private class TrackSpeaker(private val out: SoundOut) : Speaker {
         private val track: AudioTrack
-        private val feed: SpeakerFeed
         private val stamp = AudioTimestamp()
         private var lastStamp = Long.MIN_VALUE
 
         init {
-            val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
             track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build(),
                 )
                 .setAudioFormat(
-                    AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build(),
                 )
                 .setBufferSizeInBytes(min.coerceAtLeast(4096))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
+            try {
+                track.play()
+            } catch (e: IllegalStateException) {
+                track.release()
+                throw e
+            }
             // what is written now is heard about a buffer (and the piece in hand) later, until the
             // device's timestamps say
-            out.setOutput(rate.toUInt(), (track.bufferSizeInFrames + chunk) / rate.toDouble())
-            track.play()
-            feed = SpeakerFeed(
-                render = { out.render(chunk.toUInt()) },
-                write = { bytes ->
-                    track.write(bytes, 0, bytes.size)
-                    tellWhenHeard()
-                },
-                pause = { track.pause() },
-                play = { track.play() },
-            )
+            out.setOutput(RATE.toUInt(), (track.bufferSizeInFrames + CHUNK) / RATE.toDouble())
+        }
+
+        override fun write(samples: ByteArray): Int {
+            val took = track.write(samples, 0, samples.size)
+            if (took > 0) tellWhenHeard()
+            return took
         }
 
         /** The device's latest timestamp (a frame and when it was heard), when the core wants one. */
@@ -175,12 +201,12 @@ object SoundServices {
             out.presented(stamp.framePosition.toULong(), (System.nanoTime() - stamp.nanoTime) / 1e9)
         }
 
-        /** The app out of sight ([on]): the speaker paused and nothing made for it; or back in front. */
-        fun rest(on: Boolean) = feed.rest(on)
+        override fun pause() = track.pause()
 
-        fun stop() {
-            feed.stop(500)
-            track.stop()
+        override fun play() = track.play()
+
+        override fun release() {
+            runCatching { track.stop() }
             track.release()
         }
     }
