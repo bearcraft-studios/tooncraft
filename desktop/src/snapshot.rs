@@ -3095,7 +3095,7 @@ impl tooncraft_core::VideoDecoder for PaintedMovie {
                 pixels.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
         }
-        Some(tooncraft_core::VideoPicture { width: w, height: h, pixels })
+        Some(tooncraft_core::VideoPicture { width: w, height: h, pixels, layout: Default::default() })
     }
 
     fn sound(&self, _path: String) -> Option<tooncraft_core::SoundSamples> {

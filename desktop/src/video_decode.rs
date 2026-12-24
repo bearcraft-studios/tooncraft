@@ -268,7 +268,7 @@ mod system {
             };
             // (a picture that could not be read shows white)
             let pixels = pixels.unwrap_or_else(|| vec![255u8; w * h * 4]);
-            Some(VideoPicture { width: self.width, height: self.height, pixels })
+            Some(VideoPicture { width: self.width, height: self.height, pixels, layout: Default::default() })
         }
     }
 }
@@ -336,6 +336,7 @@ mod system {
                 width: w,
                 height: h,
                 pixels: out.stdout,
+                layout: Default::default(),
             })
         }
     }

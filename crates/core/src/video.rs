@@ -20,6 +20,7 @@ use tooncraft_engine::raster::Raster;
 use tooncraft_engine::video::{FrameSource, Video};
 
 use crate::sound_api::SoundSamples;
+use crate::video_planes::{PicturePlanes, upright};
 
 /// What the system read of a movie: its picture's size, its frame rate, its length (seconds), and
 /// whether it has sound.
@@ -32,12 +33,23 @@ pub struct VideoFacts {
     pub has_sound: bool,
 }
 
-/// A picture the system decoded: straight RGBA, row by row.
+/// How the bytes of a picture the system decoded lie.
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Enum)]
+pub enum PictureLayout {
+    /// Straight RGBA, row by row, upright.
+    #[default]
+    Rgba,
+    /// As the decoder has them: brightness and colour in planes of their own.
+    Planes { planes: PicturePlanes },
+}
+
+/// A picture the system decoded: its size and its bytes, as `layout` says.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct VideoPicture {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    pub layout: PictureLayout,
 }
 
 /// The system's movie decoder, which each interface gives the session. Every call may come from
@@ -46,7 +58,8 @@ pub struct VideoPicture {
 pub trait VideoDecoder: Send + Sync {
     /// What the movie at `path` is (none when it isn't one the system reads).
     fn probe(&self, path: String) -> Option<VideoFacts>;
-    /// The picture showing `seconds` into the movie at `path`, at its own size.
+    /// The picture showing `seconds` into the movie at `path`, at its own size. Asked for one after
+    /// the other while a video plays: a decoder that can reads on from the last.
     fn picture(&self, path: String, seconds: f64) -> Option<VideoPicture>;
     /// The movie's sound, as 16-bit samples at its own rate and channels.
     fn sound(&self, path: String) -> Option<SoundSamples>;
@@ -159,8 +172,18 @@ impl Slots {
         idle.into_iter().map(|(p, _, _)| p).collect()
     }
 }
-/// How many pictures past the current one are decoded ahead while playing.
+/// How many pictures past the current one are decoded ahead, at least (a fifth of a second of a
+/// movie with more of them: see [`ahead_of`]), as far as the pictures kept have room.
 pub const AHEAD: u32 = 6;
+/// The most decoded ahead, whatever rate the movie names.
+const AHEAD_MOST: u32 = 24;
+/// A picture ahead the decoder gave nothing for is asked for again this long after.
+const FAILED_AGAIN: Duration = Duration::from_secs(5);
+
+/// How many pictures ahead are decoded of a movie of `fps` pictures a second.
+fn ahead_of(fps: f64) -> u32 {
+    ((fps / 5.0).ceil().clamp(0.0, f64::from(AHEAD_MOST)) as u32).max(AHEAD)
+}
 
 /// A picture to decode: which movie, which picture, at what time.
 #[derive(Clone, Debug, PartialEq)]
@@ -171,6 +194,8 @@ struct Job {
     bytes: Arc<Vec<u8>>,
     /// The movie is wider or taller than [`LARGE_SIDE`].
     large: bool,
+    /// How many pictures past the one shown it is.
+    ahead: u32,
 }
 
 /// The pictures kept, oldest used first.
@@ -258,6 +283,10 @@ pub struct VideoDeck {
     told: Mutex<HashSet<String>>,
     /// The movies the decoder has given a picture of.
     gave: Mutex<HashSet<String>>,
+    /// The picture of each movie the canvas last showed another in place of: told of as it comes.
+    missed: Mutex<HashMap<String, u32>>,
+    /// The pictures the decoder gave nothing for, and when.
+    failed: Mutex<HashMap<(String, u32), Instant>>,
 }
 
 impl std::fmt::Debug for VideoDeck {
@@ -283,6 +312,8 @@ impl Default for VideoDeck {
             started: Mutex::new(false),
             told: Mutex::new(HashSet::new()),
             gave: Mutex::new(HashSet::new()),
+            missed: Mutex::new(HashMap::new()),
+            failed: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -306,7 +337,8 @@ impl VideoDeck {
         self.decoder.lock().clone()
     }
 
-    /// What is told when a picture is ready.
+    /// What is told when a picture the canvas waits for (it showed another in its place) is ready;
+    /// those decoded ahead of it come untold: the frame that shows them finds them.
     pub fn on_ready(&self, f: impl Fn() + Send + Sync + 'static) {
         *self.ready.lock() = Some(Box::new(f));
     }
@@ -496,10 +528,11 @@ impl VideoDeck {
         };
         let Some(raster) = raster_of(&picture).map(Arc::new) else {
             let why = format!(
-                "the system's decoder gave a picture of {} × {} pixels in {} bytes",
+                "the system's decoder gave a picture of {} × {} pixels in {} bytes ({:?})",
                 picture.width,
                 picture.height,
-                picture.pixels.len()
+                picture.pixels.len(),
+                picture.layout
             );
             self.tell_once(&job.key, &why);
             return None;
@@ -523,25 +556,36 @@ impl VideoDeck {
         sound
     }
 
-    /// Asks for picture `index` of a movie to be decoded first, then the [`AHEAD`] after it (up
-    /// to `last`); what was asked of that movie behind it or further on is dropped.
-    fn ask(self: &Arc<Self>, source: &Source, index: u32) {
-        {
-            let mut q = self.queue.lock();
-            q.retain(|j| j.key != source.key || (index..=index + AHEAD).contains(&j.index));
-            let kept = self.kept.lock();
-            let wanted: Vec<Job> = (index..=index.saturating_add(AHEAD).min(source.last.max(index)))
-                .filter(|&i| !kept.pictures.contains_key(&(source.key.clone(), i)))
-                .filter(|&i| !q.iter().any(|j| j.key == source.key && j.index == i))
-                .map(|i| source.job(i))
-                .collect();
-            drop(kept);
-            for job in wanted.into_iter().rev() {
-                q.push_front(job);
-            }
+    /// Asks for picture `index` of a movie, which the canvas shows, to be decoded where it isn't
+    /// there (`missed`: another shows in its place), then those after it (see
+    /// [`Source::ahead`], up to `last`), in the order they show: a decoder that reads on from its
+    /// last picture never goes back. What was asked of that movie behind it or further on is
+    /// dropped, but for one the canvas misses elsewhere (another layer showing the same movie) while
+    /// this one is there. The pictures shown come before any ahead, whichever movie's.
+    fn ask(self: &Arc<Self>, source: &Source, index: u32, missed: bool) {
+        let last = index.saturating_add(source.ahead()).min(source.last.max(index));
+        if missed {
+            self.missed.lock().insert(source.key.clone(), index);
         }
-        self.start();
-        self.work.notify_one();
+        let any = {
+            let mut q = self.queue.lock();
+            q.retain(|j| j.key != source.key || (!missed && j.ahead == 0 && !(index..=last).contains(&j.index)));
+            let kept = self.kept.lock();
+            let failed = self.failed.lock();
+            for i in index..=last {
+                let k = (source.key.clone(), i);
+                let gave_nothing = || i > index && failed.get(&k).is_some_and(|at| at.elapsed() < FAILED_AGAIN);
+                if !kept.pictures.contains_key(&k) && !gave_nothing() {
+                    q.push_back(Job { ahead: i - index, ..source.job(i) });
+                }
+            }
+            q.make_contiguous().sort_by_key(|j| j.ahead);
+            !q.is_empty()
+        };
+        if any {
+            self.start();
+            self.work.notify_one();
+        }
     }
 
     /// The worker, started on the first picture asked for.
@@ -580,8 +624,10 @@ impl VideoDeck {
                         });
                 d.queue.lock().retain(|j| !(j.key == job.key && j.index == job.index));
                 d.close_idle(Instant::now());
+                d.came(&job, got);
+                // (told of one ahead too, the whole frame was made again for each picture decoded)
                 if got
-                    && !had
+                    && d.was_missed(&job)
                     && let Some(f) = d.ready.lock().as_ref()
                 {
                     f();
@@ -593,6 +639,28 @@ impl VideoDeck {
         }
     }
 
+    /// Picture `job` came from the decoder (`got`), or didn't.
+    fn came(&self, job: &Job, got: bool) {
+        let mut failed = self.failed.lock();
+        let k = (job.key.clone(), job.index);
+        if got {
+            failed.remove(&k);
+        } else {
+            failed.retain(|_, at| at.elapsed() < FAILED_AGAIN);
+            failed.insert(k, Instant::now());
+        }
+    }
+
+    /// Whether the canvas showed another picture in place of `job`'s (asked once).
+    fn was_missed(&self, job: &Job) -> bool {
+        let mut missed = self.missed.lock();
+        let was = missed.get(&job.key) == Some(&job.index);
+        if was {
+            missed.remove(&job.key);
+        }
+        was
+    }
+
     /// The source of a video's pictures, bound to this deck.
     pub fn source(self: &Arc<Self>, key: &str, video: &Video) -> Arc<dyn FrameSource> {
         Arc::new(Source {
@@ -602,6 +670,7 @@ impl VideoDeck {
             last: video.frames().saturating_sub(1),
             bytes: video.bytes.clone(),
             large: video.width > LARGE_SIDE || video.height > LARGE_SIDE,
+            size: (video.width as usize).saturating_mul(video.height as usize).saturating_mul(4).max(1),
         })
     }
 
@@ -618,9 +687,20 @@ fn path_text(p: &Path) -> String {
 /// A decoded picture as a layer's picture (premultiplied); none when its size and its pixels
 /// don't agree.
 pub fn raster_of(p: &VideoPicture) -> Option<Raster> {
+    if let PictureLayout::Planes { .. } = p.layout {
+        let (w, h, px) = upright(p)?;
+        let mut r = Raster::new(w, h);
+        r.paste(0, 0, w, h, &px);
+        return Some(r);
+    }
     let (w, h) = (p.width, p.height);
     if w == 0 || h == 0 || p.pixels.len() != w as usize * h as usize * 4 {
         return None;
+    }
+    let mut r = Raster::new(w, h);
+    if p.pixels.as_chunks::<4>().0.iter().all(|c| c[3] == 255) {
+        r.paste(0, 0, w, h, &p.pixels);
+        return Some(r);
     }
     let mut px = p.pixels.clone();
     for c in px.as_chunks_mut::<4>().0 {
@@ -631,7 +711,6 @@ pub fn raster_of(p: &VideoPicture) -> Option<Raster> {
             }
         }
     }
-    let mut r = Raster::new(w, h);
     r.paste(0, 0, w, h, &px);
     Some(r)
 }
@@ -646,9 +725,21 @@ struct Source {
     bytes: Arc<Vec<u8>>,
     /// It is wider or taller than [`LARGE_SIDE`].
     large: bool,
+    /// The bytes one of its pictures takes, kept.
+    size: usize,
 }
 
 impl Source {
+    /// How many pictures past the one shown are decoded ahead: [`ahead_of`] its rate, but no more
+    /// than the pictures kept have room for beside the one shown and the one before it (each movie
+    /// open taking its share). Past that each picture decoded put out one not shown yet, and all of
+    /// them were decoded again and again.
+    fn ahead(&self) -> u32 {
+        let movies = self.deck.slots.lock().open.len().max(1);
+        let room = (self.deck.kept_most() / self.size / movies).saturating_sub(2);
+        ahead_of(self.fps).min(u32::try_from(room).unwrap_or(u32::MAX))
+    }
+
     /// Picture `index` to decode: at the time it starts (the decoders take the one showing there).
     fn job(&self, index: u32) -> Job {
         Job {
@@ -657,21 +748,34 @@ impl Source {
             seconds: f64::from(index) / self.fps.max(1e-3),
             bytes: self.bytes.clone(),
             large: self.large,
+            ahead: 0,
         }
     }
 }
 
 impl FrameSource for Source {
     fn picture(&self, index: u32, wait: bool) -> Option<(Arc<Raster>, bool)> {
-        let k = (self.key.clone(), index);
-        if let Some(p) = self.deck.kept.lock().get(&k) {
-            return Some((p, true));
-        }
+        let there = self.deck.kept.lock().get(&(self.key.clone(), index));
         if wait {
-            return self.deck.decode(&self.job(index)).map(|p| (p, true));
+            return there.or_else(|| self.deck.decode(&self.job(index))).map(|p| (p, true));
         }
-        self.deck.ask(self, index);
-        self.deck.kept.lock().nearest(&self.key, index).map(|p| (p, false))
+        // (one that is there too: asked only once a picture was missing, those ahead were used up
+        // before the next was decoded, and every seventh stood still until it was)
+        self.deck.ask(self, index, there.is_none());
+        match there {
+            Some(p) => Some((p, true)),
+            // (looked for again: it may have come just before it was asked for, and is told of no
+            // more then)
+            None => self.ready(index),
+        }
+    }
+
+    fn ready(&self, index: u32) -> Option<(Arc<Raster>, bool)> {
+        let kept = self.deck.kept.lock();
+        match kept.pictures.get(&(self.key.clone(), index)) {
+            Some(p) => Some((p.clone(), true)),
+            None => kept.nearest(&self.key, index).map(|p| (p, false)),
+        }
     }
 }
 
@@ -681,12 +785,20 @@ mod tests {
 
     use super::*;
 
+    fn picture(width: u32, height: u32, pixels: Vec<u8>) -> VideoPicture {
+        VideoPicture { width, height, pixels, layout: PictureLayout::Rgba }
+    }
+
     /// Pictures of one colour each (red = the hundredths of a second they show at), counting the
     /// pictures decoded.
     #[derive(Default)]
     struct Counting {
         decoded: AtomicU32,
         closed: Mutex<Vec<String>>,
+        /// When the pictures asked for show (seconds), in turn.
+        asked: Mutex<Vec<f64>>,
+        /// The first picture (at 25 a second) it gives nothing for (0: none).
+        none_from: AtomicU32,
     }
 
     impl VideoDecoder for Counting {
@@ -696,8 +808,13 @@ mod tests {
 
         fn picture(&self, _path: String, seconds: f64) -> Option<VideoPicture> {
             self.decoded.fetch_add(1, Ordering::SeqCst);
+            self.asked.lock().push(seconds);
+            let none_from = self.none_from.load(Ordering::SeqCst);
+            if none_from > 0 && seconds * 25.0 > f64::from(none_from) - 0.5 {
+                return None;
+            }
             let red = (seconds * 100.0).round().min(255.0) as u8;
-            Some(VideoPicture { width: 4, height: 2, pixels: [red, 0, 0, 255].repeat(8) })
+            Some(picture(4, 2, [red, 0, 0, 255].repeat(8)))
         }
 
         fn sound(&self, _path: String) -> Option<SoundSamples> {
@@ -733,7 +850,7 @@ mod tests {
         assert!(exact);
         assert_eq!(p.pixel(0, 0), [40, 0, 0, 255]);
         // kept: asked again, not decoded again
-        assert_eq!(source.picture(10, false).unwrap().0.pixel(3, 1)[0], 40);
+        assert_eq!(source.picture(10, true).unwrap().0.pixel(3, 1)[0], 40);
         assert_eq!(c.decoded.load(Ordering::SeqCst), 1);
         // the movie written once where the decoder reads it
         let path = d.written.lock().get("VID").cloned().unwrap();
@@ -828,21 +945,149 @@ mod tests {
     fn asking_further_on_drops_what_was_asked_behind() {
         let d = VideoDeck::new();
         let v = video();
-        let source =
-            Source { deck: d.clone(), key: "VID".into(), fps: 25.0, last: 49, bytes: v.bytes.clone(), large: false };
+        let source = source_of(&d, &v);
         // no worker: the queue is only filled
         *d.started.lock() = true;
-        d.ask(&source, 5);
+        d.ask(&source, 5, true);
         let asked: Vec<u32> = d.queue.lock().iter().map(|j| j.index).collect();
         assert_eq!(asked, [5, 6, 7, 8, 9, 10, 11]);
-        d.ask(&source, 30);
+        d.ask(&source, 30, true);
         let asked: Vec<u32> = d.queue.lock().iter().map(|j| j.index).collect();
         assert_eq!(asked, [30, 31, 32, 33, 34, 35, 36]);
         // near the end: up to the last picture
-        d.ask(&source, 47);
+        d.ask(&source, 47, true);
         let asked: Vec<u32> = d.queue.lock().iter().map(|j| j.index).collect();
         assert_eq!(asked, [47, 48, 49]);
         assert!((d.queue.lock().front().unwrap().seconds - 1.88).abs() < 1e-9);
+    }
+
+    /// Video `v` of the deck `d`, named "VID", as [`VideoDeck::source`] makes it.
+    fn source_of(d: &Arc<VideoDeck>, v: &Video) -> Source {
+        let (fps, last) = (f64::from(v.fps), v.frames() - 1);
+        Source { deck: d.clone(), key: "VID".into(), fps, last, bytes: v.bytes.clone(), large: false, size: 32 }
+    }
+
+    /// Waits until nothing is left to decode.
+    fn all_decoded(d: &VideoDeck) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while d.busy() {
+            assert!(Instant::now() < until, "the decoder never came to rest");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Played one picture after the other, the decoder given the time it takes: every picture is
+    /// there when it shows. (Those ahead were asked for only once one was missing: the seventh,
+    /// the fourteenth and so on stood still.)
+    #[test]
+    fn played_on_every_picture_is_there_when_it_shows() {
+        let (d, c) = deck("played");
+        let v = video();
+        let source = d.source("VID", &v);
+        let mut late = Vec::new();
+        for i in 0..50 {
+            if !source.picture(i, false).is_some_and(|(_, exact)| exact) {
+                late.push(i);
+            }
+            all_decoded(&d);
+        }
+        assert_eq!(late, [0], "the pictures that weren't there in time");
+        // each decoded once, in the order they show
+        let asked: Vec<u32> = c.asked.lock().iter().map(|s| (s * 25.0).round() as u32).collect();
+        assert_eq!(asked, (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn pictures_topped_up_ahead_stay_in_the_order_they_show() {
+        let (d, v) = (VideoDeck::new(), video());
+        let source = source_of(&d, &v);
+        *d.started.lock() = true;
+        let queued = || d.queue.lock().iter().map(|j| j.index).collect::<Vec<_>>();
+        d.ask(&source, 5, true);
+        for i in 5..8 {
+            d.kept.lock().put(("VID".into(), i), Arc::new(Raster::new(4, 2)), DEFAULT_BUDGET);
+        }
+        // picture 6 shows: 8 to 11 are still to be decoded, 12 comes after them
+        d.ask(&source, 6, false);
+        assert_eq!(queued(), [8, 9, 10, 11, 12]);
+        // a second movie's picture that shows comes before those ahead of the first
+        let other = Source { key: "OTHER".into(), ..source_of(&d, &v) };
+        d.ask(&other, 0, true);
+        assert_eq!(d.queue.lock().front().map(|j| (j.key.clone(), j.index)), Some(("OTHER".into(), 0)));
+    }
+
+    /// Two layers show one movie at two places, the canvas at rest: the picture one of them misses
+    /// is still decoded though the other's is there and asks for those after it.
+    #[test]
+    fn a_picture_missed_stays_asked_for_while_another_layer_shows_the_movie_elsewhere() {
+        let (d, v) = (VideoDeck::new(), video());
+        let source = source_of(&d, &v);
+        *d.started.lock() = true;
+        d.kept.lock().put(("VID".into(), 40), Arc::new(Raster::new(4, 2)), DEFAULT_BUDGET);
+        assert!(source.picture(3, false).is_some_and(|(_, exact)| !exact));
+        assert!(source.picture(40, false).is_some_and(|(_, exact)| exact));
+        let queued: Vec<u32> = d.queue.lock().iter().map(|j| j.index).collect();
+        assert_eq!(queued, [3, 41, 42, 43, 44, 45, 46]);
+    }
+
+    /// The pictures kept have room for four: no more are decoded ahead than stay until they show.
+    /// (Six ahead put out the ones to show next, and each was decoded several times.)
+    #[test]
+    fn short_of_memory_no_picture_is_decoded_twice_to_play_on() {
+        let (d, c) = deck("short");
+        d.set_budget(4 * 32);
+        let v = video();
+        let source = d.source("VID", &v);
+        for i in 0..50 {
+            let _ = source.picture(i, false);
+            all_decoded(&d);
+        }
+        assert_eq!(c.decoded.load(Ordering::SeqCst), 50);
+    }
+
+    /// The canvas is told of a picture it waits for, not of those decoded ahead of it.
+    #[test]
+    fn only_a_picture_the_canvas_waits_for_makes_it_draw_again() {
+        let (d, c) = deck("told");
+        let told = Arc::new(AtomicU32::new(0));
+        let t = told.clone();
+        d.on_ready(move || {
+            t.fetch_add(1, Ordering::SeqCst);
+        });
+        let v = video();
+        let source = d.source("VID", &v);
+        for i in 0..30 {
+            let _ = source.picture(i, false);
+            all_decoded(&d);
+        }
+        assert!(c.decoded.load(Ordering::SeqCst) >= 30);
+        // (told just after the queue is empty)
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+    }
+
+    /// A movie whose last pictures the decoder can't give: those ahead aren't asked for again with
+    /// every frame that comes nearer to them.
+    #[test]
+    fn a_picture_ahead_that_cant_be_had_is_not_asked_for_with_every_frame() {
+        let (d, c) = deck("missing");
+        c.none_from.store(20, Ordering::SeqCst);
+        let v = video();
+        let source = d.source("VID", &v);
+        for i in 0..20 {
+            let shown = source.picture(i, false);
+            assert!(i == 0 || shown.is_some_and(|(_, exact)| exact), "{i}");
+            all_decoded(&d);
+        }
+        // pictures 20 to 25: once each (a movie that gave pictures before is opened again and tried
+        // once more)
+        assert_eq!(c.decoded.load(Ordering::SeqCst), 20 + 2 * 6);
+    }
+
+    #[test]
+    fn a_fast_movie_has_a_fifth_of_a_second_decoded_ahead() {
+        let ahead: Vec<u32> = [0.0, 10.0, 24.0, 25.0, 30.0, 60.0, 1000.0].iter().map(|f| ahead_of(*f)).collect();
+        assert_eq!(ahead, [6, 6, 6, 6, 6, 12, 24]);
     }
 
     #[test]
@@ -864,9 +1109,9 @@ mod tests {
 
     #[test]
     fn a_decoded_picture_is_premultiplied_and_must_fit_its_size() {
-        let p = VideoPicture { width: 1, height: 1, pixels: vec![200, 100, 50, 128] };
+        let p = picture(1, 1, vec![200, 100, 50, 128]);
         assert_eq!(raster_of(&p).unwrap().pixel(0, 0), [100, 50, 25, 128]);
-        let short = VideoPicture { width: 2, height: 1, pixels: vec![0; 4] };
+        let short = picture(2, 1, vec![0; 4]);
         assert!(raster_of(&short).is_none());
     }
 
@@ -938,7 +1183,7 @@ mod tests {
 
         fn picture(&self, path: String, _seconds: f64) -> Option<VideoPicture> {
             let none = std::fs::read(path).is_ok_and(|b| b.starts_with(b"none"));
-            (!none).then(|| VideoPicture { width: 4, height: 2, pixels: vec![255; 16] })
+            (!none).then(|| picture(4, 2, vec![255; 16]))
         }
 
         fn sound(&self, _path: String) -> Option<SoundSamples> {
@@ -999,7 +1244,7 @@ mod tests {
                 std::panic::resume_unwind(Box::new("out of memory"));
             }
             let alive = !self.dead.lock().contains(&path);
-            alive.then(|| VideoPicture { width: 4, height: 2, pixels: vec![255; 32] })
+            alive.then(|| picture(4, 2, vec![255; 32]))
         }
 
         fn sound(&self, _path: String) -> Option<SoundSamples> {

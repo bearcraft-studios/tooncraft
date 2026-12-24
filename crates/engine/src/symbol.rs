@@ -1321,6 +1321,9 @@ fn show_in(
 fn show_video(video: Id, row: &mut AnimationLayer, frame: u32, canvas: (u32, u32), pictures: &mut SymbolPictures) {
     let Some(layer) = row.drawings.first_mut().and_then(|d| d.layers.first_mut()) else { return };
     let (picture, exact) = match pictures.videos.iter().find(|v| v.id == video) {
+        // (a frame drawn ahead of the one shown takes what is ready: asked for from there too, the
+        // decoder went back and forth between the pictures wanted now and those two seconds on)
+        Some(v) if pictures.ahead_of_shown && !pictures.wait => v.picture_ready_at(frame, canvas),
         Some(v) => v.picture_at(frame, canvas, pictures.wait),
         None => (Raster::new(canvas.0.max(1), canvas.1.max(1)), true),
     };

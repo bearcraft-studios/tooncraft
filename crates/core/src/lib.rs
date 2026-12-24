@@ -99,6 +99,7 @@ pub mod touch;
 mod transform_api;
 pub mod video;
 mod video_api;
+pub mod video_planes;
 
 #[cfg(target_os = "android")]
 mod render;
@@ -236,8 +237,9 @@ pub use transform_api::{
     ResizeFilter, TransformLooks, TransformOptions, resize_filter_icon, resize_filter_label, resize_filters,
     scaling_mode_icon, scaling_mode_label, scaling_modes, transform_action_icon, transform_looks,
 };
-pub use video::{VideoDecoder, VideoFacts, VideoPicture};
+pub use video::{PictureLayout, VideoDecoder, VideoFacts, VideoPicture};
 pub use video_api::{image_add_text, video_import_endings, video_import_types, video_refusal_text};
+pub use video_planes::{ColoursFound, PicturePlanes, VideoColours, video_colours_shown};
 
 /// The fill tool's flash round an open area (see [`Session::fill_flash`]).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -4251,6 +4253,8 @@ mod timed_tries;
 mod undo_frames_tests;
 #[cfg(test)]
 mod vendored_tests;
+#[cfg(test)]
+mod video_playback_tests;
 
 #[cfg(test)]
 mod tests {

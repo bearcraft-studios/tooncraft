@@ -40,6 +40,12 @@ pub trait FrameSource: Send + Sync {
     /// picture). With `wait`, decoded now if it isn't yet; without, the picture if it is ready, else
     /// (once asked for, to be ready soon) the nearest one that is, marked as not the one wanted.
     fn picture(&self, index: u32, wait: bool) -> Option<(Arc<Raster>, bool)>;
+
+    /// As [`FrameSource::picture`] without waiting, for a frame drawn ahead of the one shown: asks
+    /// for nothing (the frame shown says what is decoded, and in which order).
+    fn ready(&self, index: u32) -> Option<(Arc<Raster>, bool)> {
+        self.picture(index, false)
+    }
 }
 
 /// A video the project holds.
@@ -163,10 +169,25 @@ impl Video {
     /// picture filling it; a clear one past its frames or while there is none. With `wait`, decoded
     /// now; the flag says whether the picture shown is the one wanted (else a neighbour, for now).
     pub fn picture_at(&self, frame: u32, canvas: (u32, u32), wait: bool) -> (Raster, bool) {
+        self.filled_from(frame, canvas, |source, index| source.picture(index, wait))
+    }
+
+    /// As [`Video::picture_at`], for a frame drawn ahead of the one shown (see
+    /// [`FrameSource::ready`]).
+    pub fn picture_ready_at(&self, frame: u32, canvas: (u32, u32)) -> (Raster, bool) {
+        self.filled_from(frame, canvas, FrameSource::ready)
+    }
+
+    fn filled_from(
+        &self,
+        frame: u32,
+        canvas: (u32, u32),
+        give: impl FnOnce(&dyn FrameSource, u32) -> Option<(Arc<Raster>, bool)>,
+    ) -> (Raster, bool) {
         let (w, h) = (canvas.0.max(1), canvas.1.max(1));
         let Some(index) = self.index_at(frame) else { return (Raster::new(w, h), true) };
         let Some(source) = &self.source else { return (Raster::new(w, h), true) };
-        match source.picture(index, wait) {
+        match give(source.as_ref(), index) {
             Some((p, exact)) => (filling(&p, (w, h)), exact),
             None => (Raster::new(w, h), false),
         }
