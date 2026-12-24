@@ -85,6 +85,7 @@ mod windows_messages {
             if let Some(session) = session {
                 saved(session, LONGEST);
             }
+            crate::copy_out::end_all(crate::copy_out::LONGEST);
             tooncraft_core::applog::log_app_closed();
         }
         say_nothing(hwnd);

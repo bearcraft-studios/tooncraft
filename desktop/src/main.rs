@@ -14,6 +14,7 @@ mod brushes;
 mod camera;
 mod clip_library;
 mod colour;
+mod copy_out;
 mod crash;
 mod crop;
 #[cfg(feature = "drive")]
@@ -126,6 +127,7 @@ fn main() {
         ui: ui::UiState::default(),
         settled: false,
         leaving: leaving::Leaving::default(),
+        closing_once_copied: false,
         guard: pen::guard::Guard::default(),
         tap_hold: pen::guard::TapHold::default(),
         tap_notes: pen::guard::TapNotes::default(),
@@ -282,6 +284,8 @@ struct App {
     settled: bool,
     /// The project being saved to be left, on a thread of its own.
     leaving: leaving::Leaving,
+    /// The window was closed while a file was being copied out: it closes once that is over.
+    closing_once_copied: bool,
     /// A tablet's touches and the mouse's presses kept whole (see `pen::guard`), on a clock from
     /// the app's start; where the mouse pointer is (points) and the devices last heard from.
     guard: pen::guard::Guard,
@@ -360,6 +364,39 @@ impl App {
             },
         );
         self.show_leaving();
+    }
+
+    /// Whether the window, asked to close, waits for a file being copied where the user said (its
+    /// sheet, with Cancel, stays up meanwhile): this thread is woken once that is over.
+    fn waits_for_copy(&mut self) -> bool {
+        let Some(copy) = self.ui.export.copying().or(self.projects.copying()) else { return false };
+        let wake = self.wake.clone();
+        copy.when_over(move || {
+            let _ = wake.send_event(());
+        });
+        self.projects.save_no_more();
+        self.closing_once_copied = true;
+        true
+    }
+
+    /// Once the copy the closed window waited for is over: closed, or shown again when something
+    /// is asked or told about it.
+    fn close_once_copied(&mut self) {
+        if !self.closing_once_copied {
+            return;
+        }
+        self.ui.export.look_at_copy();
+        self.projects.look_at_copy();
+        if self.waits_for_copy() {
+            return;
+        }
+        self.closing_once_copied = false;
+        if !self.ui.export.asks() && self.projects.message.is_none() {
+            self.leave(leaving::To::Close);
+        } else if let Some(screen) = self.screen.as_ref() {
+            screen.window.set_minimized(false);
+            screen.window.focus_window();
+        }
     }
 
     /// The window as the project being left has it: no input taken but letting go, and drawn again.
@@ -582,6 +619,7 @@ impl ApplicationHandler for App {
     /// A pen read by the app itself (on Wayland) did something: its touches and hovering handed on
     /// as winit's would come, its lean beside them; a barrel button as the pen's button.
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        self.close_once_copied();
         // (a plugin woke the app: what it changed is drawn)
         if let Some(screen) = self.screen.as_ref() {
             screen.window.request_redraw();
@@ -617,6 +655,8 @@ impl ApplicationHandler for App {
         {
             log::error!("saving the project as the app ends: {e}");
         }
+        // (nor is a copy left half made)
+        copy_out::end_all(copy_out::LONGEST);
         // the plugins stopped, as the app closes as it should (safe mode's note cleared)
         if let Some(plugins) = self.session.as_ref().and_then(|s| s.plugins()) {
             plugins.stop_all();
@@ -813,6 +853,9 @@ impl App {
         }
         match event {
             WindowEvent::CloseRequested => {
+                if self.waits_for_copy() {
+                    return;
+                }
                 // the project open is saved, to open again next time; closed once it is
                 if self.session.is_some() {
                     self.leave(leaving::To::Close);

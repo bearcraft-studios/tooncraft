@@ -1,7 +1,7 @@
 //! The Export page: the title bar, the type's tabs on the left when the window is wide, the
 //! column of cards (or a choice row's pushed list), the preview card with its frame slider, Cancel
 //! and Export; then the progress overlay while the job runs, and the save dialog for what it made
-//! (with an alert when it goes nowhere). What each row shows and does is the core's.
+//! (with an alert when it goes nowhere), the overlay again while it is copied there. What each row shows and does is the core's.
 //!
 //! The job runs on a thread of its own, as on Android: the window keeps drawing and its progress
 //! moving, and Cancel closes the overlay at once (the thread stops at its next look, and the next
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 
+use crate::copy_out::Copying;
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::{
@@ -86,6 +87,8 @@ pub struct ExportUi {
     stopping: Option<std::thread::JoinHandle<()>>,
     /// What was made, waiting to be saved; and an alert (title, message, buttons).
     made: Option<ExportResult>,
+    /// What was made being copied where the user said.
+    copying: Option<Copying>,
     alert: Option<Alert>,
     /// For snapshots: the progress overlay shown at this fraction.
     pub shown_progress: Option<f32>,
@@ -121,6 +124,43 @@ impl ExportUi {
             session.export_cancel();
             self.stopping = r.thread;
         }
+    }
+
+    /// The copy of what was made, while it is under way.
+    pub fn copying(&self) -> Option<&Copying> {
+        self.copying.as_ref()
+    }
+
+    /// Whether an alert waits for an answer.
+    pub fn asks(&self) -> bool {
+        self.alert.is_some()
+    }
+
+    /// Looks whether the copy is over: saved, or why it couldn't be told, what was made kept for
+    /// another try.
+    pub fn look_at_copy(&mut self) {
+        let Some(outcome) = self.copying.as_ref().and_then(Copying::over) else { return };
+        self.copying = None;
+        match outcome {
+            Ok(()) => self.made = None,
+            Err(reason) => {
+                let told = tooncraft_core::ExportError::Write { reason }.to_string();
+                self.alert = Some(("Export".into(), told, self.choices()));
+            }
+        }
+    }
+
+    /// The buttons to save what was made (again) or let it go.
+    fn choices(&self) -> Vec<(String, bool)> {
+        let Some(made) = self.made.clone() else { return vec![("OK".into(), false)] };
+        // no gallery here: saved to a folder, or let go
+        tooncraft_core::export_save_choices(made, false).into_iter().map(|c| (c.label, c.destructive)).collect()
+    }
+
+    /// The alert for what was made and went nowhere.
+    fn unsaved(&mut self) {
+        let o = export_overlay();
+        self.alert = Some((o.unsaved_title, o.unsaved_message, self.choices()));
     }
 
     /// For snapshots: a choice row's list pushed.
@@ -164,33 +204,30 @@ fn work_folder() -> PathBuf {
     dir
 }
 
-/// Asks where to save what was made and copies it there whole (a sequence's folder as the zip
-/// the job made of it; a copy that fails leaves nothing half-made there); false when the dialog was closed.
-fn save(made: &ExportResult) -> Result<bool, String> {
-    let (from, name) = if made.folder {
+/// The one file what was made is saved as (a sequence's folder: the zip the job made of it), and
+/// the name offered for it.
+fn file_of(made: &ExportResult) -> (String, String) {
+    if made.folder {
         (zip_of(made), format!("{}.zip", made.file_name))
     } else {
         (made.path.clone(), made.file_name.clone())
-    };
+    }
+}
+
+/// Asks where to save what was made; none when the dialog was closed.
+fn ask_where(name: &str) -> Option<PathBuf> {
     // the dialog offers the export's own type (its ending added to a name typed without it), and
     // the path it gives always ends so: the file saved is of its kind whatever was typed
-    let kind = tooncraft_core::export_save_type(&name);
-    let mut dialog = rfd::FileDialog::new().set_title("Save Export").set_file_name(&name);
+    let kind = tooncraft_core::export_save_type(name);
+    let mut dialog = rfd::FileDialog::new().set_title("Save Export").set_file_name(name);
     if let Some(t) = &kind {
         dialog = dialog.add_filter(&t.label, &[t.ending.as_str()]);
     }
-    let Some(chosen) = dialog.save_file() else {
-        return Ok(false);
-    };
-    let to = match &kind {
+    let chosen = dialog.save_file()?;
+    Some(match &kind {
         Some(t) => tooncraft_core::export_save_path(&chosen, &t.ending),
         None => chosen,
-    };
-    tooncraft_core::copy_whole(Path::new(&from), &to).map_err(|e| {
-        log::error!("saving the export to {}: {e}", to.display());
-        e.to_string()
-    })?;
-    Ok(true)
+    })
 }
 
 /// Draws the page over `screen`; false once it is closed.
@@ -238,7 +275,7 @@ pub fn page(ui: &mut Ui, session: &Arc<Session>, st: &mut ExportUi) -> bool {
     text(&p, cancel.center(), Align2::CENTER_CENTER, "Cancel", regular(18.0), c(theme().foreground));
     p.rect_filled(export, 10, faded(theme().chosen, page.can_export));
     text(&p, export.center(), Align2::CENTER_CENTER, "Export", regular(18.0), faded(0xFFFFFF, page.can_export));
-    let busy = st.running.is_some() || st.alert.is_some();
+    let busy = st.running.is_some() || st.copying.is_some() || st.alert.is_some();
     if !busy && hit(ui, ui.scope_id().with("export cancel"), cancel, Sense::click()).clicked() {
         st.close(session);
         return false;
@@ -255,7 +292,7 @@ pub fn page(ui: &mut Ui, session: &Arc<Session>, st: &mut ExportUi) -> bool {
         }
     }
     run(ui, st);
-    if st.running.is_some() || st.shown_progress.is_some() {
+    if st.running.is_some() || st.copying.is_some() || st.shown_progress.is_some() {
         progress(ui, session, st, screen);
     }
     if let Some((title, message, buttons)) = st.alert.clone() {
@@ -288,6 +325,8 @@ fn start(session: &Arc<Session>, st: &mut ExportUi) {
         if let Some(t) = before {
             let _ = t.join();
         }
+        // (the last export's copy, called off, may still be reading it)
+        crate::copy_out::wait_for_called_off();
         let made = export(&s, &j);
         // called off: nothing told (the overlay went already)
         if j.called_off() {
@@ -377,8 +416,12 @@ fn steps(session: &Session, job: &Job, info: &ExportJobInfo, temp: &Path) -> Res
 }
 
 /// Looks each frame whether the job has ended; when it has, offers to save what it made (or tells
-/// what went wrong).
+/// what went wrong), and the same for its copy.
 fn run(ui: &Ui, st: &mut ExportUi) {
+    st.look_at_copy();
+    if st.copying.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    }
     let Some(r) = st.running.as_mut() else { return };
     // the bar moves while the thread works
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
@@ -402,25 +445,29 @@ fn run(ui: &Ui, st: &mut ExportUi) {
 
 /// The save dialog for what was made; when it is closed without saving, the alert.
 fn offer(st: &mut ExportUi) {
-    let Some(made) = st.made.clone() else { return };
-    match save(&made) {
-        Ok(true) => st.made = None,
-        Ok(false) => {
-            // no gallery here: saved to a folder, or let go
-            let o = export_overlay();
-            let buttons =
-                tooncraft_core::export_save_choices(made, false).into_iter().map(|c| (c.label, c.destructive));
-            st.alert = Some((o.unsaved_title, o.unsaved_message, buttons.collect()));
-        }
-        Err(e) => st.alert = Some(("Export".into(), e, vec![("OK".into(), false)])),
+    let Some((_, name)) = st.made.as_ref().map(file_of) else { return };
+    match ask_where(&name) {
+        Some(to) => save_to(st, to),
+        None => st.unsaved(),
     }
+}
+
+/// What was made copied to `to`, on a thread of its own under the overlay.
+fn save_to(st: &mut ExportUi, to: PathBuf) {
+    let Some((from, _)) = st.made.as_ref().map(file_of) else { return };
+    st.copying = Some(Copying::start(from.into(), to));
 }
 
 /// The overlay while a job runs: the title, the bar, Cancel (which closes it at once).
 fn progress(ui: &mut Ui, session: &Session, st: &mut ExportUi, screen: Rect) {
-    let fraction = st.shown_progress.unwrap_or_else(|| st.running.as_ref().map_or(0.0, |r| r.job.fraction()));
+    let copied = st.copying.as_ref().map_or(0.0, Copying::fraction);
+    let fraction = st.shown_progress.unwrap_or_else(|| st.running.as_ref().map_or(copied, |r| r.job.fraction()));
     let title = export_overlay().title;
     if progress_sheet(ui, screen, &title, Some(fraction), true) {
+        // the copy called off: nothing of it left, what was made still to be saved or let go
+        if st.copying.take().is_some() {
+            st.unsaved();
+        }
         st.cancel(session);
         st.shown_progress = None;
     }
@@ -1020,6 +1067,7 @@ mod tests {
     #[test]
     fn an_export_runs_off_the_windows_thread_and_cancel_closes_it_at_once() {
         let _folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+        let _copies = crate::copy_out::tests::alone();
         let s = Session::with_canvas(64, 64, 24);
         for f in 2..=40 {
             s.go_to_frame(f);
@@ -1067,10 +1115,62 @@ mod tests {
         assert!(st.alert.is_none() && st.made.is_none());
     }
 
+    /// What was made is copied out while the window goes on; Cancel lets go of the copy at once
+    /// and asks about what was made; a copy that fails says so and can be tried again.
+    #[test]
+    fn a_finished_export_is_copied_off_the_windows_thread_and_kept_until_it_is_saved() {
+        use crate::copy_out::tests::{alone, beside, hold_next, made, until};
+        let _alone = alone();
+        let (dir, from) = made("export");
+        let to = dir.join("out.bin");
+        let made = tooncraft_core::ExportResult {
+            path: from.to_string_lossy().into_owned(),
+            folder: false,
+            mime: "video/mp4".into(),
+            file_name: "made.bin".into(),
+        };
+        let ctx = egui::Context::default();
+        let mut st = ExportUi { open: true, made: Some(made), ..ExportUi::default() };
+        // held half-way: the window's frames go by
+        let gate = hold_next();
+        super::save_to(&mut st, to.clone());
+        until("a block written", || {
+            frame(&ctx, &mut st);
+            st.copying().unwrap().fraction() > 0.0
+        });
+        assert!(!to.exists() && beside(&to).exists() && !st.asks());
+        // Cancel, as the overlay does it
+        st.copying = None;
+        st.unsaved();
+        assert_eq!(st.alert.as_ref().unwrap().2.len(), 2, "saved after all, or let go");
+        gate.open();
+        crate::copy_out::wait_for_called_off();
+        assert!(!to.exists() && !beside(&to).exists(), "half made");
+        // no such folder: told, with another try offered
+        st.alert = None;
+        super::save_to(&mut st, dir.join("gone").join("out.bin"));
+        until("the failure told", || {
+            frame(&ctx, &mut st);
+            st.asks()
+        });
+        let (title, message, buttons) = st.alert.take().unwrap();
+        assert!(title == "Export" && message.starts_with("The export couldn't be written: "), "{message}");
+        assert!(buttons.len() == 2 && st.made.is_some());
+        super::save_to(&mut st, to.clone());
+        until("copied", || {
+            frame(&ctx, &mut st);
+            st.copying().is_none()
+        });
+        assert!(st.made.is_none() && !st.asks());
+        assert_eq!(std::fs::read(&to).unwrap().len(), 3 << 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A sequence's zip is made by the job: the window has only the dialog to show.
     #[test]
     fn a_sequences_zip_is_made_on_the_jobs_thread() {
         let _folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+        let _copies = crate::copy_out::tests::alone();
         let s = Session::with_canvas(16, 16, 24);
         s.go_to_frame(2);
         s.add_drawing();

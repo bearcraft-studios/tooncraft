@@ -978,22 +978,82 @@ pub fn copy_whole(from: &std::path::Path, to: &std::path::Path) -> std::io::Resu
             std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
         }
     }
+    put_whole(to, |beside| copy_all(from, beside).map(|()| true)).map(|_| ())
+}
+
+/// How much of a file [`copy_whole_while`] copies between two looks.
+const COPY_BLOCK: usize = 1 << 20;
+
+/// How much it copies before it waits for the disk to hold it: a slow disk is waited for a little
+/// at a time, not for all of the file once its last byte is handed over.
+const COPY_FLUSH: u64 = 32 << 20;
+
+/// Copies the file `from` to `to` whole, as [`copy_whole`] does, `go_on` asked before each block
+/// how far it is (0 to 1), and once more before the copy takes its name. Whether it was copied:
+/// once `go_on` says no, nothing is left of it, and whatever was at `to` stays as it was.
+pub fn copy_whole_while(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    mut go_on: impl FnMut(f32) -> bool,
+) -> std::io::Result<bool> {
+    use std::io::{Read, Write};
+    put_whole(to, |beside| {
+        let mut read = std::fs::File::open(from)?;
+        let size = read.metadata()?.len().max(1);
+        let mut write = std::fs::File::create(beside)?;
+        let mut block = vec![0u8; COPY_BLOCK];
+        let (mut done, mut held) = (0u64, 0u64);
+        loop {
+            if !go_on((done as f32 / size as f32).min(1.0)) {
+                return Ok(false);
+            }
+            let n = match read.read(&mut block) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            write.write_all(block.get(..n).unwrap_or(&block))?;
+            done += n as u64;
+            #[cfg(test)]
+            if NO_SPACE.with(std::cell::Cell::get).is_some_and(|room| room as u64 <= done) {
+                return Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "No space left on device"));
+            }
+            if done - held >= COPY_FLUSH {
+                write.sync_data()?;
+                held = done;
+            }
+        }
+        write.sync_all()?;
+        Ok(go_on(1.0))
+    })
+}
+
+/// Has `make` make a file (or folder) beside `to`, then puts it in `to`'s place. Whether it did:
+/// when `make` fails or says no, nothing is left of it, and whatever was at `to` stays as it was.
+fn put_whole(
+    to: &std::path::Path,
+    make: impl FnOnce(&std::path::Path) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
     let mut beside = to.as_os_str().to_owned();
     beside.push(".saving");
     let beside = std::path::PathBuf::from(beside);
     let gone = |p: &std::path::Path| if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
     let _ = gone(&beside);
-    let copied = copy_all(from, &beside).and_then(|()| {
+    let put = make(&beside).and_then(|made| {
+        if !made {
+            return Ok(false);
+        }
         // a folder can't be renamed over another: the old one goes first
         if beside.is_dir() && to.exists() {
             gone(to)?;
         }
-        std::fs::rename(&beside, to)
+        std::fs::rename(&beside, to).map(|()| true)
     });
-    if copied.is_err() {
+    if !matches!(put, Ok(true)) {
         let _ = gone(&beside);
     }
-    copied
+    put
 }
 
 /// Milliseconds since 1970, UTC.
@@ -4611,6 +4671,43 @@ mod tests {
             assert!(s.attach_window(1, 10, 10).is_err());
         }
         s.detach_window();
+    }
+
+    /// A copy looked in on: how far it is told block by block; called off (also at the very end)
+    /// or with the disk full, nothing is left of it and the file saved before stays.
+    #[test]
+    fn a_copy_called_off_or_out_of_room_leaves_nothing_half_made() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-copy-while-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (made, to, beside) = (dir.join("made"), dir.join("Movie.mp4"), dir.join("Movie.mp4.saving"));
+        let bytes: Vec<u8> = (0..COPY_BLOCK * 3).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&made, &bytes).unwrap();
+        std::fs::write(&to, b"the one saved before").unwrap();
+        let as_it_was = || std::fs::read(&to).unwrap() == b"the one saved before" && !beside.exists();
+        // called off with a block written, then with all of them
+        for last in [1.0 / 3.0, 1.0] {
+            let mut half_made = false;
+            let copied = copy_whole_while(&made, &to, |f| {
+                half_made |= f > 0.0 && beside.exists();
+                f < last
+            });
+            assert!(!copied.unwrap() && half_made && as_it_was(), "called off at {last}");
+        }
+        NO_SPACE.with(|n| n.set(Some(COPY_BLOCK * 2)));
+        let full = copy_whole_while(&made, &to, |_| true);
+        NO_SPACE.with(|n| n.set(None));
+        assert!(full.is_err_and(|e| e.kind() == std::io::ErrorKind::StorageFull) && as_it_was());
+        assert!(copy_whole_while(&dir.join("missing"), &to, |_| true).is_err() && as_it_was());
+        let mut told = Vec::new();
+        let copied = copy_whole_while(&made, &to, |f| {
+            told.push((f * 3.0).round() as u32);
+            true
+        });
+        assert!(copied.unwrap() && !beside.exists());
+        assert_eq!(told, [0, 1, 2, 3, 3]);
+        assert!(std::fs::read(&to).unwrap() == bytes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An export saved where the user picked: a copy that fails leaves what was there as it was and

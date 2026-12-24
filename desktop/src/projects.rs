@@ -16,6 +16,7 @@ use tooncraft_core::library::{self, LibraryItem, LibraryView, ProjectConfig, Pro
 use tooncraft_core::projects as pj;
 use tooncraft_core::{DropOutcome, DropTarget, ItemKind, SortOrder, TapOutcome, ViewMode};
 
+use crate::copy_out::Copying;
 use crate::icons::{self, Icon};
 use crate::scroll::ScrollList;
 use crate::ui::{bold, c, medium, semibold};
@@ -48,6 +49,10 @@ pub struct ProjectsUi {
     pub insets: (f32, f32),
     /// A press closed a popover: until it is let go, it reaches nothing under it.
     swallow: bool,
+    /// Project files to hand out, each asked where to once the one before is copied; and the copy
+    /// under way, with where it goes.
+    to_save: std::collections::VecDeque<tooncraft_core::ExportFile>,
+    saving: Option<(std::path::PathBuf, Copying)>,
     /// The damaged project whose popover shows (with the picture it points at), the one whose
     /// Export asks first, and a restore's title-only alert since when.
     damaged: Option<(String, Rect)>,
@@ -170,6 +175,7 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
         || st.confirm_delete.is_some()
         || st.message.is_some()
         || st.export_damaged.is_some()
+        || st.saving.is_some()
         || importing;
     if st.swallow && ui.input(|i| !i.pointer.any_down()) {
         st.swallow = false;
@@ -362,7 +368,7 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
             Some(1) => {
                 st.export_damaged = None;
                 if let Some(file) = library.export_damaged(id) {
-                    save_out(st, &file);
+                    st.to_save.push_back(file);
                 }
             }
             Some(_) => st.export_damaged = None,
@@ -415,6 +421,8 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
     if let Some(path) = import_sheet(ui, library, st, screen) {
         open = Some(path);
     }
+    saving_sheet(ui, st, screen);
+    save_next(st);
     // what a tap changed shows on the next frame
     if ui.input(|i| !i.events.is_empty()) {
         ui.ctx().request_repaint();
@@ -914,19 +922,66 @@ fn import_sheet(ui: &mut Ui, library: &ProjectLibrary, st: &mut ProjectsUi, scre
 
 /// Export: each checked project's file, saved where the user says.
 fn export(library: &ProjectLibrary, st: &mut ProjectsUi) {
-    for file in library.export_selected() {
-        save_out(st, &file);
-    }
+    st.to_save.extend(library.export_selected());
 }
 
-/// A project file handed out: saved where the system's dialog says.
-fn save_out(st: &mut ProjectsUi, file: &tooncraft_core::ExportFile) {
+/// The next project file to hand out, once the one before is in its place (its name taken there,
+/// for the system's dialog to ask about) and what went wrong with it read.
+fn save_next(st: &mut ProjectsUi) {
+    if st.saving.is_some() || st.message.is_some() {
+        return;
+    }
+    let Some(file) = st.to_save.pop_front() else { return };
     let Some(to) = rfd::FileDialog::new().set_file_name(&file.file_name).add_filter("Project", &["tsproj"]).save_file()
     else {
         return;
     };
-    if let Err(e) = std::fs::copy(&file.path, &to) {
-        st.message = Some(format!("{} couldn't be saved: {e}", to.display()));
+    save_out(st, &file, to);
+}
+
+/// A project file handed out: copied to `to` on a thread of its own.
+fn save_out(st: &mut ProjectsUi, file: &tooncraft_core::ExportFile, to: std::path::PathBuf) {
+    st.saving = Some((to.clone(), Copying::start((&file.path).into(), to)));
+}
+
+/// While a project file is copied out: the progress sheet once it has gone on for a while, its
+/// Cancel leaving nothing of the copy and the files after it alone.
+fn saving_sheet(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
+    st.look_at_copy();
+    let Some((_, copy)) = &st.saving else {
+        if !st.to_save.is_empty() {
+            ui.ctx().request_repaint();
+        }
+        return;
+    };
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    if copy.gone().as_secs_f32() < tooncraft_core::library_work_sheet_delay() {
+        return;
+    }
+    let title = tooncraft_core::library_work_title(tooncraft_core::LibraryWork::Export);
+    if crate::export::progress_sheet(ui, screen, &title, Some(copy.fraction()), true) {
+        st.saving = None;
+        st.to_save.clear();
+    }
+}
+
+impl ProjectsUi {
+    /// The copy of a project file handed out, while it is under way.
+    pub fn copying(&self) -> Option<&Copying> {
+        self.saving.as_ref().map(|(_, copy)| copy)
+    }
+
+    /// Looks whether the copy is over, and tells when it failed.
+    pub fn look_at_copy(&mut self) {
+        let Some(outcome) = self.copying().and_then(Copying::over) else { return };
+        if let (Some((to, _)), Err(e)) = (self.saving.take(), outcome) {
+            self.message = Some(format!("{} couldn't be saved: {e}", to.display()));
+        }
+    }
+
+    /// The window closes: the files not begun aren't asked about any more.
+    pub fn save_no_more(&mut self) {
+        self.to_save.clear();
     }
 }
 
@@ -1685,4 +1740,57 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         return SheetOutcome::Create(sheet.config());
     }
     SheetOutcome::Stay
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::copy_out::tests::{alone, beside, hold_next, made, until};
+
+    /// A project handed out is copied while the window goes on, nothing under its name until it is
+    /// whole; one that can't be saved is told, the project before it untouched.
+    #[test]
+    fn a_project_handed_out_is_copied_off_the_windows_thread_whole_or_not_at_all() {
+        let _alone = alone();
+        let (dir, from) = made("project");
+        let to = dir.join("out.bin");
+        std::fs::write(&to, b"the one saved before").unwrap();
+        let file =
+            tooncraft_core::ExportFile { path: from.to_string_lossy().into_owned(), file_name: "made.bin".to_owned() };
+        let ctx = egui::Context::default();
+        let frame = |st: &mut ProjectsUi| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let screen = ui.max_rect();
+                saving_sheet(ui, st, screen);
+            })
+            .textures_delta
+            .clear();
+        };
+        let mut st = ProjectsUi::default();
+        let gate = hold_next();
+        save_out(&mut st, &file, to.clone());
+        until("a block written", || {
+            frame(&mut st);
+            st.copying().unwrap().fraction() > 0.0
+        });
+        assert!(beside(&to).exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"the one saved before");
+        gate.open();
+        until("copied", || {
+            frame(&mut st);
+            st.copying().is_none()
+        });
+        assert!(st.message.is_none() && !beside(&to).exists());
+        assert_eq!(std::fs::read(&to).unwrap().len(), 3 << 20);
+        // no such folder
+        save_out(&mut st, &file, dir.join("gone").join("out.bin"));
+        until("the failure told", || {
+            frame(&mut st);
+            st.message.is_some()
+        });
+        assert!(st.message.unwrap().contains("out.bin couldn't be saved: "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
