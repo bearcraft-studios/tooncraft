@@ -286,7 +286,7 @@ A plugin's own changes send no events, so plugins can't set each other off in a 
 | `storage.get { key }`, `storage.set { key, value }`, `storage.delete { key }`, `storage.keys` | Any JSON value, kept with the plugin (1 MiB in all). |
 | `files.read { path }`, `files.write { path, data }`, `files.list { path? }`, `files.delete { path }` | Its own `data/` folder; `data` is base64. A path out of it is refused. |
 | `assets.read { path }` | A file from its package's `assets/`. |
-| `files.pick { accept? }` | A file the person picks, copied into `data/picked/` and told as a `picked` message (where the platform offers a picker to plugins). |
+| `files.pick { accept? }` | A file the person picks, copied into `data/picked/` and told as a `picked` message (`files` empty if none was picked). `accept` lists MIME types (`image/png`); none, or one the platform doesn't know: any file. |
 | `timers.after { ms }`, `timers.every { ms }`, `timers.cancel { timer }` | A `timer` message after `ms` (at least 10). |
 | `files.pick_folder` | `{ "request" }` at once; the system's folder picker shows (a document tree on Android, a folder dialog on the desktop), and the folder picked is granted to it and told as a `folder_picked` message with its handle (`f1`, `f2`, …; the same folder keeps its handle), or `"folder": null` if none was picked. See [Folders](#folders). |
 | `http.request { method?, url, headers?, body? }` | `{ "request" }` at once; the answer comes as an `http` message (`body` base64). Made only once the person let the plugin use the network, and only to the domains its manifest names (see [The network](#the-network)), else `not_allowed`. Android makes the request; the desktop answers status 0 and why. |
@@ -405,7 +405,8 @@ shows at a time (another plugin's closes, and it is told `panel_closed`). Rows, 
 ]
 ```
 
-At most 24 rows; a choice has at most 64 options, a row of colours 12. A touch comes back as a
+At most 24 rows; a choice has at most 64 options, a row of colours 12; a text row's words (400
+characters) may be several lines. A touch comes back as a
 `panel` message with the row's place, key and value: a slider's (stepped), a switch's 1 or 0, a
 choice's or a colour's place, a button's 1. `ui.close_panel` closes it.
 
@@ -549,7 +550,10 @@ the Craft apps' plugin host gives (`<prefix>_brush_in`, `_out`, `_import`, `_loa
   copy with an import's limits: two trillion steps, ten minutes, 2 GiB). Each brush it makes joins the
   brush of its name the app read of the file, or comes in on a new brush: the brush keeps the
   engine's key and its data's digest in its file, its data beside the library (`engine-data/`).
-  With the plugin off or gone it draws as the app read it.
+  With the plugin off or gone it draws as the app read it. What the answer says besides the brushes
+  (field 2, text, at most four of them, 800 characters each: a picture a brush names that the file
+  doesn't hold) is told to the person where they imported the file.
+- **Assets.** That copy reads its own package's files (`assets.read`), and no other method answers it.
 - **Look.** How a brush looks is asked once for each brush's data and kept (on the disk with the
   plugin, until it is imported again): its tips (one picked per stamp; masks, or pictures painting
   as far as they are opaque), how its stamps build up (over each other, towards their opacity, the
@@ -561,7 +565,9 @@ the Craft apps' plugin host gives (`<prefix>_brush_in`, `_out`, `_import`, `_loa
   asks about, a texture moved per dab and the lightness word.
 - **Strokes.** Each stroke's samples (as the brush's smoothing settles them) go to it, and the dabs it
   answers are laid by the app's own stamp engine: the sliders, the colour, the tools, undo and every
-  layer work as with any brush. A dab's threshold words make its tip hard, as a brush with
+  layer work as with any brush. A stroke's start tells, last (field 13, f32), how many of the screen's points
+  (Android's dp) a pixel of the layer spans, so an engine counts the hand's speed on the screen; it
+  isn't there for a brush's preview. A dab's threshold words make its tip hard, as a brush with
   anti-aliasing off draws: with a threshold over 0 (at most 1), each pixel its tip covers by more
   than 1 less the threshold paints fully, each it covers by no more than the next word's share
   (0 to 1) less than that not at all, and those between as they are (a threshold of a half and a
@@ -577,7 +583,8 @@ the Craft apps' plugin host gives (`<prefix>_brush_in`, `_out`, `_import`, `_loa
 - **Studio.** `studio` names one of its actions: `brush.data` hands it the current brush's data (in
   base64, while its own engine made the brush) and `brush.set_data { data }` keeps new data, its look
   asked again. The app's interfaces run that action in place of the brush editor
-  (`Session::brush_studio_action`).
+  (`Session::brush_studio_action`). While the studio's panel shows, picking another brush of the
+  engine's runs the action again, on that brush, and picking one that isn't its own closes the panel.
 
 The older way stays: `brushes.engine { id, label, accepts }` makes the plugin a brush engine for brush files ending in
 `accepts` (one to eight endings, letters and digits). While it is on, a brush file the person imports

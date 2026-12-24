@@ -279,7 +279,7 @@ fn the_room_set_aside_for_a_file_is_its_size_up_to_a_gigabyte_on_any_build() {
 #[test]
 fn the_log_says_what_a_file_taken_in_became() {
     // a brush shared to the app was logged "taken in as a project" (seen on the Legion)
-    assert_eq!(taken_as(&ProjectImport::Brushes), "as brushes");
+    assert_eq!(taken_as(&ProjectImport::Brushes { note: None }), "as brushes");
     assert_eq!(taken_as(&ProjectImport::Palette), "as a palette");
     assert_eq!(taken_as(&ProjectImport::Fonts), "as fonts");
     assert_eq!(taken_as(&ProjectImport::Project { id: "p".to_owned() }), "as a project");

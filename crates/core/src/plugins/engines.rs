@@ -9,7 +9,8 @@
 //!   name the app read of the file, or comes in on a new brush: the brush keeps the engine's key and
 //!   a digest of its data in its file (`extra`, [`BRUSH_KEY`]), the data itself beside the library
 //!   (`engine-data/<digest>`), so the library's own file stays small. With the plugin off or gone
-//!   the brush draws as the app read it.
+//!   the brush draws as the app read it. What the engine says of the file beside them (a picture a
+//!   brush names that the file doesn't hold) is handed back for the interface to tell.
 //! - **Look.** How a brush looks (its tips, how its stamps build up, its blend mode, whether it
 //!   erases, its texture, its second stroke) is asked once per brush data and kept: in memory, and
 //!   on the disk with the plugin (`<plugins>/<id>/looks/`, gone when the plugin is imported again).
@@ -31,7 +32,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use craft_plugin_host::brushes::{self as door, BrushCalls, Build, Engine, Look, TipKind, flag};
-use craft_plugin_host::doors::{self, DoorCopy, Limits, OpenDoors, Owner};
+use craft_plugin_host::doors::{self, DoorCopy, DoorData, Limits, OpenDoors, Owner};
+use craft_plugin_host::records::{Record, fields};
 use craft_plugin_host::runtime::{self, Config, EngineKind, Module};
 use craft_plugin_host::stop::Stop;
 use serde_json::{Value, json};
@@ -40,7 +42,7 @@ use tooncraft_engine::brush::{BlendMode, BrushSettings, Dab, GrainMode, Outside,
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::paint::BuildUp;
 
-use super::Plugins;
+use super::{Plugins, words};
 use crate::editor::outside::{EngineStart, EngineStroke, StrokeEngines};
 
 /// The doors ToonCraft answers: those its features have.
@@ -61,13 +63,49 @@ const DRAWING_LIMITS: Limits =
 const MAKING_LIMITS: Limits =
     Limits { memory: 2048 << 20, table: 10_000, start_fuel: 1_000_000, control_fuel: 100_000 };
 
+/// The field of an import's answer that says something of the file to the person (text, for the app
+/// to put in its words: [`words::plain`]), and the most of them and characters of each told.
+const SAID: u16 = 2;
+const MOST_SAYINGS: usize = 4;
+const MOST_SAID: usize = 800;
+/// What follows them when the engine has a studio.
+const TO_THE_STUDIO: &str = "To open a brush's studio, pick the brush, then Edit Brush.";
+
+/// The field of a stroke's start telling how many of the screen's points a pixel of the layer spans
+/// (f32), so an engine whose strokes go by speed counts the hand's on the screen.
+const BEGIN_SEEN_AT: u16 = 13;
+
 /// The most looks held in memory at once (the least lately used goes).
 const LOOKS_HELD: usize = 32;
+
+/// Whose copy a copy of a plugin's code is, and where its package is kept: a copy reads its own
+/// package's assets (`assets.read`: the pictures its brushes draw with) and nothing else of the app's.
+struct Packaged {
+    owner: Owner,
+    store: Option<PathBuf>,
+    version: String,
+}
+
+impl craft_plugin_host::utilities::UtilityData for Packaged {
+    fn answer(&mut self) -> &mut Vec<u8> {
+        self.owner.answer()
+    }
+}
+
+impl DoorData for Packaged {
+    fn owner(&self) -> &str {
+        &self.owner.id
+    }
+
+    fn asset(&self, path: &str) -> Option<Vec<u8>> {
+        super::package::read_asset(self.store.as_deref()?, &self.owner.id, &self.version, path)
+    }
+}
 
 /// The copy of a plugin's code its doors go through, its brush engine's calls if it is one, and
 /// the brushes it has read (by the app's id for each).
 pub(crate) struct Copy {
-    copy: DoorCopy<Owner>,
+    copy: DoorCopy<Packaged>,
     calls: Option<BrushCalls>,
     loaded: Vec<u64>,
 }
@@ -77,6 +115,7 @@ pub(crate) struct Copy {
 #[derive(Clone)]
 struct Opened {
     id: String,
+    version: String,
     engines: Vec<Engine>,
     code: Arc<[u8]>,
     controls: Vec<f32>,
@@ -207,9 +246,23 @@ pub(crate) fn engine_now(code: &Arc<[u8]>) -> runtime::Engine {
     )
 }
 
-/// A copy of `code` for one piece of work, on [`engine_now`]'s engine.
-fn copy_now(code: &Arc<[u8]>, id: &str, controls: &[f32]) -> Result<DoorCopy<Owner>, Stop> {
-    DoorCopy::start_on(&engine_now(code), code, Owner::new(id), MAKING_LIMITS, controls)
+/// What the engines on made of a brush file: each brush with its engine's key, and what they say of
+/// the file to the person.
+#[derive(Debug, Default)]
+pub(crate) struct Imported {
+    pub(crate) made: Vec<(String, door::Made)>,
+    pub(crate) said: Vec<String>,
+}
+
+/// What the record an engine answered an import with says to tell the person, in the app's words.
+fn read_said(record: &[u8]) -> Vec<String> {
+    fields(record)
+        .filter(|(f, _)| *f == SAID)
+        .filter_map(|(_, value)| std::str::from_utf8(value).ok())
+        .map(|said| words::plain(said).trim().chars().take(MOST_SAID).collect::<String>())
+        .filter(|said| !said.is_empty())
+        .take(MOST_SAYINGS)
+        .collect()
 }
 
 /// The engines plugin `id`'s card lists (checked as its manifest was read), keys made
@@ -245,11 +298,12 @@ impl EngineDoors {
         *locked(&self.library) = dir;
     }
 
-    /// Plugin `id`'s doors are `doors` now (none: closed), its code `code`, told `controls` by their
-    /// place, its manifest's `engines`. Why not, if they can't be.
+    /// Plugin `id`'s doors, at `version`, are `doors` now (none: closed), its code `code`, told
+    /// `controls` by their place, its manifest's `engines`. Why not, if they can't be.
     pub(crate) fn open(
         &self,
         id: &str,
+        version: &str,
         doors: Vec<&'static str>,
         code: &[u8],
         controls: Vec<f32>,
@@ -262,7 +316,7 @@ impl EngineDoors {
         // (on the plugin's own thread: its brushes draw as the app read them meanwhile)
         let code: Arc<[u8]> = Arc::from(code);
         let waited = compiled_for_doors(&code);
-        let copy = DoorCopy::start(&code, Owner::new(id), DRAWING_LIMITS, &controls)
+        let copy = DoorCopy::start(&code, self.packaged(id, version), DRAWING_LIMITS, &controls)
             .map_err(|stop| format!("its doors couldn't start: {}", stop.text()))?;
         log::info!(
             "plugin {id}: its doors' copy ready, {} ms of it waiting on its code compiled aside",
@@ -279,7 +333,7 @@ impl EngineDoors {
         self.open.open(id, doors, copy);
         let mut opened = locked(&self.opened);
         opened.retain(|o| o.id != id);
-        opened.push(Opened { id: id.to_owned(), engines, code, controls });
+        opened.push(Opened { id: id.to_owned(), version: version.to_owned(), engines, code, controls });
         opened.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(())
     }
@@ -398,11 +452,23 @@ impl EngineDoors {
         }
     }
 
+    /// What a copy of plugin `id`'s code at `version` reaches its package with.
+    fn packaged(&self, id: &str, version: &str) -> Packaged {
+        Packaged { owner: Owner::new(id), store: self.store.clone(), version: version.to_owned() }
+    }
+
+    /// A copy of `o`'s code for one piece of work, on [`engine_now`]'s engine.
+    fn copy_now(&self, o: &Opened) -> Result<DoorCopy<Packaged>, Stop> {
+        let engine = engine_now(&o.code);
+        DoorCopy::start_on(&engine, &o.code, self.packaged(&o.id, &o.version), MAKING_LIMITS, &o.controls)
+    }
+
     // ---- importing
 
     /// The brushes the engines on make of a brush file named `name` holding `bytes`: each with its
-    /// engine's key, its looks made as they come. Empty if no engine on reads it.
-    pub(crate) fn import(&self, name: &str, bytes: &[u8]) -> Vec<(String, door::Made)> {
+    /// engine's key, its looks made as they come, and what they say of the file. Empty if no engine
+    /// on reads it.
+    pub(crate) fn import(&self, name: &str, bytes: &[u8]) -> Imported {
         let readers: Vec<(Opened, usize)> = {
             let opened = locked(&self.opened);
             opened
@@ -410,13 +476,13 @@ impl EngineDoors {
                 .flat_map(|o| door::engines_for(&o.engines, name).map(|(at, _)| (o.clone(), at)).collect::<Vec<_>>())
                 .collect()
         };
-        let mut out = Vec::new();
+        let mut out = Imported::default();
         for (o, at) in readers {
             let Some(engine) = o.engines.get(at).cloned() else { continue };
             let started = std::time::Instant::now();
             let made = (|| {
                 // (on the thread importing: the interpreter's if the code isn't compiled yet)
-                let mut copy = copy_now(&o.code, &o.id, &o.controls)?;
+                let mut copy = self.copy_now(&o)?;
                 let calls = BrushCalls::of(&mut copy).ok_or(Stop::Damaged)?;
                 let record = door::file_record(name, bytes);
                 let answer = calls.import(&mut copy, at, &record, (door::IMPORT_FUEL, door::MOST_IMPORT_TIME))?;
@@ -428,17 +494,21 @@ impl EngineDoors {
                     let look = calls.load(&mut copy, at, &door::load_record(binding.id(), &m.data, false))?;
                     self.take_look(&o.id, &binding, look.as_deref());
                 }
-                Ok::<_, Stop>(made)
+                Ok::<_, Stop>((made, read_said(&answer)))
             })();
             match made {
-                Ok(made) => {
+                Ok((made, said)) => {
                     log::info!(
                         "{} brushes made of a brush file by {} in {} ms",
                         made.len(),
                         engine.key,
                         started.elapsed().as_millis()
                     );
-                    out.extend(made.into_iter().map(|m| (engine.key.clone(), m)));
+                    // (where a brush's studio is, for what it says to do there)
+                    let studio = engine.studio.is_some() && !said.is_empty() && !made.is_empty();
+                    out.made.extend(made.into_iter().map(|m| (engine.key.clone(), m)));
+                    out.said.extend(said);
+                    out.said.extend(studio.then(|| TO_THE_STUDIO.to_owned()));
                 }
                 Err(Stop::Cancelled) => {}
                 Err(stop) => self.stopped(&o.id, stop),
@@ -519,7 +589,7 @@ impl EngineDoors {
                 return;
             };
             let made = (|| {
-                let mut copy = copy_now(&opened.code, &opened.id, &opened.controls)?;
+                let mut copy = me.copy_now(&opened)?;
                 let calls = BrushCalls::of(&mut copy).ok_or(Stop::Damaged)?;
                 calls.load(&mut copy, at, &door::load_record(binding.id(), &data, false))
             })();
@@ -553,7 +623,7 @@ impl EngineDoors {
         let Some((opened, at)) = self.engine(key) else { return };
         let binding = Binding { key: key.to_owned(), data: digest(data) };
         let made = (|| {
-            let mut copy = copy_now(&opened.code, &opened.id, &opened.controls)?;
+            let mut copy = self.copy_now(&opened)?;
             let calls = BrushCalls::of(&mut copy).ok_or(Stop::Damaged)?;
             calls.load(&mut copy, at, &door::load_record(binding.id(), data, false))
         })();
@@ -573,7 +643,7 @@ impl EngineDoors {
         let mut held = locked(&copy);
         let Copy { copy: code, calls, loaded } = &mut *held;
         let calls = calls.as_ref()?;
-        let begin = door::Begin {
+        let mut begin = door::Begin {
             brush: binding.id(),
             colour: [start.colour.r, start.colour.g, start.colour.b],
             secondary: [start.secondary.r, start.secondary.g, start.secondary.b],
@@ -588,7 +658,12 @@ impl EngineDoors {
             under: None,
         }
         .record();
-        let load = |code: &mut DoorCopy<Owner>, loaded: &mut Vec<u64>| -> Result<bool, Stop> {
+        if let Some(seen_at) = start.seen_at.filter(|v| v.is_finite() && *v > 0.0) {
+            let mut seen = Record::default();
+            seen.floats(BEGIN_SEEN_AT, &[seen_at]);
+            begin.extend(seen.bytes());
+        }
+        let load = |code: &mut DoorCopy<Packaged>, loaded: &mut Vec<u64>| -> Result<bool, Stop> {
             let Some(data) = self.data_of(&binding.data) else { return Ok(false) };
             let read = calls.load(code, at, &door::load_record(binding.id(), &data, true))?.is_some();
             if read {

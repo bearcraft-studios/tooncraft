@@ -40,6 +40,7 @@ pub mod registry;
 mod registry_tests;
 #[cfg(test)]
 mod tests;
+mod words;
 mod work;
 
 use std::collections::HashSet;
@@ -391,6 +392,9 @@ pub struct Plugins {
     platform: Mutex<Option<Arc<dyn PluginPlatform>>>,
     /// The plugin whose panel shows, if one does.
     panel: Mutex<Option<Arc<HostShared>>>,
+    /// The brush studio (an engine's, [`engines::EngineDoors::studio_of`]) opened last, until its
+    /// panel closes: it goes with the brush in hand ([`Plugins::studio_follows`]).
+    studio: Mutex<Option<StudioOpen>>,
     /// The doors plugins opened, and the brush engines behind them.
     pub(crate) engines: Arc<engines::EngineDoors>,
     /// The app's way into folders outside it (granted to plugins), if the platform gave one.
@@ -516,6 +520,7 @@ impl Plugins {
                 commands_queue: Mutex::new(Vec::new()),
                 platform: Mutex::new(None),
                 panel: Mutex::new(None),
+                studio: Mutex::new(None),
                 engines,
                 folder_access: Mutex::new(None),
                 projects: Mutex::new(None),
@@ -836,7 +841,7 @@ impl Plugins {
         let card = self.listed().files.iter().find(|p| p.manifest.id == host.id).map(|p| p.card.clone());
         let engines = card.map(|c| engines::engines_of(&c, &host.id)).unwrap_or_default();
         // (on its own thread, which waits while the copy's code is compiled aside)
-        self.engines.open(&host.id, doors, &code, controls, engines)?;
+        self.engines.open(&host.id, &host.version, doors, &code, controls, engines)?;
         // turned off while its copy started (compiling it takes a moment): closed again
         if host.stopping() || self.host(&host.id).is_none_or(|h| !Arc::ptr_eq(&h, host)) {
             self.engines.close(&host.id);
@@ -934,6 +939,7 @@ impl Plugins {
     /// `host`'s panel is the one showing: any other closes (its plugin told so).
     pub(crate) fn claim_panel(&self, host: &Arc<HostShared>) {
         let was = lock(&self.panel).replace(Arc::clone(host));
+        self.studio_gone(|id| id != host.id);
         if let Some(was) = was.filter(|was| !Arc::ptr_eq(was, host)) {
             let closed = was.registry().close_panel();
             if let Some(closed) = closed {
@@ -950,7 +956,45 @@ impl Plugins {
             *slot = None;
         }
         drop(slot);
+        self.studio_gone(|id| id == host.id);
         self.bump();
+    }
+
+    // ---- brush studios
+
+    /// The studio opened last is over, if its plugin is one `of` names.
+    fn studio_gone(&self, of: impl FnOnce(&str) -> bool) {
+        let mut studio = lock(&self.studio);
+        if studio.as_ref().is_some_and(|s| of(&s.plugin)) {
+            *studio = None;
+        }
+    }
+
+    /// The brush in hand may be another than the one the studio showing was opened on: the studio
+    /// opens again on it if its engine made that too; if another was picked for the tool, it closes,
+    /// as what it would change is no longer in hand (a tool taken up for a moment, an eraser, leaves
+    /// it). So a studio doesn't show one brush, or that it has none, while another of its draws.
+    fn studio_follows(&self, st: &crate::State) {
+        let (brush, tool) = (st.editor.brush(), st.editor.tool());
+        let (open, its_own) = {
+            let mut studio = lock(&self.studio);
+            let Some(open) = studio.as_mut() else { return };
+            if open.brush.as_ref().is_some_and(|(_, id)| *id == brush.id) {
+                return;
+            }
+            let its = engines::Binding::of(brush).and_then(|b| self.engines.studio_of(&b.key));
+            let its_own = its.as_ref() == Some(&open.key);
+            if !its_own && open.brush.as_ref().is_some_and(|(t, _)| *t != tool) {
+                return;
+            }
+            open.brush = Some((tool, brush.id.clone()));
+            (open.clone(), its_own)
+        };
+        match self.host(&open.plugin).filter(|_| its_own) {
+            Some(host) => host.post(open.command(artwork::context_of(st))),
+            None => self.close_panel(),
+        }
+        self.wake();
     }
 
     // ---- what the session tells
@@ -971,6 +1015,7 @@ impl Plugins {
     /// The session's state `st` looked at after the interface's call: the events of what changed,
     /// to the plugins listening for them.
     pub(crate) fn notice_changes(&self, st: &crate::State) {
+        self.studio_follows(st);
         let bits = self.listening.load(Ordering::Relaxed);
         if bits == 0 {
             return;
@@ -1430,6 +1475,23 @@ pub(crate) fn shade_accent(theme: &mut crate::chrome::Theme, accent: u32) {
     theme.row_selected = third;
 }
 
+/// A brush studio opened: the action that opens it (its key, its plugin and its name there) and the
+/// tool and the brush in hand it was opened on (its id).
+#[derive(Clone, Debug)]
+struct StudioOpen {
+    key: String,
+    plugin: String,
+    short: String,
+    brush: Option<(crate::editor::Tool, String)>,
+}
+
+impl StudioOpen {
+    /// The message that runs its action, `context` its arguments.
+    fn command(&self, context: Value) -> Value {
+        json!({ "type": "command", "command": format!("{}:{}", self.plugin, self.short), "args": context })
+    }
+}
+
 /// What plugins watch of `st`.
 fn watched_of(st: &crate::State) -> Watched {
     let e = &st.editor;
@@ -1710,9 +1772,19 @@ impl Plugins {
         });
         if let Some((id, short)) = card_action {
             let Some(host) = self.host(&id) else { return false };
-            host.post(
-                json!({ "type": "command", "command": format!("{id}:{short}"), "args": self.side.artwork.context() }),
-            );
+            let is_studio = self
+                .engines
+                .engines()
+                .iter()
+                .any(|(_, engines)| engines.iter().any(|e| e.studio.as_ref() == Some(&key)));
+            let action = StudioOpen { plugin: id, short, brush: self.app.brush_in_hand(), key };
+            host.post(action.command(self.side.artwork.context()));
+            if is_studio {
+                *lock(&self.studio) = Some(action);
+            } else {
+                // (another of its panels may show in the studio's place)
+                self.studio_gone(|id| id == action.plugin);
+            }
             host.mark_dirty();
             self.wake();
             return true;
@@ -1763,6 +1835,7 @@ impl Plugins {
 
     /// The panel showing closed by the person: its plugin told.
     pub fn close_panel(&self) {
+        self.studio_gone(|_| true);
         let Some(host) = lock(&self.panel).take() else { return };
         let closed = {
             let mut registry = host.registry();
@@ -1846,6 +1919,7 @@ impl Plugins {
             }
         };
         host.registry().panel = Some(shown);
+        self.studio_gone(|_| true);
         self.claim_panel(&host);
         self.wake();
         true

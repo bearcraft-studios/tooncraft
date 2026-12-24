@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -364,8 +365,8 @@ private fun PluginCard(vm: CanvasViewModel, plugin: PluginInfo, onRemove: () -> 
 
 /**
  * A plugin's panel, or a filter's, while one shows: a card at the right under the top bar, its title
- * and Done, then its rows as Settings' rows are drawn. A slider is told as it lets go, the rest at
- * once.
+ * and Done, then its rows as Settings' rows are drawn, scrolling where the screen is lower than they
+ * are. A slider is told as it lets go, the rest at once.
  */
 @Composable
 fun PluginPanelView(vm: CanvasViewModel, w: Float, h: Float) {
@@ -375,7 +376,7 @@ fun PluginPanelView(vm: CanvasViewModel, w: Float, h: Float) {
     val width = 340f
     val left = w - width - 10f
     val top = Look.sizes.topBar + 10f
-    Box(Modifier.offset(left.dp, top.dp).width(width.dp).popoverCard().blockTouches()) {
+    Box(Modifier.offset(left.dp, top.dp).width(width.dp).heightIn(max = maxOf(h - top - 10f, 120f).dp).popoverCard().blockTouches()) {
         Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
             Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { Words(panel.title, 20f, rgb(t.foreground), weight = FontWeight.Bold) }
@@ -384,7 +385,10 @@ fun PluginPanelView(vm: CanvasViewModel, w: Float, h: Float) {
                     vm.pluginsChanged()
                 }) { Words("Done", 17f, rgb(t.accent1)) }
             }
-            Column(Modifier.padding(horizontal = 10.dp).fillMaxWidth().background(rgb(t.settingsCard), RoundedCornerShape(10.dp))) {
+            Column(
+                Modifier.weight(1f, fill = false).padding(horizontal = 10.dp).fillMaxWidth().background(rgb(t.settingsCard), RoundedCornerShape(10.dp))
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 // what the panel holds: rows, drawn as the app's own
                 val rows = when (val body = panel.body) {
                     is PanelBody.Rows -> body.rows

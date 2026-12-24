@@ -198,8 +198,10 @@ fn import_brushes(session: &Session, st: &mut BrushUi) {
     let result = std::fs::read(&path)
         .map_err(|e| e.to_string())
         .and_then(|bytes| session.import_brushes(bytes, name).map_err(|e| e.to_string()));
-    if let Err(e) = result {
-        st.message = Some(format!("{} couldn't be imported: {e}", path.display()));
+    match result {
+        // what there is to tell of it (a picture a brush names that the file doesn't hold)
+        Ok(said) => st.message = said,
+        Err(e) => st.message = Some(format!("{} couldn't be imported: {e}", path.display())),
     }
 }
 

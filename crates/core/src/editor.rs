@@ -3654,7 +3654,8 @@ impl Editor {
         let engine = if target.is_pixel() && !vector_brush {
             let start_size = brush.size_px(brush.default_size) / scale;
             let canvas = [target.pixels.width() as f32, target.pixels.height() as f32];
-            self.outside_stroke(&brush, size, start_size, canvas)
+            let seen_at = self.view.zoom() * scale / self.viewport.density.max(1e-3);
+            self.outside_stroke(&brush, size, start_size, canvas, seen_at)
         } else {
             None
         };
@@ -3742,13 +3743,14 @@ impl Editor {
 
     /// How the brush engine outside the app that made `brush` (a plugin's) lays a stroke of it at
     /// `size` pixels of the layer (the brush starting at `start_size`) on a layer `canvas` pixels
-    /// in size, if it is on and ready.
+    /// in size, each spanning `seen_at` of the screen's points, if it is on and ready.
     fn outside_stroke(
         &self,
         brush: &BrushSettings,
         size: f32,
         start_size: f32,
         canvas: [f32; 2],
+        seen_at: f32,
     ) -> Option<outside::EngineStroke> {
         let engines = self.stroke_engines.clone()?;
         let tool = match self.tool {
@@ -3767,6 +3769,7 @@ impl Editor {
             seed: u32::try_from(self.strokes.wrapping_add(1) & 0xFFFF_FFFF).unwrap_or(1),
             turn: self.view_turn().0,
             canvas,
+            seen_at: Some(seen_at),
         };
         engines.stroke(brush, &start)
     }

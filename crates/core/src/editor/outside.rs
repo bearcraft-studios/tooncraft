@@ -29,6 +29,9 @@ pub(crate) struct EngineStart {
     pub turn: f32,
     /// The layer's own size, pixels.
     pub canvas: [f32; 2],
+    /// How many of the screen's points (Android's dp) a pixel of the layer spans; none for a stroke
+    /// drawn on no view (a brush's preview).
+    pub seen_at: Option<f32>,
 }
 
 /// How an outside engine lays a stroke.

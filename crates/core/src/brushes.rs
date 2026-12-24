@@ -358,6 +358,7 @@ pub(crate) fn preview_by(
         seed: 1,
         turn: 0.0,
         canvas: [w as f32, h as f32],
+        seen_at: None,
     };
     let engine = engines.and_then(|e| e.stroke(b, &start));
     let mut settings = engine.as_ref().map_or_else(|| b.clone(), |e| e.brush.clone());

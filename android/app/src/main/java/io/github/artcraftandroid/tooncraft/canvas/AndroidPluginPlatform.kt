@@ -11,19 +11,20 @@ import java.net.URL
 /**
  * What plugins ask of Android (crates/core plugins.rs): [wakeUp] when one changed
  * something the interface shows (called from a plugin's thread: it hops to the main thread
- * itself), its HTTP requests, made whole on the plugin's request thread, and the system's folder
- * picker for a plugin's own ask ([askFolder], from its thread too: what is picked comes back
- * through Plugins.pluginFolderPicked). The file picker for plugins comes later.
+ * itself), its HTTP requests, made whole on the plugin's request thread, and the system's file and
+ * folder pickers for a plugin's own ask ([askFile], [askFolder], from its thread too: what is picked
+ * comes back through Plugins.filePicked and Plugins.pluginFolderPicked).
  */
 class AndroidPluginPlatform(
     private val wakeUp: () -> Unit,
+    private val askFile: (plugin: String, request: ULong, accept: List<String>) -> Boolean,
     private val askFolder: (plugin: String, request: ULong) -> Boolean,
 ) : PluginPlatform {
     override fun wake() = wakeUp()
 
     override fun fetch(request: PluginRequest): PluginResponse = fetchWhole(request)
 
-    override fun pickFile(plugin: String, request: ULong, accept: List<String>): Boolean = false
+    override fun pickFile(plugin: String, request: ULong, accept: List<String>): Boolean = askFile(plugin, request, accept)
 
     /** A folder control's folder is picked by its card itself (the Plugins page's folder row). */
     override fun pickFolder(key: String): Boolean = false

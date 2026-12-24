@@ -227,7 +227,10 @@ pub enum ProjectImport {
         path: Option<String>,
         note: Option<String>,
     },
-    Brushes,
+    /// Brushes, with a note to tell (none when there is nothing to).
+    Brushes {
+        note: Option<String>,
+    },
     Fonts,
     /// A palette, made current.
     Palette,
@@ -1850,7 +1853,7 @@ impl ProjectLibrary {
             e if crate::library_import::BRUSH_ENDINGS.contains(&e) || engines_read() => {
                 return session
                     .import_brushes(bytes, file_name)
-                    .map(|()| ProjectImport::Brushes)
+                    .map(|note| ProjectImport::Brushes { note })
                     .map_err(|e| FileError::NotAProject { reason: e.to_string() });
             }
             "palette" => {

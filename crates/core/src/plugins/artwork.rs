@@ -126,6 +126,11 @@ impl ToonApp {
         super::lock(&self.session).upgrade()
     }
 
+    /// The current tool and the id of the brush it holds.
+    pub(crate) fn brush_in_hand(&self) -> Option<(crate::editor::Tool, String)> {
+        self.read(|st| (st.editor.tool(), st.editor.brush().id.clone()))
+    }
+
     /// Plugin `by`'s host, if it runs.
     fn host_of(&self, by: PluginRef<'_>) -> Option<Arc<HostShared>> {
         self.plugins.upgrade()?.host(by.id)
@@ -463,14 +468,7 @@ impl ArtworkAccess for ToonApp {
     }
 
     fn context(&self) -> Value {
-        self.read(|st| {
-            let e = &st.editor;
-            let row = e.clip().and_then(|c| c.layers.get(e.selected_layer())).map(|r| r.id);
-            let drawing = e.current_drawing().map(|d| d.id);
-            let layer = e.current_drawing().and_then(|d| d.layers.get(e.selected_drawing_layer())).map(|l| l.id);
-            json!({ "row": row, "drawing": drawing, "layer": layer, "frame": e.frame() })
-        })
-        .unwrap_or(Value::Null)
+        self.read(context_of).unwrap_or(Value::Null)
     }
 
     fn notice(&self, words: &str) {
@@ -851,6 +849,15 @@ fn layers_set(state: &mut Call<'_>, args: &Value) -> Answer {
         })
         .ok_or_else(ApiError::no_document)?;
     Ok(json!({ "done": done }))
+}
+
+/// What a command is handed of the project: the row, the drawing and its layer selected, and the frame.
+pub(crate) fn context_of(st: &crate::State) -> Value {
+    let e = &st.editor;
+    let row = e.clip().and_then(|c| c.layers.get(e.selected_layer())).map(|r| r.id);
+    let drawing = e.current_drawing().map(|d| d.id);
+    let layer = e.current_drawing().and_then(|d| d.layers.get(e.selected_drawing_layer())).map(|l| l.id);
+    json!({ "row": row, "drawing": drawing, "layer": layer, "frame": e.frame() })
 }
 
 /// The brush a plugin's studio works on: the current tool's (the brush editor's while it is open),

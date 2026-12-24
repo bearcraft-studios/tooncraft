@@ -37,8 +37,11 @@ impl PluginPlatform for DesktopPlatform {
         }
     }
 
-    fn pick_file(&self, _plugin: String, _request: u64, _accept: Vec<String>) -> bool {
-        false
+    /// Kept for the interface's thread, which shows the picker as it next draws ([`frame`]).
+    fn pick_file(&self, plugin: String, request: u64, accept: Vec<String>) -> bool {
+        let kept = keep_file_ask(plugin, request, accept);
+        self.wake();
+        kept
     }
 
     /// (A folder control's folder is picked by the card itself: [`folder_row`].)
@@ -63,7 +66,11 @@ impl PluginPlatform for DesktopPlatform {
 /// the interface's thread.
 static FOLDER_ASKS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
 
-/// The most folder asks kept waiting: a plugin asking on and on doesn't open a picker for each.
+/// The files plugins asked for (`files.pick`), each its plugin, its request and the types it takes,
+/// waiting for the interface's thread.
+static FILE_ASKS: std::sync::Mutex<Vec<(String, u64, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The most asks of either kind kept waiting: a plugin asking on and on doesn't open a picker for each.
 const MOST_ASKS: usize = 8;
 
 /// The folders plugins asked for since this was last asked, in order.
@@ -86,6 +93,63 @@ fn answer_folder_asks(plugins: &Plugins) {
             None => plugins.plugin_folder_picked(plugin, request, None, String::new()),
         }
     }
+}
+
+/// A plugin's ask for a file kept for [`answer_file_asks`]; false if too many wait already.
+fn keep_file_ask(plugin: String, request: u64, accept: Vec<String>) -> bool {
+    let mut asks = FILE_ASKS.lock().unwrap_or_else(|e| e.into_inner());
+    let room = asks.len() < MOST_ASKS;
+    if room {
+        asks.push((plugin, request, accept));
+    }
+    room
+}
+
+/// The system's file picker (`pick`, taking files of these endings; none: any) for each file a
+/// plugin asked for, what was picked (or nothing) handed back to it.
+fn answer_file_asks(plugins: &Plugins, pick: impl Fn(&[&str]) -> Option<std::path::PathBuf>) {
+    let asks = std::mem::take(&mut *FILE_ASKS.lock().unwrap_or_else(|e| e.into_inner()));
+    for (plugin, request, accept) in asks {
+        let picked = pick(&endings_of(&accept)).and_then(|path| {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match std::fs::read(&path) {
+                Ok(bytes) => Some((name, bytes)),
+                Err(e) => {
+                    tooncraft_core::applog::log_line(
+                        tooncraft_core::applog::LogLevel::Warning,
+                        "plugin".into(),
+                        format!("a file picked for {plugin} couldn't be read: {e}"),
+                    );
+                    None
+                }
+            }
+        });
+        let (name, bytes) = picked.map_or((String::new(), None), |(name, bytes)| (name, Some(bytes)));
+        plugins.file_picked(plugin, request, name, bytes);
+    }
+}
+
+/// The endings of the files of the MIME types `accept`; none (any file) if one isn't known here.
+fn endings_of(accept: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    for mime in accept {
+        match mime.as_str() {
+            "image/*" => out.extend(["png", "jpg", "jpeg", "webp", "gif", "bmp"]),
+            "image/jpeg" => out.extend(["jpg", "jpeg"]),
+            "image/png" | "image/webp" | "image/gif" | "image/bmp" => out.extend(mime.strip_prefix("image/")),
+            "application/json" => out.push("json"),
+            "text/plain" => out.push("txt"),
+            _ => return Vec::new(),
+        }
+    }
+    out
+}
+
+/// The system's own file picker.
+fn system_file(endings: &[&str]) -> Option<std::path::PathBuf> {
+    let dialog = rfd::FileDialog::new();
+    let dialog = if endings.is_empty() { dialog } else { dialog.add_filter("Files", endings) };
+    dialog.pick_file()
 }
 
 /// The Plugins page's state between frames.
@@ -540,6 +604,7 @@ pub fn frame(ui: &mut Ui, session: &Session, screen: Rect) -> Vec<tooncraft_core
         crate::plugin_drawn::web_card(ui, &plugins, at);
     }
     answer_folder_asks(&plugins);
+    answer_file_asks(&plugins, system_file);
     safe_mode(ui, &plugins, screen);
     plugins.take_commands()
 }
@@ -555,7 +620,7 @@ pub fn safe_mode(ui: &mut Ui, plugins: &Plugins, screen: Rect) {
 }
 
 /// A plugin's panel or a filter's, while one shows: a card at the right under the top bar, its title
-/// and Done, then its rows.
+/// and Done, then its rows, scrolling where the window is lower than they are.
 fn panel(ui: &mut Ui, plugins: &Plugins, screen: Rect) {
     let Some(shown) = plugins.panel() else { return };
     let width = 340.0;
@@ -580,65 +645,70 @@ fn panel(ui: &mut Ui, plugins: &Plugins, screen: Rect) {
                 });
                 // what the panel holds: rows, drawn as the app's own
                 let PanelBody::Rows { rows } = &shown.body;
-                card(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (i, row) in rows.iter().enumerate() {
-                        if i > 0 {
-                            line(ui);
-                        }
-                        let touch = |value: f32| {
-                            plugins.panel_touched(i as u32, value);
-                        };
-                        match row {
-                            PanelRow::Text { text } => {
-                                ui.label(words(text, 14.0, theme().settings_label));
+                let room = (screen.bottom() - 22.0 - ui.cursor().top()).max(80.0);
+                let area = egui::ScrollArea::vertical().max_height(room);
+                let salt = ("plugin panel", &shown.title);
+                crate::scroll::area(ui, crate::scroll::ScrollList::PluginPanel, salt, area, false, |ui| {
+                    card(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (i, row) in rows.iter().enumerate() {
+                            if i > 0 {
+                                line(ui);
                             }
-                            PanelRow::Slider { label, least, most, step, value, unit } => {
-                                let id = ui.scope_id().with(("panel slider", i, label));
-                                if let Some(v) = slider_row(ui, id, label, (*least, *most, *step), *value, unit) {
-                                    touch(v);
+                            let touch = |value: f32| {
+                                plugins.panel_touched(i as u32, value);
+                            };
+                            match row {
+                                PanelRow::Text { text } => {
+                                    ui.label(words(text, 14.0, theme().settings_label));
                                 }
-                            }
-                            PanelRow::Switch { label, on } => {
-                                if switch_row(ui, label, *on) {
-                                    touch(if *on { 0.0 } else { 1.0 });
+                                PanelRow::Slider { label, least, most, step, value, unit } => {
+                                    let id = ui.scope_id().with(("panel slider", i, label));
+                                    if let Some(v) = slider_row(ui, id, label, (*least, *most, *step), *value, unit) {
+                                        touch(v);
+                                    }
                                 }
-                            }
-                            PanelRow::Choice { label, options, chosen } => {
-                                let (r, response) =
-                                    ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-                                let p = ui.painter();
-                                let picked = options.get(*chosen as usize).map(String::as_str).unwrap_or_default();
-                                name_and_value(p, r, 40.0, label, picked, theme().accent1);
-                                if response.clicked() && !options.is_empty() {
-                                    touch(((*chosen as usize + 1) % options.len()) as f32);
+                                PanelRow::Switch { label, on } => {
+                                    if switch_row(ui, label, *on) {
+                                        touch(if *on { 0.0 } else { 1.0 });
+                                    }
                                 }
-                            }
-                            PanelRow::Button { label } => {
-                                if button_row(ui, label, false) {
-                                    touch(1.0);
+                                PanelRow::Choice { label, options, chosen } => {
+                                    let (r, response) =
+                                        ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                                    let p = ui.painter();
+                                    let picked = options.get(*chosen as usize).map(String::as_str).unwrap_or_default();
+                                    name_and_value(p, r, 40.0, label, picked, theme().accent1);
+                                    if response.clicked() && !options.is_empty() {
+                                        touch(((*chosen as usize + 1) % options.len()) as f32);
+                                    }
                                 }
-                            }
-                            PanelRow::Colours { label, colours, chosen } => {
-                                ui.horizontal(|ui| {
-                                    ui.label(words(label, 14.0, theme().settings_label));
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        for (k, colour) in colours.iter().enumerate().rev() {
-                                            let (r, response) =
-                                                ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                                            if *chosen == Some(k as u32) {
-                                                ui.painter().circle_filled(r.center(), 14.0, c(theme().accent1));
+                                PanelRow::Button { label } => {
+                                    if button_row(ui, label, false) {
+                                        touch(1.0);
+                                    }
+                                }
+                                PanelRow::Colours { label, colours, chosen } => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(words(label, 14.0, theme().settings_label));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            for (k, colour) in colours.iter().enumerate().rev() {
+                                                let (r, response) =
+                                                    ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                                                if *chosen == Some(k as u32) {
+                                                    ui.painter().circle_filled(r.center(), 14.0, c(theme().accent1));
+                                                }
+                                                ui.painter().circle_filled(r.center(), 11.0, c(*colour));
+                                                if response.clicked() {
+                                                    touch(k as f32);
+                                                }
                                             }
-                                            ui.painter().circle_filled(r.center(), 11.0, c(*colour));
-                                            if response.clicked() {
-                                                touch(k as f32);
-                                            }
-                                        }
+                                        });
                                     });
-                                });
+                                }
                             }
                         }
-                    }
+                    });
                 });
             });
     });
@@ -686,5 +756,95 @@ pub fn with_plugin_rows<A: Copy>(
 pub fn run_pick(session: &Session, extra: &[tooncraft_core::plugins::PluginAction], at: usize) {
     if let (Some(plugins), Some(action)) = (session.plugins(), extra.get(at)) {
         plugins.run_action(action.key.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scroll_tests::{qr_brush_studio, waited};
+
+    /// The desktop's way with files, with no window to wake.
+    struct Quiet;
+
+    impl PluginPlatform for Quiet {
+        fn wake(&self) {}
+
+        fn fetch(&self, _: PluginRequest) -> PluginResponse {
+            PluginResponse { status: 0, headers: Vec::new(), body: Vec::new(), error: None }
+        }
+
+        fn pick_file(&self, plugin: String, request: u64, accept: Vec<String>) -> bool {
+            keep_file_ask(plugin, request, accept)
+        }
+
+        fn pick_folder(&self, _: String) -> bool {
+            false
+        }
+
+        fn pick_plugin_folder(&self, _: String, _: u64) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn the_file_picker_shows_the_types_a_plugin_asks_for_or_any() {
+        let of = |types: &[&str]| {
+            let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+            endings_of(&types).join(" ")
+        };
+        assert_eq!(of(&["image/png", "image/jpeg"]), "png jpg jpeg");
+        assert_eq!(of(&["image/*"]), "png jpg jpeg webp gif bmp");
+        assert_eq!(of(&["image/png", "application/x-odd"]), "", "any file");
+        assert_eq!(of(&[]), "");
+    }
+
+    /// A picture picked for a brush's studio reaches it: the studio's Pattern row says one is
+    /// attached.
+    #[test]
+    fn a_picture_a_plugins_studio_asks_for_is_picked_on_the_interfaces_thread_and_handed_to_it() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-plugin-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = Session::new();
+        let plugins = qr_brush_studio(&session, &dir);
+        plugins.use_platform(Arc::new(Quiet));
+        let rows = || {
+            plugins.panel().map_or_else(Vec::new, |p| {
+                let PanelBody::Rows { rows } = p.body;
+                rows
+            })
+        };
+        let row = |is: &dyn Fn(&PanelRow) -> bool| rows().iter().position(is);
+        let page = |r: &PanelRow| matches!(r, PanelRow::Choice { label, .. } if label == "Page");
+        waited("its Page row", || row(&page).is_some());
+        let at = row(&page).unwrap();
+        let last = match &rows()[at] {
+            PanelRow::Choice { options, .. } => options.len() - 1,
+            _ => 0,
+        };
+        plugins.panel_touched(at as u32, last as f32);
+        let attach = |r: &PanelRow| matches!(r, PanelRow::Button { label } if label.starts_with("Pattern: attach"));
+        let png = dir.join("bar.png");
+        std::fs::write(&png, include_bytes!("../../crates/core/src/plugins/engines/ibis-older.png")).unwrap();
+        // closed with nothing picked the first time, the picture the second
+        for picked in [None, Some(png)] {
+            waited("its Pattern row", || row(&attach).is_some());
+            plugins.panel_touched(row(&attach).unwrap() as u32, 1.0);
+            waited("its ask", || !FILE_ASKS.lock().unwrap().is_empty());
+            let shown = std::cell::RefCell::new(Vec::new());
+            answer_file_asks(&plugins, |endings| {
+                shown.borrow_mut().push(endings.join(" "));
+                picked.clone()
+            });
+            println!("the picker showed {:?}", shown.borrow());
+            assert_eq!(shown.borrow().len(), 1);
+            assert!(shown.borrow()[0].contains("png"), "pictures are asked for: {:?}", shown.borrow());
+        }
+        waited("the picture attached", || {
+            row(&|r| matches!(r, PanelRow::Button { label } if label == "Pattern: a picture attached")).is_some()
+        });
+        plugins.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

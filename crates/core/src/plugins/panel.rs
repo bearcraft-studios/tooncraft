@@ -113,7 +113,12 @@ fn number_of(row: &Value, name: &str) -> Option<f32> {
 pub(crate) fn read_row(row: &Value) -> Option<PanelRow> {
     let kind = row.get("type")?.as_str()?;
     Some(match kind {
-        "text" => PanelRow::Text { text: text_of(row, "text", 400)? },
+        "text" => {
+            // (a few lines, a picture drawn in blocks say: each line shown plainly)
+            let text = row.get("text")?.as_str()?;
+            let holds = plain(&text.replace('\n', " "), 400);
+            PanelRow::Text { text: holds.then(|| text.to_owned())? }
+        }
         "slider" => {
             let (least, most) = (number_of(row, "least")?, number_of(row, "most")?);
             let step = number_of(row, "step").unwrap_or(1.0);
@@ -239,6 +244,12 @@ mod tests {
                 unit: String::new()
             })
         );
+        // words may be a few lines, a label not
+        let lines = json!({ "type": "text", "text": "\u{2591}\u{2588}\n\u{2588}\u{2591}" });
+        assert_eq!(read_row(&lines), Some(PanelRow::Text { text: "\u{2591}\u{2588}\n\u{2588}\u{2591}".into() }));
+        assert!(read_row(&json!({ "type": "text", "text": "a\u{202e}\nb" })).is_none());
+        assert!(read_row(&json!({ "type": "text", "text": "\n" })).is_none());
+        assert!(read_row(&json!({ "type": "button", "label": "a\nb" })).is_none());
         assert!(read_row(&json!({ "type": "slider", "label": "S", "least": 5, "most": 1 })).is_none());
         assert!(read_row(&json!({ "type": "choice", "label": "C", "options": [], "chosen": 0 })).is_none());
         assert!(read_row(&json!({ "type": "choice", "label": "C", "options": ["a"], "chosen": 3 })).is_none());

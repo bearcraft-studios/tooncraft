@@ -54,6 +54,14 @@ class MainActivity : ComponentActivity() {
         runCatching { pluginFolderPicker.launch(null) }.onFailure { android.util.Log.w("ToonCraft", "opening the folder picker for a plugin", it) }.isSuccess
     }
 
+    // a file a plugin asked for (files.pick): the system's file picker, its answer back to the model
+    private val pluginFilePicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { file ->
+        vm.pluginFilePicked(file)
+    }
+    private val pluginFileOpener: (List<String>) -> Boolean = { accept ->
+        runCatching { pluginFilePicker.launch(accept.toTypedArray()) }.onFailure { android.util.Log.w("ToonCraft", "opening the file picker for a plugin", it) }.isSuccess
+    }
+
     // where an export is saved: the system's picker, its answer back to the model. The activity's own, so
     // that it comes even when the system ended the app behind the picker
     private val exportPlacePicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*")) { place ->
@@ -228,6 +236,7 @@ class MainActivity : ComponentActivity() {
         // tablet's heat, battery saver, input devices, display and free space as they change
         FrameWatch.watch(window) { ms, parts -> model.session.noteInterfaceFrame(ms, parts) }
         DeviceWatch.start(this)
+        model.openPluginFilePicker = pluginFileOpener
         model.openPluginFolderPicker = pluginFolderOpener
         model.openExportPlacePicker = exportPlaceOpener
         setContent {
@@ -261,6 +270,7 @@ class MainActivity : ComponentActivity() {
 
     /** The app closes (not the screen made again for a change): the log's last line says so. */
     override fun onDestroy() {
+        if (vm.openPluginFilePicker === pluginFileOpener) vm.openPluginFilePicker = null
         if (vm.openPluginFolderPicker === pluginFolderOpener) vm.openPluginFolderPicker = null
         if (vm.openExportPlacePicker === exportPlaceOpener) vm.openExportPlacePicker = null
         FrameWatch.stop(window)

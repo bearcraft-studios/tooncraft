@@ -63,7 +63,8 @@ const LOOPS: &str = "(loop $l (br $l)) (i32.const 0)";
 
 /// A version 2 brush engine under the neutral names: it opens the door as it starts; its import
 /// makes one brush, Pen, of the data `pen data`; its load answers a look of one square tip; a
-/// stroke's samples do `add` (`$len` bytes of them at 8192, the dabs at 65536).
+/// stroke's samples do `add` (`$len` bytes of them at 8192, the dabs at 65536; `$seen` how many of the
+/// screen's points a pixel spans, as the stroke's start told it last, 0 if it never did).
 fn engine_module(add: &str) -> Vec<u8> {
     engine_module_as("craft", add)
 }
@@ -78,6 +79,7 @@ fn engine_module_as(family: &str, add: &str) -> Vec<u8> {
             (import "{family}@1" "call" (func $call (param i32 i32 i32 i32) (result i32)))
             (memory (export "memory") 16)
             (global $out (mut i32) (i32.const 0))
+            (global $seen (mut f32) (f32.const 0))
             (data (i32.const 1024) "{made}")
             (data (i32.const 2048) "{look}")
             (data (i32.const 4000) "{method}")
@@ -93,7 +95,11 @@ fn engine_module_as(family: &str, add: &str) -> Vec<u8> {
                 (global.set $out (i32.const 1024)) (i32.const {made_len}))
             (func (export "{family}_brush_load") (param i32 i32) (result i32)
                 (global.set $out (i32.const 2048)) (i32.const {look_len}))
-            (func (export "{family}_brush_begin") (param i32) (result i32) (i32.const 7))
+            (func (export "{family}_brush_begin") (param $len i32) (result i32) (local $last i32)
+                (local.set $last (i32.add (i32.const 8182) (local.get $len)))
+                (if (i32.eq (i32.load16_u (local.get $last)) (i32.const 13))
+                    (then (global.set $seen (f32.load offset=6 (local.get $last)))))
+                (i32.const 7))
             (func (export "{family}_brush_add") (param $stroke i32) (param $len i32) (result i32)
                 (local $n i32) (local $i i32) (local $from i32) (local $to i32)
                 {add})
@@ -1082,6 +1088,306 @@ fn an_older_qr_code_brush_keeps_the_end_duration_its_studio_slider_is_dragged_to
     let (_, now) = ends();
     assert!((now - 1.43).abs() < 1e-3, "End duration {now} when the studio opened again");
     plugins.close_panel();
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stroke's start tells its engine how many of the screen's points a pixel of the layer spans, so
+/// one whose strokes go by speed counts the hand's, whatever the zoom.
+#[test]
+fn a_strokes_start_tells_its_engine_how_large_the_canvas_shows() {
+    // dabs as many pixels across as twenty times what it was told
+    let add = DABS.replace("(f32.const 8)", "(f32.mul (global.get $seen) (f32.const 20))");
+    assert_ne!(add, DABS);
+    let (plugins, session, dir) = pens_on("seen-at", &add);
+    assert!(session.import_brushes(b"any pens".to_vec(), "my.pens".into()).is_ok());
+    let binding = pick_engine_brush(&session, "Pen");
+    assert!(plugins.engines.look_settled(&binding));
+    let thick = |zoom: f32, density: f32| {
+        {
+            let mut st = session.shared.state.lock();
+            let e = &mut st.editor;
+            let (width, height) = (200.0 * zoom, 120.0 * zoom);
+            e.set_viewport(crate::editor::Viewport { width, height, density, insets: [0.0; 4] });
+            e.fit();
+        }
+        let expected = session.shared.state.lock().editor.view().zoom() / density * 20.0;
+        let pixels = draw(&session, 60.0);
+        ((0..120).filter(|&y| alpha(&pixels, 100, y) > 127).count() as f32, expected)
+    };
+    for (zoom, density) in [(1.0, 1.0), (4.0, 2.0), (3.0, 1.0)] {
+        let (across, expected) = thick(zoom, density);
+        println!("{across} px across, {expected} told");
+        assert!((across - expected).abs() <= 1.5, "{across} for {expected} at {zoom} times, density {density}");
+    }
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The ink of a tap of the brush picked, 40 px across in the middle of the canvas: how many pixels it
+/// covers, and its width and height.
+fn tap_of(session: &Session) -> (usize, usize, usize) {
+    let on = ibis_strokes(session, 40.0, &[vec![(100.5, 60.5)]], 200, 120);
+    let inked: Vec<(usize, usize)> =
+        (0..120).flat_map(|y| (0..200).map(move |x| (x, y))).filter(|&(x, y)| on[y * 200 + x] > 127).collect();
+    let span = |of: fn(&(usize, usize)) -> usize| {
+        inked.iter().map(of).max().map_or(0, |most| most + 1 - inked.iter().map(of).min().unwrap_or(0))
+    };
+    (inked.len(), span(|p| p.0), span(|p| p.1))
+}
+
+const MISSING: &[u8] = include_bytes!("ibis-missing.png");
+const CARRIED: &[u8] = include_bytes!("ibis-carried.png");
+
+/// A QR code brush whose tip is one of the pictures its plugin comes with draws with that picture (a
+/// lying bar), not a round tip: the plugin's copies behind its doors read their package's assets. One
+/// whose tip is a picture its maker drew, which its code only names, draws a round tip.
+#[test]
+fn a_qr_code_brush_draws_with_the_picture_its_plugin_carries() {
+    let drawn = |store: &str, png: &[u8], name: &str| {
+        let (plugins, session, dir) = ibis_on(store, png, "brush.png");
+        let binding = pick_engine_brush(&session, name);
+        assert!(plugins.engines.look_settled(&binding));
+        let tap = tap_of(&session);
+        plugins.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("{name}: a tap of {tap:?}");
+        tap
+    };
+    let (round, w, h) = drawn("ibis-missing", MISSING, "XD Line");
+    // (a disc fills 79 % of the square round it)
+    let fills = round as f32 / (w * h).max(1) as f32;
+    assert!(w.abs_diff(h) <= 1 && (0.7..0.88).contains(&fills), "a round tip stands in: {w} x {h}, {fills}");
+    let (bar, w, h) = drawn("ibis-carried", CARRIED, "XD Rect");
+    assert!(bar > 0 && w >= 2 * h, "the picture's lying bar, not a round tip: {w} x {h}");
+}
+
+/// A QR code pen draws a line as thick as it is asked to be, from a thin one up. (The plugin's 1.0.15
+/// makes each dab 1.4 px less wide for an app that lays a dab's tip 0.7 px past it each way; stamps
+/// here end where the dab does, so its lines came out about 1.5 px too thin: a 6 px one 4.3.)
+#[test]
+fn a_qr_code_pen_draws_a_line_as_thick_as_asked() {
+    let (plugins, session, dir) = ibis_on("ibis-thick", include_bytes!("ibis-older.png"), "older.png");
+    let binding = pick_engine_brush(&session, "Older pen");
+    assert!(plugins.engines.look_settled(&binding));
+    let mut wrong = Vec::new();
+    for asked in [3.0_f32, 6.0, 12.0, 23.0, 40.0] {
+        let line: Vec<(f32, f32)> = (0..=80).map(|k| (20.0 + 2.0 * k as f32, 60.5)).collect();
+        let alpha = ibis_strokes(&session, asked, &[line], 200, 120);
+        // the ink across it, of its middle 40 columns
+        let ink: f32 = (0..120).flat_map(|y| (80..120).map(move |x| y * 200 + x)).map(|i| f32::from(alpha[i])).sum();
+        let thick = ink / 255.0 / 40.0;
+        println!("asked {asked} px: {thick:.2} px of ink across");
+        if (thick - asked).abs() > 0.7 {
+            wrong.push(format!("{thick:.2} px for {asked}"));
+        }
+    }
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The import of a QR code brush whose tip its plugin hasn't the picture of says so, where to attach
+/// the picture and how to come to the studio, in plain words; of one it has, nothing.
+#[test]
+fn a_qr_code_brushs_import_says_which_picture_it_lacks() {
+    let (plugins, session, dir) = ibis_on("ibis-says", MISSING, "brush.png");
+    let said = session.import_brushes(MISSING.to_vec(), "brush.png".into()).unwrap().expect("what it says");
+    println!("{said}");
+    assert!(said.starts_with("XD Line: the tip's picture isn't in the QR code"), "{said}");
+    assert!(said.contains("Pictures and sharing") && said.contains("Edit Brush"), "{said}");
+    assert!(!said.contains('@') && !said.contains('{'), "in plain words: {said}");
+    assert_eq!(session.import_brushes(CARRIED.to_vec(), "brush.png".into()), Ok(None));
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What an import says of a brush is told on the projects screen too, as its note.
+#[test]
+fn what_a_brush_lacks_is_told_by_the_projects_screens_import_too() {
+    let (plugins, session, dir) = ibis_on("ibis-told", MISSING, "brush.png");
+    let library = crate::ProjectLibrary::new(dir.join("projects").to_string_lossy().into_owned());
+    match library.import_told(&session, "brush.png", MISSING.to_vec(), 1, None) {
+        Ok(crate::library::ProjectImport::Brushes { note: Some(note) }) => {
+            assert!(note.starts_with("XD Line: "), "{note}");
+        }
+        other => panic!("{other:?}"),
+    }
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A platform whose file picker shows (each ask kept, with the types it takes).
+#[derive(Default)]
+struct Picks(std::sync::Mutex<Vec<(String, u64, Vec<String>)>>);
+
+impl crate::plugins::PluginPlatform for Picks {
+    fn wake(&self) {}
+
+    fn fetch(&self, _: crate::plugins::PluginRequest) -> crate::plugins::PluginResponse {
+        crate::plugins::PluginResponse { status: 0, headers: Vec::new(), body: Vec::new(), error: None }
+    }
+
+    fn pick_file(&self, plugin: String, request: u64, accept: Vec<String>) -> bool {
+        self.0.lock().unwrap().push((plugin, request, accept));
+        true
+    }
+
+    fn pick_folder(&self, _: String) -> bool {
+        false
+    }
+
+    fn pick_plugin_folder(&self, _: String, _: u64) -> bool {
+        false
+    }
+}
+
+/// The rows of the plugin panel showing: each one's label or words (none showing: empty).
+fn panel_words(plugins: &Plugins) -> Vec<String> {
+    use crate::plugins::PanelRow;
+    plugins.panel().map_or_else(Vec::new, |p| {
+        p.rows()
+            .iter()
+            .map(|r| match r {
+                PanelRow::Text { text } => text.clone(),
+                PanelRow::Slider { label, .. }
+                | PanelRow::Switch { label, .. }
+                | PanelRow::Choice { label, .. }
+                | PanelRow::Button { label }
+                | PanelRow::Colours { label, .. } => label.clone(),
+            })
+            .collect()
+    })
+}
+
+/// Waits for a row of the panel whose words `is` takes: its place.
+fn panel_row(plugins: &Plugins, what: &str, is: impl Fn(&str) -> bool) -> usize {
+    let row = || panel_words(plugins).iter().position(|w| is(w));
+    assert!(wait_for(Duration::from_secs(20), || row().is_some()), "{what}: {:?}", panel_words(plugins));
+    row().unwrap()
+}
+
+/// Brush `name` picked as the interface picks it: its collection shown, then a tap on it.
+fn tap_brush(session: &Session, name: &str) {
+    let of = |v: &crate::brush_api::BrushLibraryView| v.brushes.iter().position(|b| b.name == name);
+    let n = session.brush_library().collections.len() as u32;
+    let at = (0..n)
+        .find_map(|c| {
+            session.show_brush_collection(c);
+            of(&session.brush_library())
+        })
+        .unwrap_or_else(|| panic!("{name} in the library"));
+    session.pick_brush(at as u32);
+}
+
+/// The way to the picture a QR code brush lacks: Edit Brush opens its plugin's studio, whose Pictures
+/// and sharing page asks for a picture through the app's file picker; the brush then draws with the
+/// one picked, and still does once the app is started again. A picker closed with nothing picked
+/// leaves the brush as it was.
+#[test]
+fn a_picture_attached_to_a_qr_code_brush_in_its_studio_is_drawn_with_and_kept() {
+    let (plugins, session, dir) = ibis_on("ibis-attach", MISSING, "brush.png");
+    let picks = Arc::new(Picks::default());
+    plugins.use_platform(Arc::clone(&picks) as Arc<dyn crate::plugins::PluginPlatform>);
+    tap_brush(&session, "XD Line");
+    let binding = || Binding::of(session.shared.state.lock().editor.brush()).expect("the plugin's brush");
+    let first = binding();
+    assert!(plugins.engines.look_settled(&first));
+    let round = tap_of(&session);
+    assert!(session.open_brush_editor(), "Edit Brush");
+    assert!(session.brush_editor().is_none(), "the studio, not the app's own editor");
+    let page = panel_row(&plugins, "its Page row", |w| w == "Page");
+    let pages = match &plugins.panel().unwrap().rows()[page] {
+        crate::plugins::PanelRow::Choice { options, .. } => options.clone(),
+        other => panic!("{other:?}"),
+    };
+    let pictures = pages.iter().position(|p| p == "Pictures and sharing").expect("the page the import names");
+    assert!(plugins.panel_touched(page as u32, pictures as f32));
+    let asked = |times: usize| {
+        let attach = panel_row(&plugins, "its Pattern row", |w| w.starts_with("Pattern: attach"));
+        assert!(plugins.panel_touched(attach as u32, 1.0));
+        assert!(wait_for(Duration::from_secs(20), || picks.0.lock().unwrap().len() == times), "the picker shows");
+        picks.0.lock().unwrap()[times - 1].clone()
+    };
+    // closed with nothing picked
+    let (plugin, request, accept) = asked(1);
+    println!("asked for {accept:?}");
+    plugins.file_picked(plugin, request, String::new(), None);
+    // a picture of an upright bar, 8 wide of 32
+    let (plugin, request, _) = asked(2);
+    assert_eq!(binding().data, first.data, "nothing picked changes nothing");
+    let bar: Vec<u8> =
+        (0..32 * 32).flat_map(|i| [0, 0, 0, if (12..20).contains(&(i % 32)) { 255 } else { 0 }]).collect();
+    let png = tooncraft_engine::projfile::png::encode(32, 32, &bar).unwrap();
+    plugins.file_picked(plugin, request, "bar.png".into(), Some(png));
+    assert!(wait_for(Duration::from_secs(20), || binding().data != first.data), "the brush changed");
+    let second = binding();
+    assert!(plugins.engines.look_settled(&second));
+    // the studio says so, and shows the picture in blocks, a few lines of them
+    panel_row(&plugins, "the picture attached", |w| w == "Pattern: not the code's picture");
+    panel_row(&plugins, "the picture shown", |w| w.contains('\u{2588}') && w.lines().count() > 3);
+    let (inked, w, h) = tap_of(&session);
+    println!("a tap: {round:?} before, {:?} with the picture", (inked, w, h));
+    assert!(round.1.abs_diff(round.2) <= 1, "round before: {round:?}");
+    assert!(h >= 3 * w && w >= 4, "an upright bar: {w} x {h}");
+    plugins.stop_all();
+    drop((plugins, session));
+
+    // the app started again
+    let ibis: Vec<(&str, &[u8])> =
+        crate::plugins::bundled::BUNDLED.iter().filter(|(n, _)| *n == "ibis-brushes").copied().collect();
+    let plugins = Plugins::kept_in(Some(dir.clone()), &ibis);
+    let session = Session::with_canvas(200, 120, 24);
+    session.use_plugins(Arc::clone(&plugins));
+    session.set_brush_folder(dir.join("library").to_string_lossy().into_owned());
+    plugins.set_on(IBIS.into(), true);
+    assert!(wait_for(Duration::from_secs(60), || !plugins.engines.engines().is_empty()), "its door opened");
+    tap_brush(&session, "XD Line");
+    let kept = Binding::of(session.shared.state.lock().editor.brush()).expect("the plugin's brush still");
+    assert_eq!(kept.data, second.data);
+    // (read back as the brush is first drawn with)
+    assert!(wait_for(Duration::from_secs(20), || plugins.engines.look(&kept).is_some()), "its look");
+    assert_eq!(tap_of(&session), (inked, w, h), "the same bar");
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The studio goes with the brush in hand: opened from the plugin's card with a brush that isn't its
+/// own it says to pick one; one picked, it shows that brush's settings, then the next one's; a tool
+/// taken up for a moment leaves it; a brush of the app's own picked closes it.
+#[test]
+fn an_engines_studio_follows_the_brush_in_hand_and_closes_with_a_brush_not_its_own() {
+    let (plugins, session, dir) = ibis_on("ibis-follow", MISSING, "brush.png");
+    assert!(session.import_brushes(include_bytes!("ibis-older.png").to_vec(), "older.png".into()).is_ok());
+    session.tap_tool(Tool::Brush);
+    assert!(session.brush_studio_action().is_none(), "a brush of the app's own in hand");
+    let own = session.shared.state.lock().editor.brush().name.clone();
+    let studio = plugins.engines.engines().iter().flat_map(|(_, e)| e.clone()).find_map(|e| e.studio);
+    assert!(plugins.run_action(studio.expect("its engine's studio")));
+    panel_row(&plugins, "it says to pick a brush", |w| w.starts_with("Pick a brush"));
+    let shown = |name: &str| {
+        panel_row(&plugins, name, |w| w == "Page");
+    };
+    tap_brush(&session, "XD Line");
+    shown("the brush picked");
+    // the next of its own: the panel shows again, of that one
+    let ends = |session: &Session| Binding::of(session.shared.state.lock().editor.brush()).unwrap().data;
+    let was = ends(&session);
+    let panel = plugins.panel();
+    tap_brush(&session, "Older pen");
+    assert_ne!(ends(&session), was);
+    assert!(wait_for(Duration::from_secs(20), || plugins.panel() != panel), "the other brush's settings");
+    shown("the next brush");
+    session.tap_tool(Tool::Eraser);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(plugins.panel().is_some(), "an eraser taken up leaves it");
+    session.tap_tool(Tool::Brush);
+    tap_brush(&session, &own);
+    assert!(wait_for(Duration::from_secs(5), || plugins.panel().is_none()), "closed: {:?}", panel_words(&plugins));
+    // and once closed it stays so
+    tap_brush(&session, "XD Line");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(plugins.panel().is_none(), "it doesn't open by itself");
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -174,6 +174,7 @@ pub(crate) fn run(
                             note = told;
                         }
                     }
+                    ProjectImport::Brushes { note: told } if note.is_none() => note = told,
                     ProjectImport::Project { id } if picked == 1 => report.show = Some(id),
                     _ => {}
                 }
@@ -311,7 +312,7 @@ impl ProjectLibrary {
 fn taken_as(made: &ProjectImport) -> &'static str {
     match made {
         ProjectImport::Project { .. } | ProjectImport::Psd { .. } => "as a project",
-        ProjectImport::Brushes => "as brushes",
+        ProjectImport::Brushes { .. } => "as brushes",
         ProjectImport::Fonts => "as fonts",
         ProjectImport::Palette => "as a palette",
     }

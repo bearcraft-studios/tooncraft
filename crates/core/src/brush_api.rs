@@ -968,20 +968,24 @@ impl Session {
     /// Import: a brush file (`.tsbrush`) or collection file (`.tsbrushes`) named `file_name`, its
     /// brushes taken in with ids of their own as a collection at the end of the library, the
     /// pictures it carries taken in beside them; or the common image editors' brush file, its
-    /// brushes a collection at the top.
-    pub fn import_brushes(&self, bytes: Vec<u8>, file_name: String) -> Result<(), BrushImportError> {
+    /// brushes a collection at the top. What there is to tell of it, if anything: what a plugin's
+    /// brush engine says of the file (a picture a brush names that the file doesn't hold).
+    pub fn import_brushes(&self, bytes: Vec<u8>, file_name: String) -> Result<Option<String>, BrushImportError> {
         // a brush file a plugin's brush engine reads goes to it first (`docs/plugins.md`)
         let plugins = self.with(|st| st.plugins.clone());
         if plugins.is_some_and(|p| p.hand_brush_file(&bytes, &file_name)) {
             crate::applog::work::told("import", false, "a brush file handed to a plugin's brush engine");
-            return Ok(());
+            return Ok(None);
         }
         let started = std::time::Instant::now();
         let what = format!("a {} brush file ({} KB)", crate::applog::work::kind_of(&file_name), bytes.len() / 1024);
         let done = self.import_brushes_from(bytes, &file_name);
         let ms = started.elapsed().as_millis();
         match &done {
-            Ok(()) => crate::applog::work::told("import", false, &format!("{what} taken in in {ms} ms")),
+            Ok(said) => {
+                let told = said.as_ref().map(|s| format!("; said: {}", s.replace('\n', " "))).unwrap_or_default();
+                crate::applog::work::told("import", false, &format!("{what} taken in in {ms} ms{told}"));
+            }
             Err(e) => {
                 crate::applog::work::told("import", true, &format!("{what} couldn't be taken in ({ms} ms): {e:?}"))
             }
@@ -1015,7 +1019,7 @@ impl Session {
     }
 
     /// [`Session::import_brushes`]'s work.
-    fn import_brushes_from(&self, bytes: Vec<u8>, file_name: &str) -> Result<(), BrushImportError> {
+    fn import_brushes_from(&self, bytes: Vec<u8>, file_name: &str) -> Result<Option<String>, BrushImportError> {
         let done = import_brushes_into(&self.shared, bytes, file_name);
         // (the interface drawn again)
         self.with(|_| {});
@@ -1024,12 +1028,13 @@ impl Session {
 }
 
 /// A brush file `bytes` named `file_name` taken into the library of the session `shared` (see
-/// [`Session::import_brushes`]): by the app's import and by plugins (`brushes.import`).
+/// [`Session::import_brushes`]): by the app's import and by plugins (`brushes.import`). What the
+/// plugins' brush engines say of it, if anything.
 pub(crate) fn import_brushes_into(
     shared: &crate::Shared,
     bytes: Vec<u8>,
     file_name: &str,
-) -> Result<(), BrushImportError> {
+) -> Result<Option<String>, BrushImportError> {
     let stem =
         std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     // our own files, else another app's (told by what they hold first), else whatever of ours
@@ -1042,7 +1047,11 @@ pub(crate) fn import_brushes_into(
     let ending = tooncraft_engine::brush::imports::ending(file_name);
     let picture = matches!(ending.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
         && plugins.as_ref().is_some_and(|p| p.brush_endings().contains(&ending));
-    let made = if ours { Vec::new() } else { plugins.map(|p| p.engines.import(file_name, &bytes)).unwrap_or_default() };
+    let crate::plugins::engines::Imported { made, said } = if ours {
+        Default::default()
+    } else {
+        plugins.map(|p| p.engines.import(file_name, &bytes)).unwrap_or_default()
+    };
     let (held, at_top) = match (!theirs).then(|| pack::read(&bytes)).flatten() {
         Some(held) => (held, false),
         None => match import_other(&bytes, file_name) {
@@ -1063,7 +1072,7 @@ pub(crate) fn import_brushes_into(
     keep_library(&mut st);
     drop(st);
     shared.wake.notify_all();
-    if done { Ok(()) } else { Err(BrushImportError::NoBrushes) }
+    if done { Ok((!said.is_empty()).then(|| said.join("\n\n"))) } else { Err(BrushImportError::NoBrushes) }
 }
 
 #[uniffi::export]

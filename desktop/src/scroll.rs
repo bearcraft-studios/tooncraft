@@ -46,6 +46,7 @@ lists! {
     Menu,
     Palettes,
     Picker,
+    PluginPanel,
     Plugins,
     Projects,
     Properties,

@@ -207,11 +207,13 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
     val context = LocalContext.current
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        // what there is to tell of it (a picture a brush names that the file doesn't hold), or what went wrong
+        var said: String? = null
         val trouble = brushImportTrouble {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
-            s.importBrushes(bytes, displayName(context, uri))
+            said = s.importBrushes(bytes, displayName(context, uri))
         }
-        if (trouble != null) message = trouble
+        message = trouble ?: said
         vm.changed()
     }
     val source = remember { MutableInteractionSource() }

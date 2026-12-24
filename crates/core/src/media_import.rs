@@ -423,7 +423,10 @@ impl Session {
                 Taken::Movie(name, bytes, facts) => movies.push((name, bytes, facts)),
                 Taken::Sound(name, pcm) => sounds.push((name, pcm)),
                 Taken::Brushes(name, bytes) => match self.import_brushes(bytes, name.clone()) {
-                    Ok(()) => report.others += 1,
+                    Ok(note) => {
+                        report.others += 1;
+                        report.notes.extend(note);
+                    }
                     Err(e) => report.failed.push(format!("{name}: {e}")),
                 },
                 Taken::Palette(bytes) => match self.import_palette(bytes) {

@@ -173,6 +173,36 @@ fn rigged(row: bool, lines: &[crate::ui_tests::PenLine]) -> Arc<Session> {
     session
 }
 
+/// The studio of a brush read from a QR code picture, opened in `session` (its plugins and brushes
+/// kept in `dir`) as Edit Brush opens it: the plugins.
+pub fn qr_brush_studio(session: &Session, dir: &std::path::Path) -> Arc<tooncraft_core::plugins::Plugins> {
+    let plugins = tooncraft_core::plugins::Plugins::new(dir.join("plugins").to_string_lossy().into_owned());
+    session.use_plugins(plugins.clone());
+    assert_eq!(plugins.set_on("io.github.artcraftandroid.ibis-brushes".into(), true), None);
+    waited("its brush engine on", || plugins.brush_endings().iter().any(|e| e == "png"));
+    session.set_brush_folder(dir.join("brushes").to_string_lossy().into_owned());
+    let png = include_bytes!("../../crates/core/src/plugins/engines/ibis-older.png");
+    session.import_brushes(png.to_vec(), "older.png".into()).unwrap();
+    let collections = session.brush_library().collections.len() as u32;
+    let at = (0..collections).find_map(|c| {
+        session.show_brush_collection(c);
+        session.brush_library().brushes.iter().position(|b| b.name == "Older pen")
+    });
+    session.pick_brush(at.expect("the brush read") as u32);
+    assert!(session.open_brush_editor());
+    waited("its studio", || plugins.panel().is_some());
+    plugins
+}
+
+/// Waits (a minute at most) until `done`.
+pub fn waited(what: &str, done: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed().as_secs() < 60, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// `list` shown with more than fits. (A list added must be told here how to show.)
 fn stage(list: ScrollList) -> Stage {
     let short = (1024.0, 424.0);
@@ -300,6 +330,11 @@ fn stage(list: ScrollList) -> Stage {
             (state.properties_open, state.blend_page) = (true, true);
             Stage::editor((1024.0, 600.0), session, state)
         }
+        ScrollList::PluginPanel => {
+            // its first page is longer than the window
+            qr_brush_studio(&session, &folder("panel"));
+            Stage::editor((1024.0, 300.0), session, state)
+        }
         ScrollList::Plugins => {
             let dir = folder("plugins").to_string_lossy().into_owned();
             session.use_plugins(tooncraft_core::plugins::Plugins::new(dir));
@@ -363,7 +398,7 @@ fn stage(list: ScrollList) -> Stage {
 /// take a press at once, beside the cards.
 fn touch_at(list: ScrollList, view: Rect) -> Pos2 {
     match list {
-        ScrollList::BrushEditor | ScrollList::Properties | ScrollList::Plugins => {
+        ScrollList::BrushEditor | ScrollList::PluginPanel | ScrollList::Properties | ScrollList::Plugins => {
             pos2(view.left() + 3.0, view.center().y)
         }
         _ => view.center(),

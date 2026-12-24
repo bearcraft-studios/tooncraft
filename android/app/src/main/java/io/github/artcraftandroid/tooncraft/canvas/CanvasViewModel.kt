@@ -35,7 +35,9 @@ import io.github.artcraftandroid.tooncraft.core.projectsImportEndings
 import io.github.artcraftandroid.tooncraft.export.ExportWork
 import io.github.artcraftandroid.tooncraft.ui.Look
 import io.github.artcraftandroid.tooncraft.ui.copyPicked
+import io.github.artcraftandroid.tooncraft.ui.displayName
 import io.github.artcraftandroid.tooncraft.ui.failureText
+import io.github.artcraftandroid.tooncraft.ui.readOrNone
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -64,6 +66,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             session.usePlugins(p)
             p.usePlatform(AndroidPluginPlatform(
                 wakeUp = { Handler(Looper.getMainLooper()).post { pluginsWoke() } },
+                askFile = { plugin, request, accept -> Handler(Looper.getMainLooper()).post { askPluginFile(plugin, request, accept) } },
                 askFolder = { plugin, request -> Handler(Looper.getMainLooper()).post { askPluginFolder(plugin, request) } },
             ))
             // the folders picked for plugins' folder controls, through the system's document trees
@@ -106,6 +109,31 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         // plugins brought projects in or changed them: the projects screen looks again
         if (plugins.takeGalleryChanged()) changed()
         pluginsChanged()
+    }
+
+    /** Opens the system's file picker for a plugin's ask (MainActivity's), true if it opened; null while there is no activity. */
+    var openPluginFilePicker: ((accept: List<String>) -> Boolean)? = null
+
+    /** The files plugins ask for (files.pick): what is picked, or nothing, goes back to the plugin. */
+    private val pluginFiles = PluginFileAsks(
+        open = { openPluginFilePicker?.invoke(it) == true },
+        answer = { plugin, request, name, bytes ->
+            plugins.filePicked(plugin, request, name, bytes)
+            pluginsChanged()
+        },
+    )
+
+    private fun askPluginFile(plugin: String, request: ULong, accept: List<String>) = pluginFiles.ask(plugin, request, accept)
+
+    /** The file picked at [uri] for the plugin that asked (null: cancelled), read off the main thread. */
+    fun pluginFilePicked(uri: Uri?) {
+        val app = getApplication<Application>()
+        if (uri == null) return pluginFiles.picked("", null)
+        Thread {
+            val bytes = readOrNone({ app.contentResolver.openInputStream(uri) }) { io.github.artcraftandroid.tooncraft.RunLog.failed("reading a file picked for a plugin", it) }
+            val name = runCatching { displayName(app, uri) }.getOrDefault("picked")
+            Handler(Looper.getMainLooper()).post { pluginFiles.picked(name, bytes) }
+        }.start()
     }
 
     /** Opens the system's folder picker for a plugin's ask (MainActivity's), true if it opened; null while there is no activity. */
