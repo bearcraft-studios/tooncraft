@@ -207,13 +207,11 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
     val context = LocalContext.current
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        try {
+        val trouble = brushImportTrouble {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("no data")
             s.importBrushes(bytes, displayName(context, uri))
-        } catch (e: Exception) {
-            io.github.artcraftandroid.tooncraft.RunLog.failed("importing brushes", e)
-            message = "The brushes couldn't be imported: ${e.message}"
         }
+        if (trouble != null) message = trouble
         vm.changed()
     }
     val source = remember { MutableInteractionSource() }
