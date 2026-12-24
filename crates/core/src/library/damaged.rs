@@ -5,8 +5,10 @@
 //! project's folder of backups by that UUID (the folder's name ends with it in brackets), takes the
 //! file there written last, and puts it in the damaged file's place (written whole, beside then
 //! moved over), to open in the editor; without a backup, or when the backup isn't a project, a
-//! title-only alert says so for [`NOTICE_SECONDS`]. Export hands the damaged file out as it is,
-//! after an alert; Delete asks as the select bar's Delete does.
+//! title-only alert says so for [`NOTICE_SECONDS`]. The copy of the file kept beside it from the
+//! save before counts as one more backup, and is the one put back unless a backup was saved as
+//! late or later. Export hands the damaged file out as it is, after an alert; Delete asks as the
+//! select bar's Delete does.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -99,19 +101,40 @@ impl Inner {
         self.items().into_iter().find(|i| i.id == id && i.kind == ItemKind::Damaged)
     }
 
-    /// Puts the newest backup of damaged project `id` in its place; the file to open, or the
-    /// alert's title.
+    /// Puts the newest whole copy of damaged project `id` in its place: the copy kept beside it
+    /// from the save before (see `crate::save_guard`), or its newest backup when that was saved as
+    /// late or later; the file to open, or the alert's title.
     fn restore(&mut self, id: &str) -> Result<String, &'static str> {
         let path = self.path_of(id).ok_or(NO_BACKUP)?;
         let damaged = std::fs::read(&path).unwrap_or_default();
-        let uuid = projfile::folder_uuid(&damaged).ok_or(NO_BACKUP)?;
-        let backup = latest_backup(&self.backups, &uuid).ok_or(NO_BACKUP)?;
-        let bytes = std::fs::read(&backup).map_err(|_| NOT_RESTORED)?;
-        if projfile::peek(&bytes).is_err() {
-            return Err(NOT_RESTORED);
+        let uuid = projfile::folder_uuid(&damaged);
+        // the copy kept beside the file, when it reads and is this project's (a file damaged at
+        // its very start names no project: the copy beside it is taken for its own)
+        let previous = crate::save_guard::previous_of(&path);
+        let kept = projfile::peek_path(&previous).ok().filter(|s| uuid.as_ref().is_none_or(|u| *u == s.id));
+        let backup = uuid.as_deref().and_then(|u| latest_backup(&self.backups, u));
+        if kept.is_none() && backup.is_none() {
+            return Err(NO_BACKUP);
+        }
+        // the newest backup, when it is a project, and when it was saved
+        let backed = backup.and_then(|b| {
+            let bytes = std::fs::read(&b).ok()?;
+            let saved = projfile::peek(&bytes).ok()?.opened;
+            Some((b, bytes, saved))
+        });
+        let (from, bytes) = match (kept, backed) {
+            (Some(k), Some((b, bytes, saved))) if saved >= k.opened => (b, bytes),
+            (Some(_), _) => (previous.clone(), std::fs::read(&previous).map_err(|_| NOT_RESTORED)?),
+            (None, Some((b, bytes, _))) => (b, bytes),
+            (None, None) => return Err(NOT_RESTORED),
+        };
+        // a file that names no project may have been another one than the copy beside it: it is
+        // put by, not written over for good
+        if uuid.is_none() {
+            let _ = std::fs::copy(&path, crate::save_guard::damaged_of(&path));
         }
         if let Err(e) = crate::write_whole(&path, &bytes) {
-            log::error!("restoring {} from {}: {e}", path.display(), backup.display());
+            log::error!("restoring {} from {}: {e}", path.display(), from.display());
             return Err(NOT_RESTORED);
         }
         self.cache.remove(&path);
@@ -233,6 +256,55 @@ mod tests {
         let mut opened = projfile::read(bytes).unwrap();
         opened.project.name = name.to_owned();
         projfile::write(&opened.project, &opened.state, 1_800_000_000).unwrap()
+    }
+
+    /// The project in `bytes` named `name`, as a save at `seconds` wrote it.
+    fn saved_at(bytes: &[u8], name: &str, seconds: i64) -> Vec<u8> {
+        let mut opened = projfile::read(bytes).unwrap();
+        opened.project.name = name.to_owned();
+        projfile::write(&opened.project, &opened.state, seconds).unwrap()
+    }
+
+    #[test]
+    fn restore_puts_back_the_copy_kept_at_the_save_before_unless_a_backup_was_saved_later() {
+        let d = Damaged::new("kept");
+        let good = std::fs::read(&d.file).unwrap();
+        let id = "Walk.tsproj".to_owned();
+        let name = |d: &Damaged| projfile::peek(&std::fs::read(&d.file).unwrap()).unwrap().name;
+        // the save before left its copy beside the file; no backup was ever made
+        let previous = crate::save_guard::previous_of(&d.file);
+        std::fs::write(&previous, saved_at(&good, "Kept", 1_800_000_100)).unwrap();
+        d.damage();
+        assert_eq!(d.library.view().items[0].kind, ItemKind::Damaged);
+        // must-fail: without the copy counted, "No Backup Found" and the work stays out of reach
+        let RestoreOutcome::Opened { path } = d.library.restore_damaged(id.clone()) else { panic!("restored") };
+        assert_eq!(PathBuf::from(&path), d.file);
+        assert_eq!(name(&d), "Kept");
+        // a backup saved before that copy doesn't take its place
+        std::fs::create_dir_all(d.backups()).unwrap();
+        std::fs::write(d.backups().join("Backup 1.tsproj"), saved_at(&good, "Older", 1_800_000_000)).unwrap();
+        d.damage();
+        assert!(matches!(d.library.restore_damaged(id.clone()), RestoreOutcome::Opened { .. }));
+        assert_eq!(name(&d), "Kept");
+        // one saved after it does
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(d.backups().join("Backup 2.tsproj"), saved_at(&good, "Newer", 1_800_000_200)).unwrap();
+        d.damage();
+        assert!(matches!(d.library.restore_damaged(id.clone()), RestoreOutcome::Opened { .. }));
+        assert_eq!(name(&d), "Newer");
+        // another project's copy left under this file's name isn't taken for it
+        let mut other = projfile::read(&good).unwrap();
+        other.project.file.project = projfile::random_uuid();
+        std::fs::write(&previous, projfile::write(&other.project, &other.state, 1_800_000_300).unwrap()).unwrap();
+        d.damage();
+        assert!(matches!(d.library.restore_damaged(id.clone()), RestoreOutcome::Opened { .. }));
+        assert_eq!(name(&d), "Newer");
+        // a file that no longer names its project: the copy beside it is put back, and the file
+        // put by rather than gone, should it have been another project's
+        std::fs::write(&d.file, b"no project at all").unwrap();
+        assert!(matches!(d.library.restore_damaged(id), RestoreOutcome::Opened { .. }));
+        assert_eq!(projfile::peek(&std::fs::read(&d.file).unwrap()).unwrap().id, other.project.file.project);
+        assert_eq!(std::fs::read(crate::save_guard::damaged_of(&d.file)).unwrap(), b"no project at all");
     }
 
     #[test]

@@ -127,10 +127,8 @@ pub(crate) fn read_previous(path: &Path, why: &FileError, free: Option<u64>) -> 
         return None;
     }
     let opened = crate::read_project_within(&previous, free).ok()?;
-    let mut damaged = path.as_os_str().to_owned();
-    damaged.push(".damaged");
     if path.exists() {
-        let _ = std::fs::rename(path, PathBuf::from(damaged));
+        let _ = std::fs::rename(path, damaged_of(path));
     }
     if std::fs::hard_link(&previous, path).is_err() {
         let _ = crate::copy_whole(&previous, path);
@@ -143,12 +141,17 @@ pub(crate) fn read_previous(path: &Path, why: &FileError, free: Option<u64>) -> 
     Some(opened)
 }
 
+/// Where the project file at `path` is put by when it can't be read and another takes its place.
+pub(crate) fn damaged_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".damaged");
+    PathBuf::from(name)
+}
+
 /// The project file at `path` taken away: its kept copy (and a damaged file moved aside) go with it.
 pub(crate) fn forget_previous(path: &Path) {
     let _ = std::fs::remove_file(previous_of(path));
-    let mut damaged = path.as_os_str().to_owned();
-    damaged.push(".damaged");
-    let _ = std::fs::remove_file(PathBuf::from(damaged));
+    let _ = std::fs::remove_file(damaged_of(path));
 }
 
 /// The project file at `from` now at `to`: its kept copy follows it.
