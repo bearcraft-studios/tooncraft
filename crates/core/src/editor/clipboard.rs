@@ -244,9 +244,18 @@ impl Editor {
         }
         let links = self.row_links(&rows);
         self.put_on_clipboard(Copied::Rows(rows));
-        self.clipboard_links = links;
+        self.keep_row_links(links);
         self.changed();
         true
+    }
+
+    /// Keeps `links` (see [`Editor::row_links`]) with the rows just copied, and each parent's file
+    /// name here with them: pasted into another project, a row there with a parent's id is another
+    /// row (see [`Editor::paste_rows`]).
+    pub(super) fn keep_row_links(&mut self, links: Vec<(Id, Id)>) {
+        let parents = names_of(&self.project.file, links.iter().map(|(_, parent)| *parent));
+        self.clipboard_names.extend(parents);
+        self.clipboard_links = links;
     }
 
     /// The keyboard's Copy Animation Layer: the selected rows.
@@ -527,7 +536,8 @@ impl Editor {
     /// they were on; with `retime`, a copied group of rows is moved to start on the current frame.
     /// The lowest copied row is selected. In the transform hierarchy, a copy follows the copy of
     /// the row its original followed when both were copied together (a group with what is in it),
-    /// else that row itself when the scene has it. One undo step.
+    /// else that row itself when the scene has it (the row of the project it was copied in: one
+    /// with the same id in another project is no parent of it). One undo step.
     pub fn paste_rows(&mut self, retime: bool) -> bool {
         let Some(Copied::Rows(rows)) = self.clipboard.clone().filter(|_| self.can_paste_rows()) else { return false };
         let links = self.clipboard_links.clone();
@@ -575,12 +585,23 @@ impl Editor {
                 r.depth += depth;
             }
             let Some(&lowest) = tops.last() else { return false };
+            // the parents that are still themselves here: named in this project as where they
+            // were copied (another project numbers its own rows with the same ids)
+            let known: Vec<Id> = links
+                .iter()
+                .map(|(_, parent)| *parent)
+                .filter(|p| names.get(p).is_some_and(|n| *n == e.project.file.uuid(Kind::Object, *p)))
+                .collect();
             let Some(clip) = e.clip_mut() else { return false };
             clip.layers.splice(at..at, copies);
             let record_of = |id: Id| pairs.iter().position(|(o, _)| *o == id).and_then(|k| records.get(k)).copied();
             clip.link_copies(
                 &pairs,
-                |o| links.iter().find(|(c, _)| *c == o).map(|(_, p)| *p),
+                |o| {
+                    let parent = links.iter().find(|(c, _)| *c == o).map(|(_, p)| *p)?;
+                    let together = record_of(o).is_some() && record_of(o) == record_of(parent);
+                    (together || known.contains(&parent)).then_some(parent)
+                },
                 |o, parent| {
                     let together = record_of(o).is_some() && record_of(o) == record_of(parent);
                     together.then(|| pairs.iter().find(|(s, _)| *s == parent).map(|(_, c)| *c)).flatten()
@@ -1466,5 +1487,32 @@ mod tests {
         let rig = tooncraft_engine::bones::rig_of(&group.effects).unwrap().0;
         let bar = d.layers.iter().find(|l| !l.is_group() && !l.pixels.is_clear()).unwrap();
         (rig.bones[0].bound_layers.clone(), e.project.file.uuid(Kind::Object, bar.id))
+    }
+
+    #[test]
+    fn a_row_pasted_into_another_project_follows_no_row_that_only_has_its_parents_id() {
+        // a row that follows the project's first row in the transform hierarchy
+        let mut p = Project::new("source", 16, 16, 24);
+        let child = p.new_animation_layer("Child");
+        let child_id = child.id;
+        let c = p.scenes.first_mut().unwrap();
+        let parent = c.layers[0].id;
+        c.layers.insert(0, child);
+        c.hierarchy.add(parent, None, 0);
+        c.hierarchy.add(child_id, Some(parent), 0);
+        let mut e = Editor::new(p);
+        assert!(e.copy_rows(0));
+        // pasted where it was copied, the copy follows the row its original follows
+        assert!(e.paste_rows(false));
+        let pasted = e.clip().unwrap().layers[e.layer].id;
+        assert_ne!(pasted, child_id);
+        assert_eq!(e.clip().unwrap().hierarchy.parent_of(pasted), Some(parent));
+        // another project numbers its own first row the same: there the copy follows nothing
+        let other = Project::new("other", 16, 16, 24);
+        assert_eq!(other.scenes[0].layers[0].id, parent);
+        e.open(other, &EditState::default());
+        assert!(e.paste_rows(false));
+        let pasted = e.clip().unwrap().layers[e.layer].id;
+        assert_eq!(e.clip().unwrap().hierarchy.parent_of(pasted), None);
     }
 }

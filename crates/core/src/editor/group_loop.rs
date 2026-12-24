@@ -147,7 +147,7 @@ impl Editor {
         }
         let links = self.row_links(&rows);
         self.put_on_clipboard(super::clipboard::Copied::Rows(rows));
-        self.clipboard_links = links;
+        self.keep_row_links(links);
         self.changed();
         true
     }
