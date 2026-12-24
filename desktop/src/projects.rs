@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SendError, Sender, channel};
 
 use crate::ui::looks;
 use crate::ui::theme;
@@ -64,6 +65,68 @@ pub struct ProjectsUi {
     /// (its picture follows the pointer, also out of the folder it was in).
     drag: Option<(Pos2, DropTarget, Option<LibraryItem>)>,
     thumbs: HashMap<String, (u64, [u32; 2], egui::TextureHandle)>,
+    renames: Option<Renames>,
+}
+
+/// The renames asked for, done in turn on a thread of their own: a big project's file takes a while
+/// to write again, and the screen shows the new name meanwhile.
+struct Renames {
+    asked: Sender<(String, String)>,
+    /// Each one over: why it failed, if it did.
+    over: Receiver<Option<String>>,
+    under_way: usize,
+}
+
+impl Renames {
+    fn on(library: &Arc<ProjectLibrary>) -> Renames {
+        let (asked, jobs) = channel::<(String, String)>();
+        let (tell, over) = channel();
+        let library = Arc::clone(library);
+        let spawned = std::thread::Builder::new().name("rename".into()).spawn(move || {
+            for (id, name) in jobs {
+                let failed = library.rename(id, name).err().map(|e| e.to_string());
+                // (no screen left to tell: the rest are still done)
+                let _ = tell.send(failed);
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("no thread to rename on: {e}");
+        }
+        Renames { asked, over, under_way: 0 }
+    }
+}
+
+impl ProjectsUi {
+    /// Names item `id` `name`: shown at once, its file following away from the window's thread.
+    fn rename(&mut self, library: &Arc<ProjectLibrary>, id: String, name: String) {
+        library.show_renamed(id.clone(), name.clone());
+        let renames = self.renames.get_or_insert_with(|| Renames::on(library));
+        match renames.asked.send((id, name)) {
+            Ok(()) => renames.under_way += 1,
+            // (no thread could be made: here, then)
+            Err(SendError((id, name))) => {
+                if let Err(e) = library.rename(id, name) {
+                    self.rename_failed(&e.to_string());
+                }
+            }
+        }
+    }
+
+    /// Takes in the renames that are over, telling one that failed; whether any is still under way.
+    fn renames_over(&mut self) -> bool {
+        let Some(renames) = &mut self.renames else { return false };
+        let over: Vec<Option<String>> = renames.over.try_iter().collect();
+        renames.under_way = renames.under_way.saturating_sub(over.len());
+        let going = renames.under_way > 0;
+        for e in over.into_iter().flatten() {
+            self.rename_failed(&e);
+        }
+        going
+    }
+
+    fn rename_failed(&mut self, why: &str) {
+        self.message = Some(format!("It couldn't be renamed: {why}"));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +229,9 @@ fn text_button(ui: &mut Ui, rect: Rect, label: &str, size: f32, colour: Color32,
 pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> Option<String> {
     let screen = ui.max_rect();
     let (top_inset, bottom_inset) = st.insets;
+    if st.renames_over() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    }
     let view = library.view();
     let p = ui.painter().clone();
     p.rect_filled(screen, 0, c(looks().background));
@@ -526,7 +592,7 @@ pub(crate) fn check_circle(p: &egui::Painter, at: Pos2, checked: bool) {
 /// The name under a cell, or its field while it is being renamed.
 fn name_line(
     ui: &mut Ui,
-    library: &ProjectLibrary,
+    library: &Arc<ProjectLibrary>,
     st: &mut ProjectsUi,
     item: &LibraryItem,
     rect: Rect,
@@ -553,9 +619,7 @@ fn name_line(
             && let Some((id, name)) = st.renaming.take()
             && done == crate::ui::Typed::Kept
         {
-            if let Err(e) = library.rename(id, name) {
-                st.message = Some(format!("It couldn't be renamed: {e}"));
-            }
+            st.rename(library, id, name);
             library.set_selecting(false);
         }
         return;
@@ -622,7 +686,7 @@ fn tapped(outcome: TapOutcome, st: &mut ProjectsUi, id: &str, picture: Rect) -> 
 
 fn grid_cell(
     ui: &mut Ui,
-    library: &ProjectLibrary,
+    library: &Arc<ProjectLibrary>,
     st: &mut ProjectsUi,
     view: &LibraryView,
     item: &LibraryItem,
@@ -670,7 +734,7 @@ fn grid_cell(
 
 fn list_row(
     ui: &mut Ui,
-    library: &ProjectLibrary,
+    library: &Arc<ProjectLibrary>,
     st: &mut ProjectsUi,
     view: &LibraryView,
     item: &LibraryItem,
@@ -1795,6 +1859,36 @@ mod tests {
             st.message.is_some()
         });
         assert!(st.message.unwrap().contains("out.bin couldn't be saved: "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A project renamed shows its new name on the next frame, its file following on a thread of its
+    /// own; one that can't be renamed has its old name back, and that is told.
+    #[test]
+    fn a_rename_shows_at_once_and_one_that_fails_is_taken_back_and_told() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let library = ProjectLibrary::new(dir.to_string_lossy().into_owned());
+        let config = tooncraft_core::library::project_presets().remove(2);
+        library.create(tooncraft_core::ProjectConfig { name: "Walk".into(), ..config }).unwrap();
+        let named = || library.view().items.into_iter().map(|i| i.name).collect::<Vec<_>>();
+        let before = named();
+        assert!(before.contains(&"Walk".to_owned()));
+        let mut st = ProjectsUi::default();
+        st.rename(&library, "Walk.tsproj".into(), "Stroll".into());
+        assert_eq!(st.renames.as_ref().map(|r| r.under_way), Some(1), "asked of a thread of its own");
+        assert!(named().contains(&"Stroll".to_owned()));
+        until("renamed", || !st.renames_over());
+        assert!(st.message.is_none() && dir.join("Stroll.tsproj").exists() && !dir.join("Walk.tsproj").exists());
+        // its file can't be read any more
+        let whole = std::fs::read(dir.join("Stroll.tsproj")).unwrap();
+        std::fs::write(dir.join("Stroll.tsproj"), &whole[..whole.len() / 2]).unwrap();
+        st.rename(&library, "Stroll.tsproj".into(), "Run".into());
+        until("told", || !st.renames_over());
+        assert!(st.message.unwrap().starts_with("It couldn't be renamed: "));
+        std::fs::write(dir.join("Stroll.tsproj"), &whole).unwrap();
+        assert!(named().contains(&"Stroll".to_owned()) && !named().contains(&"Run".to_owned()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

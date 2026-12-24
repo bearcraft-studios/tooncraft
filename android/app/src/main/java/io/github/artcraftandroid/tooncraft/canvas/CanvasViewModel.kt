@@ -540,7 +540,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun open(path: String) {
         // (whether it fits is weighed against the memory free now)
         tellMemory()
-        val started = opener.open(path, { session.openProject(it) }) { e ->
+        // (one just renamed: where it is once its file has followed)
+        val started = opener.open(path, { session.openProject(library.renamedPath(it)) }) { e ->
             opening = false
             if (e == null) {
                 showingProjects = false
@@ -732,14 +733,18 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         null
     }
 
+    /**
+     * Names a project or folder: its new name shows at once, its file (a big project's takes a while to
+     * write again) following on the files' thread; one that fails has its old name back, and that is told.
+     */
     fun rename(id: String, name: String) {
-        try {
-            library.rename(id, name)
-        } catch (e: FileException) {
-            message = "It couldn't be renamed: ${e.message}"
-        }
+        library.showRenamed(id, name)
         library.setSelecting(false)
         changed()
+        fileThread.execute {
+            val failed = runCatching { library.rename(id, name) }.exceptionOrNull()
+            post { if (failed != null) message = "It couldn't be renamed: ${why("renaming", failed)}" }
+        }
     }
 
     /**
@@ -764,7 +769,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Why file work failed, to tell: a file's own error as the core says it; anything else logged too. */
-    private fun why(doing: String, e: Exception): String {
+    private fun why(doing: String, e: Throwable): String {
         if (e !is FileException) io.github.artcraftandroid.tooncraft.RunLog.failed(doing, e)
         return e.message ?: e.javaClass.simpleName
     }

@@ -315,7 +315,9 @@ impl App {
     /// it can't be read.
     fn open(&mut self, path: &str) -> bool {
         let Some(session) = &self.session else { return false };
-        match session.open_project(path.to_owned()) {
+        // (one just renamed: where it is once its file has followed)
+        let path = self.library.as_ref().map_or_else(|| path.to_owned(), |l| l.renamed_path(path.to_owned()));
+        match session.open_project(path.clone()) {
             Ok(opened) => {
                 log::info!("opened {} ({} scenes)", opened.name, opened.scenes);
                 self.showing_projects = false;
@@ -668,7 +670,10 @@ impl ApplicationHandler for App {
         if let Some(session) = &self.session {
             session.app_ends();
         }
-        // (nor is a copy left half made)
+        // (nor is a rename left half done, or a copy half made)
+        if let Some(library) = &self.library {
+            library.finish_renames();
+        }
         copy_out::end_all(copy_out::LONGEST);
         // the plugins stopped, as the app closes as it should (safe mode's note cleared)
         if let Some(plugins) = self.session.as_ref().and_then(|s| s.plugins()) {

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::{Value, json};
 use tooncraft_engine::project::{DEFAULT_FPS, DEFAULT_SIZE, MAX_FPS, MAX_SIDE, MIN_FPS, MIN_SIDE, Project};
 use tooncraft_engine::projfile::{self, EditState, Summary};
@@ -36,6 +36,10 @@ const DELETED: &str = ".deleted";
 const FORMER_PROJECT: &str = "current.tsproj";
 /// The New Project sheet keeps this many recent sizes.
 const RECENT_SIZES: usize = 4;
+/// How many renames are remembered for what was asked of an item before them.
+const RENAMES_KEPT: usize = 32;
+/// The longest anything waits for a rename under way.
+const RENAME_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// How deep folders are followed when one is duplicated.
 const MOST_DEPTH: usize = 16;
 /// The name of a new project or folder, and what a copy's name ends in.
@@ -476,6 +480,15 @@ fn is_project_file(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case(projfile::EXTENSION))
 }
 
+/// Where `id` is once `old` is at `new`: itself, or something in it (none: it stays).
+fn followed(id: &str, old: &str, new: &str) -> Option<String> {
+    if id == old {
+        Some(new.to_owned())
+    } else {
+        id.strip_prefix(old).and_then(|r| r.strip_prefix('/')).map(|r| format!("{new}/{r}"))
+    }
+}
+
 fn millis(t: std::io::Result<SystemTime>) -> Option<i64> {
     let d = t.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
     i64::try_from(d.as_millis()).ok()
@@ -555,12 +568,21 @@ struct Inner {
     backups: PathBuf,
     /// Why the project open last time wasn't opened again (see [`ProjectLibrary::reopen`]).
     reopen_notice: Option<String>,
+    /// The items being renamed (their ids still those before), and the names they show already
+    /// (see [`ProjectLibrary::show_renamed`]).
+    naming: BTreeMap<String, String>,
+    /// What was renamed lately, from which id to which: what was asked of the one before finds it.
+    went: Vec<(String, String)>,
 }
 
 /// The projects in a folder, for the projects screen.
 #[derive(uniffi::Object)]
 pub struct ProjectLibrary {
     inner: Mutex<Inner>,
+    /// A rename is over (see [`ProjectLibrary::after_renames`]).
+    renamed: Condvar,
+    /// Held by the rename under way: they are done in turn.
+    renaming: Mutex<()>,
     /// The Import under way (see [`crate::projects_import`]).
     pub(crate) import: Mutex<Option<Arc<crate::projects_import::Job>>>,
 }
@@ -753,6 +775,12 @@ impl Inner {
         let entries = self.entries(&dir, &folder);
         let known = self.settings.folders.len();
         let mut items: Vec<LibraryItem> = entries.iter().map(|e| self.item(e)).collect();
+        // one being renamed shows its new name already
+        for item in &mut items {
+            if let Some(name) = self.naming.get(&item.id) {
+                item.name.clone_from(name);
+            }
+        }
         // folders seen for the first time keep the dates they were found with
         if self.settings.folders.len() != known {
             self.save_settings();
@@ -819,14 +847,17 @@ impl Inner {
 
     /// An id moved from `old` to `new`: what pointed at it (or into it) follows.
     fn moved(&mut self, old: &str, new: &str) {
-        let follow = |id: &str| -> Option<String> {
-            if id == old {
-                Some(new.to_owned())
-            } else {
-                id.strip_prefix(old).and_then(|r| r.strip_prefix('/')).map(|r| format!("{new}/{r}"))
-            }
-        };
-        self.selected = self.selected.iter().map(|s| follow(s).unwrap_or_else(|| s.clone())).collect();
+        let follow = |id: &str| followed(id, old, new);
+        let there = |id: &String| follow(id).unwrap_or_else(|| id.clone());
+        self.selected = self.selected.iter().map(there).collect();
+        if let Some(drag) = &mut self.drag {
+            drag.ids = drag.ids.iter().map(there).collect();
+            drag.checked = drag.checked.iter().map(there).collect();
+        }
+        if let Some(open) = follow(&self.folder.join("/")) {
+            self.folder = open.split('/').map(str::to_owned).collect();
+        }
+        self.naming = std::mem::take(&mut self.naming).into_iter().map(|(id, n)| (there(&id), n)).collect();
         let mut changed = false;
         if let Some(last) = self.settings.last.clone()
             && let Some(to) = follow(&last)
@@ -866,23 +897,17 @@ impl Inner {
         }
     }
 
-    /// The project at `path` read whole, `change` made to it, written to `to` (beside, then over)
-    /// with the dates it had: when it was last opened and made stay as they were (as the file says,
-    /// else as its file's times say), so a rename moves it in no order.
-    fn rewrite(&mut self, path: &Path, to: &Path, change: impl FnOnce(&mut Project)) -> Result<(), FileError> {
-        let meta = std::fs::metadata(path).map_err(|e| io(e, path))?;
-        let said = self.summary(path, &meta);
-        let mut opened = projfile::read_path(path)?;
-        change(&mut opened.project);
-        let seconds = |t: std::io::Result<SystemTime>| millis(t).map(|ms| ms.div_euclid(1000));
-        let file_time = seconds(meta.modified());
-        let last_opened = said.as_ref().and_then(|s| s.opened).or(file_time).unwrap_or(0);
-        if opened.project.file.created.is_none() {
-            let made = said.as_ref().and_then(|s| s.created).or(seconds(meta.created())).or(file_time);
-            opened.project.file.created = made.map(projfile::date);
+    /// Where item `id` is now: where the renames since took it, when it is no longer there itself.
+    fn now_at(&self, id: &str) -> String {
+        let mut id = id.to_owned();
+        for _ in 0..self.went.len() {
+            if self.path_of(&id).is_some_and(|p| p.exists()) {
+                break;
+            }
+            let Some(to) = self.went.iter().rev().find_map(|(old, new)| followed(&id, old, new)) else { break };
+            id = to;
         }
-        let out = projfile::write(&opened.project, &opened.state, last_opened)?;
-        write_whole(to, &out).map_err(|e| io(e, to))
+        id
     }
 
     /// Moves the items `ids` into the folder `into` (its names from the library's folder): each
@@ -1157,12 +1182,19 @@ impl ProjectLibrary {
             made: BTreeMap::new(),
             backups: crate::backup::folder_beside(&root),
             reopen_notice: None,
+            naming: BTreeMap::new(),
+            went: Vec::new(),
         };
         inner.take_in_former_project();
         inner.put_in_demo();
         inner.empty_old_deleted();
         inner.forget_gone_folders();
-        Arc::new(ProjectLibrary { inner: Mutex::new(inner), import: Mutex::new(None) })
+        Arc::new(ProjectLibrary {
+            inner: Mutex::new(inner),
+            renamed: Condvar::new(),
+            renaming: Mutex::new(()),
+            import: Mutex::new(None),
+        })
     }
 
     /// Everything the projects screen shows now.
@@ -1326,45 +1358,58 @@ impl ProjectLibrary {
         }
     }
 
-    /// Names project or folder `id` `name` (its file follows); returns its id now. A project keeps
-    /// when it was made and last opened. A blank name leaves it as it was.
-    pub fn rename(&self, id: String, name: String) -> Result<String, FileError> {
-        let mut st = self.inner.lock();
-        let name = name.trim().to_owned();
-        let path = st.path_of(&id).ok_or_else(|| FileError::Io { reason: format!("no item {id}") })?;
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| st.root.clone());
-        let meta = std::fs::metadata(&path).map_err(|e| io(e, &path))?;
-        if name.is_empty() {
-            return Ok(id);
+    /// Shows item `id` under `name` at once: [`ProjectLibrary::rename`], called next with the same
+    /// away from the interface's thread, makes it so (a big project's file takes a while to write
+    /// again), or the name it had is back. A blank name changes nothing.
+    pub fn show_renamed(&self, id: String, name: String) {
+        let name = name.trim();
+        if !name.is_empty() {
+            self.inner.lock().naming.insert(id, name.to_owned());
         }
-        // never under another window that has it open (it would save the project back under its old
-        // name), nor opened by one meanwhile
-        held::all_free(&path)?;
-        let _held = meta.is_file().then(|| held::Hold::take(&path)).transpose()?;
-        let to = if meta.is_dir() {
-            if path.file_name().is_some_and(|n| n.to_string_lossy() == name.as_str()) {
-                return Ok(id);
-            }
-            let to = unused(&dir, &safe_stem(&name), None, Some(&path))
-                .ok_or_else(|| FileError::Io { reason: "no free folder name".into() })?;
-            std::fs::rename(&path, &to).map_err(|e| io(e, &path))?;
-            to
+    }
+
+    /// Names project or folder `id` `name` (its file follows); returns its id now. A project keeps
+    /// when it was made and last opened. A blank name leaves it as it was. The library is let go of
+    /// while a project's file is written; whatever fails, the item is as it was.
+    pub fn rename(&self, id: String, name: String) -> Result<String, FileError> {
+        let name = name.trim();
+        let _in_turn = self.renaming.lock();
+        // (renamed again before the rename before it was over)
+        let id = self.inner.lock().now_at(&id);
+        let renamed = self.rename_item(&id, name);
+        let mut st = self.inner.lock();
+        let now = renamed.as_ref().unwrap_or(&id).clone();
+        if now != id {
+            st.moved(&id, &now);
+            st.went.push((id, now.clone()));
+            let past = st.went.len().saturating_sub(RENAMES_KEPT);
+            st.went.drain(..past);
+        }
+        // its file says its name from here on (unless it is to be renamed again already)
+        if st.naming.get(&now).is_some_and(|n| n == name) {
+            st.naming.remove(&now);
+        }
+        drop(st);
+        self.renamed.notify_all();
+        renamed
+    }
+
+    /// The project file at `path` (of the library, or from elsewhere) is to be opened: where it is
+    /// once a rename of it under way is over. Waits for that: not to be called on the interface's
+    /// thread but to open it there and then.
+    pub fn renamed_path(&self, path: String) -> String {
+        let Some(id) = self.inner.lock().id_of(Path::new(&path)) else { return path };
+        let now = self.after_renames(&id);
+        if now == id {
+            path
         } else {
-            let to = unused(&dir, &safe_stem(&name), Some(projfile::EXTENSION), Some(&path))
-                .ok_or_else(|| FileError::Io { reason: "no free file name".into() })?;
-            st.rewrite(&path, &to, |p| p.name = name.clone())?;
-            if to != path && !same_file_name(&to, &path) {
-                std::fs::remove_file(&path).map_err(|e| io(e, &path))?;
-                crate::save_guard::move_previous(&path, &to);
-            }
-            to
-        };
-        let new_id = match id.rsplit_once('/') {
-            Some((up, _)) => format!("{up}/{}", to.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
-            None => to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        };
-        st.moved(&id, &new_id);
-        Ok(new_id)
+            self.inner.lock().path_of(&now).map_or(path, |p| p.to_string_lossy().into_owned())
+        }
+    }
+
+    /// Waits for every rename under way (the app is about to close).
+    pub fn finish_renames(&self) {
+        self.after_renames("");
     }
 
     /// Duplicate in the select bar: a copy of one checked item however many are checked, the first
@@ -1373,14 +1418,16 @@ impl ProjectLibrary {
     /// select mode.
     pub fn duplicate_selected(&self) -> Result<(), FileError> {
         // what is copied and where, with the library held a moment: the copy is made with it let go of
-        let (item, path, dir, open) = {
+        let (item, dir, open) = {
             let mut st = self.inner.lock();
             let picked = st.selected_items();
             st.leave_select_mode();
             let Some(item) = picked.into_iter().next() else { return Ok(()) };
-            let Some(path) = st.path_of(&item.id) else { return Ok(()) };
-            (item, path, st.dir(), st.folder.clone())
+            (item, st.dir(), st.folder.clone())
         };
+        // (one being renamed is copied under its new name)
+        let id = self.after_renames(&item.id);
+        let Some(path) = self.inner.lock().path_of(&id) else { return Ok(()) };
         let result = match item.kind {
             ItemKind::Project => self.duplicate_project(&path, &dir).map(|_| ()),
             ItemKind::Folder => {
@@ -1435,6 +1482,7 @@ impl ProjectLibrary {
     pub fn delete_items(&self, ids: Vec<String>) -> Result<(), FileError> {
         let mut first_error = None;
         for id in ids {
+            let id = self.after_renames(&id);
             let Some(path) = self.inner.lock().path_of(&id) else { continue };
             if !path.exists() {
                 continue;
@@ -1483,6 +1531,10 @@ impl ProjectLibrary {
     /// Export in the select bar: the checked projects' files and the names to hand them out
     /// under. Leaves select mode.
     pub fn export_selected(&self) -> Vec<ExportFile> {
+        let checked: Vec<String> = self.inner.lock().selected.iter().cloned().collect();
+        for id in &checked {
+            self.after_renames(id);
+        }
         let mut st = self.inner.lock();
         let picked = st.selected_items();
         st.leave_select_mode();
@@ -1568,6 +1620,115 @@ impl ProjectLibrary {
 }
 
 impl ProjectLibrary {
+    /// Waits for the renames under way of item `id`, or of what is in it (every one, if `id` is
+    /// blank), and says its id after them.
+    fn after_renames(&self, id: &str) -> String {
+        let mut st = self.inner.lock();
+        let until = std::time::Instant::now() + RENAME_WAIT;
+        let within = |n: &String| id.is_empty() || followed(n, id, "").is_some();
+        while st.naming.keys().any(within) {
+            if self.renamed.wait_until(&mut st, until).timed_out() {
+                log::warn!("a rename goes on for long: not waited for");
+                break;
+            }
+        }
+        st.now_at(id)
+    }
+
+    /// [`ProjectLibrary::rename`]'s work on item `id`: its id under `name`, at which it lies then.
+    fn rename_item(&self, id: &str, name: &str) -> Result<String, FileError> {
+        let (path, root) = {
+            let st = self.inner.lock();
+            (st.path_of(id).ok_or_else(|| FileError::Io { reason: format!("no item {id}") })?, st.root.clone())
+        };
+        let dir = path.parent().map_or(root, Path::to_path_buf);
+        let meta = std::fs::metadata(&path).map_err(|e| io(e, &path))?;
+        if name.is_empty() {
+            return Ok(id.to_owned());
+        }
+        // never under another window that has it open (it would save the project back under its old
+        // name), nor opened by one meanwhile
+        held::all_free(&path)?;
+        let _held = meta.is_file().then(|| held::Hold::take(&path)).transpose()?;
+        let to = if meta.is_dir() {
+            if path.file_name().is_some_and(|n| n.to_string_lossy() == name) {
+                return Ok(id.to_owned());
+            }
+            let _st = self.inner.lock();
+            let to = unused(&dir, &safe_stem(name), None, Some(&path))
+                .ok_or_else(|| FileError::Io { reason: "no free folder name".into() })?;
+            std::fs::rename(&path, &to).map_err(|e| io(e, &path))?;
+            to
+        } else {
+            self.rename_project(&path, &dir, name)?
+        };
+        let file = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(match id.rsplit_once('/') {
+            Some((up, _)) => format!("{up}/{file}"),
+            None => file,
+        })
+    }
+
+    /// The project file at `path` in `dir` written again under `name`, with the library let go of, to
+    /// a name the screen doesn't list; then, with it held, put in place under its new file name, the
+    /// file before it gone. Where it is now.
+    fn rename_project(&self, path: &Path, dir: &Path, name: &str) -> Result<PathBuf, FileError> {
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let beside = dir.join(format!(".{file}.renaming"));
+        let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (nanos(m.modified()), m.len()));
+        let placed = loop {
+            let before = stamp(path);
+            #[cfg(test)]
+            tests::pause_at(path);
+            if let Err(e) = self.rewrite(path, &beside, |p| name.clone_into(&mut p.name)) {
+                break Err(e);
+            }
+            let _st = self.inner.lock();
+            // (saved meanwhile: what it holds now is what is renamed)
+            if stamp(path) != before {
+                continue;
+            }
+            let Some(to) = unused(dir, &safe_stem(name), Some(projfile::EXTENSION), Some(path)) else {
+                break Err(FileError::Io { reason: "no free file name".into() });
+            };
+            if let Err(e) = std::fs::rename(&beside, &to) {
+                break Err(io(e, &to));
+            }
+            if to != path && !same_file_name(&to, path) {
+                // (the one before can't be taken away: it stays, and the new one goes)
+                if let Err(e) = std::fs::remove_file(path) {
+                    let _ = std::fs::remove_file(&to);
+                    break Err(io(e, path));
+                }
+                crate::save_guard::move_previous(path, &to);
+            }
+            break Ok(to);
+        };
+        if placed.is_err() {
+            let _ = std::fs::remove_file(&beside);
+        }
+        placed
+    }
+
+    /// The project at `path` read whole, `change` made to it, written to `to` (beside, then over)
+    /// with the dates it had: when it was last opened and made stay as they were (as the file says,
+    /// else as its file's times say), so a rename moves it in no order.
+    fn rewrite(&self, path: &Path, to: &Path, change: impl FnOnce(&mut Project)) -> Result<(), FileError> {
+        let meta = std::fs::metadata(path).map_err(|e| io(e, path))?;
+        let said = self.inner.lock().summary(path, &meta);
+        let mut opened = projfile::read_path(path)?;
+        change(&mut opened.project);
+        let seconds = |t: std::io::Result<SystemTime>| millis(t).map(|ms| ms.div_euclid(1000));
+        let file_time = seconds(meta.modified());
+        let last_opened = said.as_ref().and_then(|s| s.opened).or(file_time).unwrap_or(0);
+        if opened.project.file.created.is_none() {
+            let made = said.as_ref().and_then(|s| s.created).or(seconds(meta.created())).or(file_time);
+            opened.project.file.created = made.map(projfile::date);
+        }
+        let out = projfile::write(&opened.project, &opened.state, last_opened)?;
+        write_whole(to, &out).map_err(|e| io(e, to))
+    }
+
     /// A copy of the project at `path` in `dir`, made (and so opened) now. It is read and written
     /// with the library let go of (a big project takes a while, and the screen lists the projects
     /// meanwhile), under a name the screen doesn't list, then given a free name with it held.
@@ -1868,6 +2029,11 @@ impl ProjectLibrary {
             documents.iter().any(|d| d.document == summary.id && replaced.as_ref().is_none_or(|r| r.path != d.path));
         let renamed = name.as_ref().is_some_and(|n| *n != summary.name);
         let mut st = self.inner.lock();
+        // (the one replaced may have been renamed since it was found)
+        let replaced = replaced.map(|old| {
+            let now = st.id_of(&old.path).and_then(|id| st.path_of(&st.now_at(&id)));
+            now.unwrap_or(old.path)
+        });
         let bytes = if taken || renamed {
             let mut opened = projfile::read(bytes)?;
             if taken {
@@ -1883,10 +2049,10 @@ impl ProjectLibrary {
         let named = name.unwrap_or(summary.name);
         std::fs::create_dir_all(&dir).map_err(|e| io(e, &dir))?;
         // (never over a project another window has open)
-        let _held = replaced.as_ref().map(|old| held::Hold::take(&old.path)).transpose()?;
+        let _held = replaced.as_ref().map(|old| held::Hold::take(old)).transpose()?;
         let to = match &replaced {
             // in its place, under its file's name
-            Some(old) => old.path.clone(),
+            Some(old) => old.clone(),
             None => unused(&dir, &safe_stem(&named), Some(projfile::EXTENSION), None)
                 .ok_or_else(|| FileError::Io { reason: "no free file name".into() })?,
         };
@@ -2029,7 +2195,16 @@ impl ProjectLibrary {
     /// projects from the open folder (else they move into the open folder); onto the ground they
     /// move into the open folder. When nothing moved the drag was called off.
     pub fn drag_drop(&self, target: DropTarget) -> Result<DropOutcome, FileError> {
+        // (what is being renamed moves once it is)
+        let onto = if let DropTarget::Item { id } = &target { Some(id.clone()) } else { None };
+        for id in self.dragging().iter().chain(&onto) {
+            self.after_renames(id);
+        }
         let mut st = self.inner.lock();
+        let target = match target {
+            DropTarget::Item { id } => DropTarget::Item { id: st.now_at(&id) },
+            other => other,
+        };
         let Some(drag) = st.drag.take() else { return Ok(DropOutcome::Nothing) };
         // nothing moves with a project another window has open among it (what was checked stays so)
         let target_project = match &target {
@@ -2320,6 +2495,75 @@ mod tests {
         fn with_inner_move(&self, ids: &[String], into: &[String]) -> usize {
             self.inner.lock().move_into(ids, into).unwrap()
         }
+    }
+
+    /// A rename shows at once; the file is written again with the library let go of, everything else
+    /// going on meanwhile, and what is asked of the project before it is over waits for it.
+    #[test]
+    fn a_rename_shows_at_once_and_holds_no_one_up() {
+        let dir = Scratch::new("rename-aside");
+        let l = dir.library();
+        let walk = PathBuf::from(l.create(config("Walk", 64, 48, 24)).unwrap());
+        let id = "Walk.tsproj".to_owned();
+        let (go_on, wait) = std::sync::mpsc::channel();
+        PAUSES.lock().push((walk.clone(), wait));
+        l.show_renamed(id.clone(), " Stroll ".into());
+        let job = std::thread::spawn({
+            let (l, id) = (Arc::clone(&l), id.clone());
+            move || l.rename(id, "Stroll".into())
+        });
+        while !PAUSES.lock().iter().all(|(p, _)| *p != walk) {
+            std::thread::yield_now();
+        }
+        assert_eq!(names(&l), ["Stroll"]);
+        l.add_folder().unwrap();
+        l.create(config("Run", 64, 48, 24)).unwrap();
+        // to be opened as it is renamed: opened where it is after
+        let TapOutcome::OpenProject { path } = l.tap(id.clone()) else { panic!("not opened") };
+        let opened = std::thread::spawn({
+            let l = Arc::clone(&l);
+            move || l.renamed_path(path)
+        });
+        // renamed again before that one is over, by the id it still has
+        l.show_renamed(id.clone(), "March".into());
+        assert!(names(&l).contains(&"March".to_owned()));
+        let again = std::thread::spawn({
+            let (l, id) = (Arc::clone(&l), id.clone());
+            move || {
+                job.join().unwrap().unwrap();
+                l.rename(id, "March".into())
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(walk.is_file() && !opened.is_finished() && !again.is_finished());
+        go_on.send(()).unwrap();
+        assert_eq!(again.join().unwrap().unwrap(), "March.tsproj");
+        assert_eq!(opened.join().unwrap(), dir.0.join("March.tsproj").to_string_lossy());
+        assert!(names(&l).contains(&"March".to_owned()) && !walk.exists());
+        assert_eq!(projfile::peek_path(&dir.0.join("March.tsproj")).unwrap().name, "March");
+        // opened by the tap: the one open last, under the name it has now
+        assert_eq!(l.inner.lock().settings.last.as_deref(), Some("March.tsproj"));
+        // deleted by the id it had: that is the one it means
+        l.delete_items(vec![id]).unwrap();
+        assert!(!dir.0.join("March.tsproj").exists());
+        assert!(!dir.0.join(".Walk.tsproj.renaming").exists());
+    }
+
+    /// A rename that fails puts the old name back, and the file is as it was.
+    #[test]
+    fn a_rename_that_fails_puts_the_old_name_back() {
+        let dir = Scratch::new("rename-fails");
+        let l = dir.library();
+        let walk = PathBuf::from(l.create(config("Walk", 64, 48, 24)).unwrap());
+        let whole = std::fs::read(&walk).unwrap();
+        l.show_renamed("Walk.tsproj".into(), "Stroll".into());
+        assert_eq!(names(&l), ["Stroll"]);
+        // the file can't be read as it comes to it
+        std::fs::write(&walk, &whole[..whole.len() / 2]).unwrap();
+        assert!(l.rename("Walk.tsproj".into(), "Stroll".into()).is_err());
+        std::fs::write(&walk, &whole).unwrap();
+        assert_eq!(names(&l), ["Walk"]);
+        assert!(!dir.0.join("Stroll.tsproj").exists() && !dir.0.join(".Walk.tsproj.renaming").exists());
     }
 
     /// A project another window has open: this one starts on the projects screen (its open there not
