@@ -548,6 +548,16 @@ fn serve_sams(net: &Net, repo: &str, id: &str, version: &str) {
     net.answer(&asset, 200, &[], &file);
 }
 
+/// The list and the releases read again in a later second than what was read before: a release read
+/// in this one is taken as it was read.
+fn read_again(registry: &PluginRegistry) -> store::RegistryList {
+    let read = craft_plugin_host::registry::now();
+    while craft_plugin_host::registry::now() == read {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    registry.refresh(true)
+}
+
 fn version_of(plugins: &Plugins, id: &str) -> String {
     plugins.plugins().into_iter().find(|p| p.id == id).unwrap().version
 }
@@ -563,14 +573,14 @@ fn a_plugin_from_another_repository_is_never_updated_from_the_list_s_entry_of_it
     assert_eq!(registry.install(), None);
     // only Jane's has something newer: no update of Sam's, on the card, the page or in the count
     serve(&net, "1.5.0", &plugin_file(HELLO, "1.5.0"));
-    let list = registry.refresh(true);
+    let list = read_again(&registry);
     assert_eq!((list.updates, list.cards[0].badge.as_deref()), (0, Some("Installed")));
     let page = registry.load_page(HELLO.to_owned()).unwrap();
     assert!(!page.card.update);
     assert_eq!(registry.updates_known(), 0);
     // Sam's has too: that one, though Jane's is the newest
     serve_sams(&net, "sam/hello", HELLO, "1.1.0");
-    let list = registry.refresh(true);
+    let list = read_again(&registry);
     assert_eq!((list.updates, list.cards[0].badge.as_deref()), (1, Some("Update")));
     assert_eq!(list.unlisted_updates, [], "its page has Update");
     let offered = registry.offer_update(HELLO.to_owned());
@@ -594,7 +604,7 @@ fn a_plugin_from_a_file_s_address_is_updated_only_from_the_repository_the_file_w
         assert_eq!(registry.offer_url(address.to_owned()).offer.refused, None, "{address}");
         assert_eq!(registry.install(), None);
         serve(&net, "1.5.0", &plugin_file(HELLO, "1.5.0"));
-        let list = registry.refresh(true);
+        let list = read_again(&registry);
         assert_eq!((list.updates, list.cards[0].update), (updates, updates == 1), "{address}");
         let offered = registry.offer_update(HELLO.to_owned());
         assert_eq!(offered.offer.refused.is_none(), updates == 1, "{address}");
@@ -614,7 +624,7 @@ fn a_plugin_the_list_doesn_t_show_is_updated_from_its_own_repository() {
     assert_eq!(registry.install(), None);
     assert_eq!(registry.unlisted_updates(), []);
     serve_sams(&net, "sam/onion", ONION, "1.1.0");
-    let list = registry.refresh(true);
+    let list = read_again(&registry);
     let update =
         store::PluginUpdate { id: ONION.to_owned(), name: "Hello".to_owned(), versions: "1.0.0 to 1.1.0".to_owned() };
     assert_eq!((list.updates, list.unlisted_updates.as_slice()), (1, [update.clone()].as_slice()));
@@ -642,7 +652,7 @@ fn a_folder_s_address_installs_that_plugin_from_the_folder_s_release_and_keeps_i
     let origin = kept.origin(TOOLS).unwrap();
     assert_eq!((origin.repo.as_deref(), origin.folder.as_deref()), (Some(LIST_REPO), Some("tools")));
     serve_folder(&net, "1.1.0", &plugin_file(TOOLS, "1.1.0"));
-    assert_eq!(registry.refresh(true).updates, 1);
+    assert_eq!(read_again(&registry).updates, 1);
     assert_eq!(registry.offer_update(TOOLS.to_owned()).offer.refused, None);
     assert_eq!(registry.install(), None);
     assert_eq!(version_of(&plugins, TOOLS), "1.1.0");

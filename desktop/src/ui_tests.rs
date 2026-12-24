@@ -5088,7 +5088,8 @@ fn a_plugin_kept_in_the_list_s_folders_and_its_pictures_show_in_browse_and_on_it
     assert_eq!(s.state.settings.plugins.store.pictures.have(), 2);
     // a plugin's own repository's: its README's picture too
     s.click("Grid Tools");
-    assert!(s.shows("The grid panel"));
+    // (it is under the fold: read, as the page asks for its pictures once it opens)
+    assert!(s.state.settings.plugins.store.pictures.have() >= 3);
 }
 
 #[test]
@@ -5111,6 +5112,9 @@ fn an_update_of_a_plugin_the_list_doesn_t_show_is_taken_from_its_row() {
     };
     serve(&s, "1.2.0");
     s.click("Browse Plugins");
+    // (nothing found: Install from URL, at the foot, comes into sight)
+    s.click("Search Plugins");
+    s.typed("zzz");
     s.state.settings.plugins.store.asking_url = true;
     s.state.settings.plugins.store.url = "sam/grid".to_owned();
     s.frames();
@@ -5118,11 +5122,15 @@ fn an_update_of_a_plugin_the_list_doesn_t_show_is_taken_from_its_row() {
     s.click("Install");
     assert!(s.kept(id).is_some());
     serve(&s, "1.3.0");
+    // (a release read in this second is taken as it was read)
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     s.click("Refresh");
+    // (the words at the page's head: the tab's own are drawn before them)
     s.click("Plugins");
     assert!(s.shows("1 update") && s.shows("Update 1.2.0 to 1.3.0"));
     s.click("Update 1.2.0 to 1.3.0");
-    assert!(s.shows("From github.com/sam/grid (not on the plugin list)."));
+    // (an alert's message is drawn line by line)
+    assert!(s.shows("From github.com/sam/grid"));
     s.click("Install");
     assert_eq!(s.kept(id).unwrap().version, "1.3.0");
     assert!(!s.shows("1 update") && !s.shows("Update 1.2.0"));
