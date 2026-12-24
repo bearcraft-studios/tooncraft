@@ -70,18 +70,41 @@ impl RowsWork {
         self.size.0
     }
 
+    /// The clip its frames are drawn from, and whether what it draws shows a symbol or a video. The
+    /// rows it doesn't draw keep their drawings (a group's loop reaches to the last of them), but
+    /// nothing in them is made for each frame.
+    fn drawn_clip(&self) -> Option<(Clip, bool)> {
+        let mut clip = super::open_clip_of(&self.project, self.scene, self.open)?.clone();
+        let mut own = vec![false; clip.layers.len()];
+        for &k in &self.tops {
+            own.get_mut(k..block_end(&clip.layers, k))?.fill(true);
+        }
+        let mut told = false;
+        for (row, own) in clip.layers.iter_mut().zip(own) {
+            if own {
+                told |= row.is_video() || row.drawings.iter().flat_map(|d| &d.layers).any(DrawingLayer::is_symbol);
+                continue;
+            }
+            row.video = None;
+            for l in row.drawings.iter_mut().flat_map(|d| &mut d.layers) {
+                (l.symbol, l.path, l.text) = (None, None, None);
+            }
+        }
+        Some((clip, told))
+    }
+
     /// Every frame drawn, `go_on` asked before each how far it is (0 to 1): none once it says no.
     pub fn draw(&self, mut go_on: impl FnMut(f32) -> bool) -> Option<Vec<DrawnFrame>> {
         let (project, tops) = (&self.project, &self.tops);
-        let clip = super::open_clip_of(project, self.scene, self.open)?;
+        // symbols show the frames of their clips each frame shows
+        let (clip, symbols) = self.drawn_clip()?;
+        let clip = &clip;
         let parents = &clip.layers.get(*tops.iter().min()?)?.groups;
         fn blocks<'a>(clip: &'a Clip, tops: &[usize]) -> Vec<&'a [AnimationLayer]> {
             tops.iter().filter_map(|&k| clip.layers.get(k..block_end(&clip.layers, k))).collect()
         }
         let picture =
             |clip: &Clip, f: u32| rows_picture(&blocks(clip, tops), &project.file, f, self.fps, self.size, self.cap);
-        // symbols show the frames of their clips each frame shows
-        let symbols = clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).any(|l| l.is_symbol());
         // (a layer of a project of its own: the pivot its picture gives it)
         let plain = Project::new("", 1, 1, 1).new_drawing_layer("");
         let mut drawn = Vec::new();
@@ -973,5 +996,40 @@ mod tests {
         });
         assert!(e.merge_all_visible(0));
         assert_eq!(kinds(&e)[1], ("Ink", "pixels", 0));
+    }
+
+    /// Rasterize makes the symbols' and videos' pictures of the rows it draws, not those of the rows
+    /// beside them, and draws the same.
+    #[test]
+    fn rasterizing_a_row_makes_no_picture_for_the_rows_beside_it() {
+        let mut p = Project::new("t", 200, 100, 24);
+        let mut inner = p.new_animation_layer("Inner");
+        inner.drawings = (0..4u32)
+            .map(|k| {
+                let mut d = p.new_drawing(k + 1, 1);
+                d.layers[0].pixels.paste(k.cast_signed(), 0, 1, 1, &RED);
+                d
+            })
+            .collect();
+        let clip = p.new_symbol("S", (200, 100), 24, vec![inner]);
+        let rows: Vec<_> = (0..3)
+            .map(|k| {
+                let mut row = p.new_animation_layer(&format!("Row {k}"));
+                let mut d = p.new_drawing(1, 4);
+                d.layers = vec![p.new_symbol_layer("Layer 1", clip, Vec2::ZERO)];
+                row.drawings = vec![d];
+                row
+            })
+            .collect();
+        p.scenes[0].layers = rows;
+        p.scenes[0].layers[2].video = Some(9);
+        let mut e = Editor::new(p);
+        let work = e.rows_to_rasterize(0).unwrap();
+        let (clip, told) = work.drawn_clip().unwrap();
+        let symbols = clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).filter(|l| l.is_symbol());
+        assert_eq!((symbols.count(), clip.layers.iter().filter(|r| r.is_video()).count(), told), (1, 0, true));
+        let drawn = work.draw(|_| true).unwrap();
+        let places: Vec<_> = drawn.iter().map(|d| (0..8).find(|&x| d.pixels.pixel(x, 0) == RED)).collect();
+        assert_eq!(places, [Some(0), Some(1), Some(2), Some(3)]);
     }
 }
