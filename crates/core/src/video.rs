@@ -256,6 +256,8 @@ pub struct VideoDeck {
     started: Mutex<bool>,
     /// The movies whose pictures the decoder couldn't give, told in the log (once each).
     told: Mutex<HashSet<String>>,
+    /// The movies the decoder has given a picture of.
+    gave: Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for VideoDeck {
@@ -280,6 +282,7 @@ impl Default for VideoDeck {
             ready: Mutex::new(None),
             started: Mutex::new(false),
             told: Mutex::new(HashSet::new()),
+            gave: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -431,19 +434,24 @@ impl VideoDeck {
     /// [`VideoDeck::movie_path`], the file's name ending in `ending` (the system's decoder may go by
     /// it).
     fn written_path(&self, key: &str, ending: &str, bytes: &[u8]) -> Option<PathBuf> {
-        if let Some(p) = self.written.lock().get(key) {
-            return Some(p.clone());
+        // (there still: the system clears an app's cache as it likes, most of all while it is away)
+        let there = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| m.len() == bytes.len() as u64);
+        let known = || self.written.lock().get(key).cloned();
+        if let Some(p) = known().filter(there) {
+            return Some(p);
         }
         // its pictures and its sound ask for it at once, from two threads: the second waits for the
         // first's file, never writing over it (or taking away its part) while it is written
         let _writing = self.writing.lock();
-        if let Some(p) = self.written.lock().get(key) {
-            return Some(p.clone());
+        if let Some(p) = known() {
+            if there(&p) {
+                return Some(p);
+            }
+            log::warn!("a movie's file in the app's cache was gone: written again");
         }
         let folder = self.folder.lock().clone()?;
         let path = folder.join(format!("{key}.{ending}"));
-        let same = std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64);
-        if !same {
+        if !there(&path) {
             std::fs::create_dir_all(&folder).ok()?;
             // (a disk too full for it leaves no part of it behind)
             crate::write_beside(&folder.join(format!("{key}.part")), &path, bytes).ok()?;
@@ -469,7 +477,16 @@ impl VideoDeck {
         let path = path_text(&path);
         let gone = self.slots.lock().take(&path, job.large, Instant::now());
         self.close_all(gone);
-        let picture = decoder.picture(path.clone(), job.seconds);
+        let mut picture = decoder.picture(path.clone(), job.seconds);
+        // a movie that gave pictures and gives none now: the system took its decoder back (the app
+        // away, its media service started again), and one held open never gives another
+        if picture.is_none() && self.gave.lock().contains(&job.key) {
+            decoder.close(path.clone());
+            picture = decoder.picture(path.clone(), job.seconds);
+            if picture.is_some() {
+                log::info!("a movie's decoder gave no picture: opened again, it does");
+            }
+        }
         // the time it was last used is when it was done with
         self.slots.lock().touch(&path, Instant::now());
         let Some(picture) = picture else {
@@ -487,6 +504,7 @@ impl VideoDeck {
             self.tell_once(&job.key, &why);
             return None;
         };
+        self.gave.lock().insert(job.key.clone());
         let budget = self.kept_most();
         self.kept.lock().put((job.key.clone(), job.index), raster.clone(), budget);
         Some(raster)
@@ -553,7 +571,13 @@ impl VideoDeck {
                 };
                 let Some(job) = job else { continue };
                 let had = d.kept.lock().pictures.contains_key(&(job.key.clone(), job.index));
-                let got = had || d.decode(&job).is_some();
+                // (a decoder that falls over gave nothing: the thread goes on for the next)
+                let got = had
+                    || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.decode(&job).is_some()))
+                        .unwrap_or_else(|_| {
+                            d.tell_once(&job.key, "the system's decoder fell over");
+                            false
+                        });
                 d.queue.lock().retain(|j| !(j.key == job.key && j.index == job.index));
                 d.close_idle(Instant::now());
                 if got
@@ -940,5 +964,82 @@ mod tests {
         let told: std::collections::BTreeSet<String> = d.told.lock().iter().cloned().collect();
         assert_eq!(told.into_iter().collect::<Vec<_>>(), ["NONE", "SHORT"]);
         assert_eq!(d.kept_bytes(), 0);
+    }
+
+    /// The app away, the system clears its cache, the movie written there with it: the movie is
+    /// written again. (Its file was taken to be there for good, and the video stayed blank until the
+    /// app was started again.)
+    #[test]
+    fn a_movie_cleared_from_the_cache_while_the_app_is_away_is_written_again() {
+        let (d, _) = deck("cleared");
+        let v = video();
+        assert!(d.source("VID", &v).picture(3, true).is_some());
+        let path = d.written.lock().get("VID").cloned().unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        d.let_go_of_pictures();
+        assert!(d.source("VID", &v).picture(3, true).is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), b"movie");
+    }
+
+    /// A decoder whose open movies die (the system's media service gone while the app is away): none
+    /// gives a picture until it is closed and opened again; and one that falls over when told to.
+    #[derive(Default)]
+    struct Dying {
+        dead: Mutex<HashSet<String>>,
+        falls: std::sync::atomic::AtomicBool,
+    }
+
+    impl VideoDecoder for Dying {
+        fn probe(&self, _path: String) -> Option<VideoFacts> {
+            None
+        }
+
+        fn picture(&self, path: String, _seconds: f64) -> Option<VideoPicture> {
+            if self.falls.swap(false, Ordering::SeqCst) {
+                std::panic::resume_unwind(Box::new("out of memory"));
+            }
+            let alive = !self.dead.lock().contains(&path);
+            alive.then(|| VideoPicture { width: 4, height: 2, pixels: vec![255; 32] })
+        }
+
+        fn sound(&self, _path: String) -> Option<SoundSamples> {
+            None
+        }
+
+        fn close(&self, path: String) {
+            self.dead.lock().remove(&path);
+        }
+    }
+
+    fn dying(dir: &str) -> (Arc<VideoDeck>, Arc<Dying>) {
+        let (d, c) = (VideoDeck::new(), Arc::new(Dying::default()));
+        let folder = std::env::temp_dir().join(format!("tooncraft-deck-{dir}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        d.set_decoder(c.clone(), folder);
+        (d, c)
+    }
+
+    #[test]
+    fn a_movie_whose_decoder_died_while_the_app_was_away_is_opened_again() {
+        let (d, c) = dying("died");
+        let v = video();
+        assert!(d.source("VID", &v).picture(1, true).is_some());
+        let path = path_text(&d.written.lock().get("VID").cloned().unwrap());
+        c.dead.lock().insert(path);
+        assert!(d.source("VID", &v).picture(2, true).is_some());
+    }
+
+    #[test]
+    fn a_decoder_that_falls_over_once_leaves_the_next_pictures_coming() {
+        let (d, c) = dying("falls");
+        let v = video();
+        let source = d.source("VID", &v);
+        c.falls.store(true, Ordering::SeqCst);
+        let until = Instant::now() + std::time::Duration::from_secs(20);
+        while !source.picture(5, false).is_some_and(|(_, exact)| exact) {
+            assert!(Instant::now() < until, "the video stays blank");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!c.falls.load(Ordering::SeqCst));
     }
 }
