@@ -32,6 +32,7 @@ mod help_pages;
 mod hierarchy;
 mod icons;
 mod interface;
+mod label_fit;
 mod layers;
 mod leaving;
 mod liquify;

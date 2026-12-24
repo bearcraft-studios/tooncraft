@@ -5,13 +5,15 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::Session;
+use tooncraft_core::label_fit::SLIDER_NAME;
 use tooncraft_core::plugins::{
     PanelBody, PanelRow, PluginInfo, PluginOffer, PluginPlace, PluginPlatform, PluginRequest, PluginResponse,
     PluginSetting, Plugins,
 };
 
+use crate::label_fit;
 use crate::plugin_store::{self as store, Shows, StoreUi};
 use crate::ui::{c, semibold, theme};
 
@@ -129,17 +131,28 @@ pub fn line(ui: &mut Ui) {
     );
 }
 
+/// A row's name, whole beside what `beside` units at its right hold, on two lines or smaller where
+/// it lacks room.
+fn row_name(p: &egui::Painter, r: Rect, label: &str, beside: f32) {
+    let at = pos2(r.left(), r.center().y);
+    let ink = c(theme().settings_label);
+    label_fit::name(p, at, label, &crate::ui::medium(14.0), ink, r.width() - beside, r.height());
+}
+
+/// A row's name and, at its right, its value, both whole in the `height` there is for them.
+fn name_and_value(p: &egui::Painter, r: Rect, height: f32, label: &str, value: &str, colour: u32) {
+    let (name, regular) = (crate::ui::medium(14.0), FontId::proportional(14.0));
+    let room = label_fit::share(p, r.width(), (label, &name), (value, &regular));
+    let (left, right) = (pos2(r.left(), r.center().y), pos2(r.right(), r.center().y));
+    label_fit::name(p, left, label, &name, c(theme().settings_label), room.label, height);
+    label_fit::value(p, right, value, &regular, c(colour), room.value, height);
+}
+
 /// A label and a switch drawn as Settings' toggles; true when clicked.
 pub fn switch_row(ui: &mut Ui, label: &str, on: bool) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let p = ui.painter();
-    p.text(
-        pos2(r.left(), r.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        crate::ui::medium(14.0),
-        c(theme().settings_label),
-    );
+    row_name(p, r, label, 51.0);
     let track = Rect::from_min_size(pos2(r.right() - 51.0, r.center().y - 15.5), vec2(51.0, 31.0));
     p.rect_filled(track, CornerRadius::same(16), c(if on { theme().accent1 } else { theme().toggle_off }));
     let x = if on { track.right() - 15.5 } else { track.left() + 15.5 };
@@ -153,7 +166,8 @@ pub fn button_row(ui: &mut Ui, label: &str, destructive: bool) -> bool {
     let inner = r.shrink2(vec2(0.0, 3.0));
     ui.painter().rect_filled(inner, CornerRadius::same(8), c(theme().button));
     let colour = if destructive { Color32::from_rgb(0xFF, 0x45, 0x3A) } else { c(theme().button_text) };
-    ui.painter().text(inner.center(), Align2::CENTER_CENTER, label, FontId::proportional(16.0), colour);
+    let font = FontId::proportional(16.0);
+    label_fit::centred(ui.painter(), inner.center(), label, &font, colour, inner.width(), inner.height());
     response.clicked()
 }
 
@@ -194,20 +208,8 @@ fn slider_row(
     let whole = step >= 1.0 && step.fract() == 0.0;
     let text = if whole { format!("{}{unit}", shown.round()) } else { format!("{shown:.2}{unit}") };
     let p = ui.painter();
-    p.text(
-        pos2(r.left(), r.top() + 14.0),
-        Align2::LEFT_CENTER,
-        label,
-        crate::ui::medium(14.0),
-        c(theme().settings_label),
-    );
-    p.text(
-        pos2(r.right(), r.top() + 14.0),
-        Align2::RIGHT_CENTER,
-        &text,
-        FontId::proportional(14.0),
-        c(theme().settings_label),
-    );
+    let top = Rect::from_min_size(r.min, vec2(r.width(), 28.0));
+    name_and_value(p, top, SLIDER_NAME, label, &text, theme().settings_label);
     let y = r.top() + 40.0;
     p.rect_filled(
         Rect::from_min_max(pos2(r.left(), y - 2.0), pos2(r.right(), y + 2.0)),
@@ -229,13 +231,7 @@ fn slider_row(
 fn colour_row(ui: &mut Ui, label: &str, rgb: u32) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let p = ui.painter();
-    p.text(
-        pos2(r.left(), r.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        crate::ui::medium(14.0),
-        c(theme().settings_label),
-    );
+    row_name(p, r, label, 28.0);
     p.circle_filled(pos2(r.right() - 14.0, r.center().y), 14.0, c(rgb));
     p.circle_stroke(pos2(r.right() - 14.0, r.center().y), 14.0, Stroke::new(1.0, c(theme().settings_separator)));
     response.clicked()
@@ -245,20 +241,7 @@ fn colour_row(ui: &mut Ui, label: &str, rgb: u32) -> bool {
 fn folder_row(ui: &mut Ui, label: &str, chosen: Option<&str>) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let p = ui.painter();
-    p.text(
-        pos2(r.left(), r.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        crate::ui::medium(14.0),
-        c(theme().settings_label),
-    );
-    p.text(
-        pos2(r.right(), r.center().y),
-        Align2::RIGHT_CENTER,
-        chosen.unwrap_or("None"),
-        FontId::proportional(14.0),
-        c(theme().secondary_label),
-    );
+    name_and_value(p, r, 40.0, label, chosen.unwrap_or("None"), theme().secondary_label);
     response.clicked()
 }
 
@@ -625,21 +608,8 @@ fn panel(ui: &mut Ui, plugins: &Plugins, screen: Rect) {
                                 let (r, response) =
                                     ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
                                 let p = ui.painter();
-                                p.text(
-                                    pos2(r.left(), r.center().y),
-                                    Align2::LEFT_CENTER,
-                                    label,
-                                    crate::ui::medium(14.0),
-                                    c(theme().settings_label),
-                                );
                                 let picked = options.get(*chosen as usize).map(String::as_str).unwrap_or_default();
-                                p.text(
-                                    pos2(r.right(), r.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    picked,
-                                    FontId::proportional(14.0),
-                                    c(theme().accent1),
-                                );
+                                name_and_value(p, r, 40.0, label, picked, theme().accent1);
                                 if response.clicked() && !options.is_empty() {
                                     touch(((*chosen as usize + 1) % options.len()) as f32);
                                 }

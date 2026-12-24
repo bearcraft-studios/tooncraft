@@ -4,12 +4,14 @@
 
 use crate::ui::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use tooncraft_core::label_fit::{ROW_NAME, SEGMENTS_NAME, SLIDER_NAME};
 use tooncraft_core::{
     Session, SettingsButton, SettingsCard, SettingsControl, SettingsItem, SettingsKind, SettingsOutcome, SettingsTab,
     settings_tabs,
 };
 
 use crate::icons::{self, Icon};
+use crate::label_fit;
 use crate::scroll::ScrollList;
 use crate::ui::{bold, c, semibold};
 use tooncraft_core::chrome::cards::{SliderDrag, slider_drag};
@@ -500,14 +502,25 @@ fn draw_row(
 ) {
     let id = ui.scope_id().with(("settings row", key));
     let area = |ui: &Ui, rect: Rect, sense: Sense, n: usize| hit(ui, id.with(n), rect.intersect(clip), sense);
-    let label = |p: &egui::Painter, y: f32| {
-        text(p, pos2(x0, y), Align2::LEFT_CENTER, &row.label, label_font(), theme().settings_label)
+    // the name in the row's middle with `room` for it, a value ending at `x`, and the room the two
+    // have in `inner`
+    let name = |y: f32, room: f32, height: f32| {
+        label_fit::name(p, pos2(x0, y), &row.label, &label_font(), c(theme().settings_label), room, height);
     };
+    let value_text = |x: f32, y: f32, value: &str, size: f32, colour: u32, room: f32| {
+        label_fit::value(p, pos2(x, y), value, &regular(size), c(colour), room, ROW_NAME);
+    };
+    let share = |value: &str, size: f32, inner: f32| {
+        label_fit::share(p, inner, (&row.label, &label_font()), (value, &regular(size)))
+    };
+    let inner = x1 - x0;
     let mid = r.center().y;
     match &row.kind {
         SettingsKind::Slider { position, text: value } => {
-            label(p, r.top() + 23.0);
-            text(p, pos2(x1, r.top() + 21.25), Align2::RIGHT_CENTER, value, regular(14.0), theme().settings_label);
+            let room = share(value, 14.0, inner);
+            // (two lines of it stay over the track)
+            name(r.top() + 23.0, room.label, SLIDER_NAME);
+            value_text(x1, r.top() + 21.25, value, 14.0, theme().settings_label, room.value);
             let ty = r.top() + 43.5;
             let response = area(ui, r, Sense::click_and_drag(), 0);
             let mut pos = position.clamp(0.0, 1.0);
@@ -529,7 +542,7 @@ fn draw_row(
             p.circle_filled(pos2(tx, ty), radius, c(theme().thumb));
         }
         SettingsKind::Toggle { on } => {
-            label(p, mid);
+            name(mid, inner - 51.0, ROW_NAME);
             let sw = Rect::from_min_size(pos2(x1 - 51.0, mid - 15.5), vec2(51.0, 31.0));
             p.rect_filled(sw, 15.5, c(if *on { theme().accent1 } else { theme().toggle_off }));
             let kx = if *on { sw.right() - 15.5 } else { sw.left() + 15.5 };
@@ -539,8 +552,9 @@ fn draw_row(
             }
         }
         SettingsKind::Choice { value } => {
-            label(p, mid);
-            text(p, pos2(x1 - 22.5, mid), Align2::RIGHT_CENTER, value, regular(16.1), theme().foreground);
+            let room = share(value, 16.1, inner - 22.5);
+            name(mid, room.label, ROW_NAME);
+            value_text(x1 - 22.5, mid, value, 16.1, theme().foreground, room.value);
             let chevron = Rect::from_center_size(pos2(x1 - 6.75, mid), vec2(25.0, 25.0));
             icons::draw_on(p, chevron, Icon::Chevron, c(theme().foreground), c(theme().settings_card));
             if area(ui, r, Sense::click(), 0).clicked() {
@@ -548,7 +562,7 @@ fn draw_row(
             }
         }
         SettingsKind::Disclosure => {
-            label(p, mid);
+            name(mid, inner - 19.25, ROW_NAME);
             let chevron = Rect::from_center_size(pos2(x1 - 6.75, mid), vec2(25.0, 25.0));
             icons::draw_on(p, chevron, Icon::Chevron, c(theme().foreground), c(theme().settings_card));
             if area(ui, r, Sense::click(), 0).clicked() && row.control == SettingsControl::PressureCurve {
@@ -556,7 +570,7 @@ fn draw_row(
             }
         }
         SettingsKind::Segments { labels, chosen } => {
-            label(p, r.top() + 19.75);
+            name(r.top() + 19.75, inner, SEGMENTS_NAME);
             let seg = Rect::from_min_max(pos2(x0, r.top() + 36.25), pos2(x1, r.top() + 68.25));
             p.rect_filled(seg, 8, c(theme().segment_track));
             let w = seg.width() / labels.len().max(1) as f32;
@@ -565,19 +579,21 @@ fn draw_row(
                 if i == *chosen as usize {
                     p.rect_filled(part.shrink(2.0), 6, c(theme().segment_selected));
                 }
-                text(p, part.center(), Align2::CENTER_CENTER, l, regular(13.3), theme().text);
+                label_fit::segment(p, part, l, &regular(13.3), c(theme().text));
                 if area(ui, part, Sense::click(), i + 1).clicked() {
                     session.settings_segment(row.control, i as u32);
                 }
             }
         }
         SettingsKind::Value { text: value } => {
-            label(p, mid);
-            text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), theme().value);
+            let room = share(value, 14.0, inner);
+            name(mid, room.label, ROW_NAME);
+            value_text(x1, mid, value, 14.0, theme().value, room.value);
         }
         SettingsKind::Field { text: value, .. } => {
-            label(p, mid);
             let editing = st.editing.as_ref().is_some_and(|(control, _)| *control == row.control);
+            let room = share(value, 14.0, inner);
+            name(mid, if editing { room.label.min(inner * 0.5) } else { room.label }, ROW_NAME);
             if editing {
                 let field = Rect::from_min_max(pos2(x0 + (x1 - x0) * 0.5, mid - 10.0), pos2(x1, mid + 10.0));
                 let mut done = None;
@@ -610,14 +626,14 @@ fn draw_row(
                     st.editing = None;
                 }
             } else {
-                text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), theme().text);
+                value_text(x1, mid, value, 14.0, theme().text, room.value);
                 if area(ui, r, Sense::click(), 0).clicked() {
                     st.editing = Some((row.control, value.clone()));
                 }
             }
         }
         SettingsKind::Colour { rgb } => {
-            label(p, mid);
+            name(mid, inner - 29.5, ROW_NAME);
             p.circle_filled(pos2(x1 - 14.75, mid), 14.75, c(*rgb));
         }
         SettingsKind::Button { icon } => {
@@ -626,24 +642,31 @@ fn draw_row(
             let fill = if response.is_pointer_button_down_on() { theme().button_pressed } else { theme().button };
             p.rect_filled(b, 8, c(fill));
             let font = regular(16.0);
-            let w = p.layout_no_wrap(row.label.clone(), font.clone(), Color32::WHITE).size().x;
             let icon_w = if icon.is_some() { 27.0 } else { 0.0 };
+            let room = b.width() - icon_w;
+            let w = label_fit::width(p, &row.label, &font).min(room);
             let left = b.center().x - (w + icon_w) / 2.0;
             if let Some(icon) = icon {
                 let at = Rect::from_center_size(pos2(left + 10.5, b.center().y), vec2(36.0, 36.0));
                 icons::draw_on(p, at, *icon, c(theme().button_text), c(fill));
             }
-            text(p, pos2(left + icon_w, b.center().y), Align2::LEFT_CENTER, &row.label, font, theme().button_text);
+            let (at, ink) = (pos2(left + icon_w + w / 2.0, b.center().y), c(theme().button_text));
+            if w < room {
+                text(p, at - vec2(w / 2.0, 0.0), Align2::LEFT_CENTER, &row.label, font, theme().button_text);
+            } else {
+                label_fit::centred(p, at, &row.label, &font, ink, room, b.height());
+            }
             if response.clicked() {
                 let outcome = session.settings_button(row.control);
                 show(ui, st, outcome);
             }
         }
         SettingsKind::Keys { text: keys, recording, clear: clearable } => {
-            label(p, mid);
+            let room = share(keys.as_deref().unwrap_or_default(), 14.0, inner - 31.0);
+            name(mid, room.label, ROW_NAME);
             if let Some(keys) = keys {
                 let colour = if *recording { theme().accent1 } else { theme().settings_label };
-                text(p, pos2(x1 - 31.0, mid), Align2::RIGHT_CENTER, keys, regular(14.0), colour);
+                value_text(x1 - 31.0, mid, keys, 14.0, colour, room.value);
             }
             let SettingsControl::Shortcut { shortcut } = row.control else { return };
             let clear = Rect::from_center_size(pos2(x1 - 9.75, mid), vec2(23.0, 23.0));

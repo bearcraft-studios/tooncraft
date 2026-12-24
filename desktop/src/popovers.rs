@@ -33,7 +33,7 @@ pub fn segmented_on(
             p.rect_filled(seg.shrink(2.0), 7, c(theme().segment_selected));
         }
         let font = crate::ui::medium(tooncraft_core::chrome::SEGMENT_LABEL);
-        p.text(seg.center(), Align2::CENTER_CENTER, *text, font, c(theme().text));
+        crate::label_fit::segment(p, seg, text, &font, c(theme().text));
         if ui.interact(seg, ui.scope_id().with((id, i)), Sense::click()).clicked() && i != chosen {
             picked = Some(i);
         }

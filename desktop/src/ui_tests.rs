@@ -5156,3 +5156,67 @@ fn a_page_copies_its_link_and_offers_to_support_its_author_once_installed() {
     s.click("Walk Cycles");
     assert!(s.shows("Copy link") && !s.shows("Link copied") && !s.shows("Support the author"));
 }
+
+/// What Settings' page `tab` draws of its rows in a window `width` × 4000 (every row in sight).
+fn drawn_settings(
+    ctx: &egui::Context,
+    tab: tooncraft_core::SettingsTab,
+    width: f32,
+) -> Vec<crate::label_fit::drawn::Drawn> {
+    let session = Session::new();
+    let mut state = UiState::default();
+    state.settings.open(tab, false);
+    state.popover = Some(Popover::Settings);
+    frames(ctx, (width, 4000.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    crate::label_fit::drawn::take();
+    frames(ctx, (width, 4000.0), 1, |ui| ui::editor(ui, &session, &mut state));
+    crate::label_fit::drawn::take()
+}
+
+#[test]
+fn every_settings_name_and_segment_is_drawn_whole_on_phones_in_english_and_with_longer_words() {
+    use crate::label_fit::drawn;
+    use tooncraft_core::interface_size::{DeviceKind, interface_scale_for};
+    use tooncraft_core::{SettingsKind, SettingsTab};
+    let ctx = context();
+    // phones 360 and 411 dp wide and a small tablet, in interface units at the size they are given,
+    // and 600 units themselves
+    let shown = |dp: f32, kind| interface_scale_for(dp * 3.0, dp * 6.5, 3.0, kind, None).width;
+    let widths =
+        [shown(360.0, DeviceKind::Phone), shown(411.0, DeviceKind::Phone), shown(600.0, DeviceKind::Tablet), 600.0];
+    for longer in [false, true] {
+        drawn::longer(longer);
+        for tab in SettingsTab::ALL.iter().copied().filter(|t| !matches!(t, SettingsTab::Plugins)) {
+            let page = Session::new().settings_page(tab);
+            let rows: Vec<_> = page.cards.iter().flat_map(|c| &c.groups).flat_map(|g| &g.rows).collect();
+            for width in widths {
+                let all = drawn_settings(&ctx, tab, width);
+                for row in &rows {
+                    let mut names = vec![row.label.clone()];
+                    match &row.kind {
+                        // (a button's words are drawn as they are where they fit)
+                        SettingsKind::Button { .. } => continue,
+                        SettingsKind::Segments { labels, .. } => names.extend(labels.iter().cloned()),
+                        _ => {}
+                    }
+                    for name in names {
+                        let said = drawn::said(&name);
+                        let found: Vec<_> = all.iter().filter(|d| d.text == *said).collect();
+                        assert!(!found.is_empty(), "{tab:?} at {width}: {said} isn't drawn");
+                        for d in found {
+                            assert!(d.whole && d.rect.width() <= d.room + 0.5, "{tab:?} at {width}: {d:?}");
+                        }
+                    }
+                }
+            }
+            // narrower than the app ever is: a name may end in an ellipsis, but keeps to its room
+            for width in [360.0, 411.0] {
+                for d in drawn_settings(&ctx, tab, width) {
+                    let within = d.rect.width() <= d.room.max(1.0) + 0.5 && d.rect.height() <= 48.0;
+                    assert!(within, "{tab:?} at {width}: {d:?}");
+                }
+            }
+        }
+    }
+    drawn::longer(false);
+}

@@ -57,6 +57,7 @@ pub mod input_budget;
 pub mod interface_size;
 mod keyframe_api;
 pub mod keys;
+pub mod label_fit;
 pub mod library;
 mod library_import;
 mod liquify_api;

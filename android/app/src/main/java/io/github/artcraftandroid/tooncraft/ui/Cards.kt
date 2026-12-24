@@ -65,6 +65,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
+import io.github.artcraftandroid.tooncraft.core.rowRoom
 
 /** The Properties panel's cards' sizes, the core's. */
 val cardMetrics: CardSizes by lazy { cardSizes() }
@@ -85,20 +87,29 @@ fun CardBack(x: Float, y: Float, w: Float, h: Float, title: String) {
     }
 }
 
-/** A row's label at the left of a card at [x], [w] wide, its middle [middle] down from [y]. */
+/** A row's label at the left of a card at [x], [w] wide, its middle [middle] down from [y], whole beside what the row holds at its right, [beside] wide. */
 @Composable
-fun RowLabel(x: Float, y: Float, w: Float, middle: Float, label: String) {
+fun RowLabel(x: Float, y: Float, w: Float, middle: Float, label: String, beside: Float) {
     val k = cardMetrics
-    At(x + k.pad, y + middle - LINE / 2f, w * 0.6f, LINE) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(label, k.label, rgb(Look.theme.cardTitle)) }
+    // (a slider's stays over its knob)
+    val height = if (middle < k.middle) nameSizes.slider else 2f * middle
+    At(x + k.pad, y + middle - LINE / 2f, (w - 2f * k.pad - beside).coerceAtLeast(0f), LINE) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+            FitName(label, k.label, rgb(Look.theme.cardTitle), FontWeight.Normal, height)
+        }
     }
 }
+
+/** What the chevron at a row's end takes of its room. */
+val chevronRoom: Float get() = cardMetrics.choiceValueRight - cardMetrics.pad
 
 /** A text ending at [right] (its right edge), its middle at [middle]. */
 @Composable
 private fun RightText(right: Float, middle: Float, width: Float, text: String, size: Float, colour: Color) {
     At(right - width, middle - LINE / 2f, width, LINE) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) { Label(text, size, colour) }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+            FitName(text, size, colour, FontWeight.Normal, 2f * cardMetrics.middle, TextAlign.End)
+        }
     }
 }
 
@@ -188,7 +199,7 @@ fun SliderRow(
             } while (knobClock - knobSince < k.sliderKnobSeconds)
         }
     }
-    RowLabel(x, y, w, k.sliderLabelMiddle, label)
+    RowLabel(x, y, w, k.sliderLabelMiddle, label, labelWidth(text, k.sliderValue))
     if (unit == null) {
         RightText(x + w - k.pad, y + k.sliderValueMiddle, w * 0.4f, text, k.sliderValue, rgb(t.cardTitle))
     } else {
@@ -318,8 +329,13 @@ fun Chevron(right: Float, middle: Float) {
 fun ChoiceRow(x: Float, y: Float, w: Float, label: String, value: String, onTap: (() -> Unit)? = null) {
     val k = cardMetrics
     if (onTap != null) Box(Modifier.offset(x.dp, y.dp).size(w.dp, k.row.dp).clickable(onClick = onTap))
-    RowLabel(x, y, w, k.middle, label)
-    RightText(x + w - k.choiceValueRight, y + k.middle, w * 0.6f, value, k.choiceValue, rgb(Look.theme.foreground))
+    val inner = w - k.pad - k.choiceValueRight
+    val wide = labelWidth(value, k.choiceValue)
+    val room = rowRoom(inner, labelWidth(label, k.label), wide)
+    RowLabel(x, y, w, k.middle, label, w - 2f * k.pad - room.label)
+    // (the value's box is wider than it, ending at the same place)
+    val box = if (room.value >= wide) maxOf(w * 0.6f, wide + 1f) else room.value
+    RightText(x + w - k.choiceValueRight, y + k.middle, box, value, k.choiceValue, rgb(Look.theme.foreground))
     Chevron(x + w, y + k.middle)
 }
 
@@ -334,7 +350,7 @@ fun PickerRow(x: Float, y: Float, w: Float, label: String, onTap: () -> Unit) {
             .background(if (pressed) rgb(Look.theme.foreground).copy(alpha = k.pickerPressedAlpha) else Color.Transparent)
             .clickable(interactionSource = source, indication = null, onClick = onTap),
     )
-    RowLabel(x, y, w, k.pickerRowMiddle, label)
+    RowLabel(x, y, w, k.pickerRowMiddle, label, chevronRoom)
     Chevron(x + w, y + k.pickerRowMiddle)
 }
 
@@ -355,6 +371,6 @@ fun CardSwitch(x: Float, y: Float, w: Float, on: Boolean, onTap: () -> Unit) {
 /** A row of a card at [x], [y], [w] wide with its [label] and the app's switch. */
 @Composable
 fun ToggleRow(x: Float, y: Float, w: Float, label: String, on: Boolean, onTap: () -> Unit) {
-    RowLabel(x, y, w, cardMetrics.middle, label)
+    RowLabel(x, y, w, cardMetrics.middle, label, cardMetrics.switchWidth)
     CardSwitch(x, y, w, on, onTap)
 }

@@ -14,6 +14,7 @@ use std::sync::{Arc, mpsc};
 use crate::copy_out::Copying;
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use tooncraft_core::label_fit::{ROW_NAME, SEGMENTS_NAME, SLIDER_NAME};
 use tooncraft_core::{
     ExportBox, ExportCard, ExportControl, ExportItem, ExportJobInfo, ExportJobKind, ExportPage, ExportResult,
     ExportRowKind, Session, export_layout, export_overlay, export_sizes, export_tabs,
@@ -23,6 +24,7 @@ use tooncraft_core::{
 const CALLED_OFF: &str = "called off";
 
 use crate::icons::{self, Icon};
+use crate::label_fit;
 use crate::scroll::ScrollList;
 use crate::ui::{bold, c, semibold};
 
@@ -667,6 +669,20 @@ fn field(
     done
 }
 
+/// A row's name from `left` and its value ending at `right` (each a place and its middle), both whole.
+fn name_and_value(
+    p: &egui::Painter,
+    left: (f32, f32),
+    right: (f32, f32),
+    (label, font, ink): (&str, &FontId, Color32),
+    (value, size, colour): (&str, f32, Color32),
+    height: f32,
+) {
+    let room = label_fit::share(p, right.0 - left.0, (label, font), (value, &regular(size)));
+    label_fit::name(p, left.into(), label, font, ink, room.label, height);
+    label_fit::value(p, right.into(), value, &regular(size), colour, room.value, ROW_NAME);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_row(
     ui: &mut Ui,
@@ -683,11 +699,18 @@ fn draw_row(
     let on = row.enabled;
     let area = |ui: &Ui, rect: Rect, sense: Sense, n: usize| hit(ui, id.with(n), rect.intersect(clip), sense);
     let label_font = crate::ui::medium(14.0);
+    let ink = faded(theme().settings_label, on);
     let mid = r.center().y;
     match &row.kind {
         ExportRowKind::Choice { value } => {
-            text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(theme().settings_label, on));
-            text(p, pos2(x1 - 22.5, mid), Align2::RIGHT_CENTER, value, regular(16.1), faded(theme().foreground, on));
+            name_and_value(
+                p,
+                (x0, mid),
+                (x1 - 22.5, mid),
+                (&row.label, &label_font, ink),
+                (value, 16.1, faded(theme().foreground, on)),
+                ROW_NAME,
+            );
             let chevron = Rect::from_center_size(pos2(x1 - 6.75, mid), vec2(25.0, 25.0));
             icons::draw_on(p, chevron, Icon::Chevron, faded(theme().foreground, on), c(theme().settings_card));
             if on && area(ui, r, Sense::click(), 0).clicked() {
@@ -709,15 +732,8 @@ fn draw_row(
         }
         ExportRowKind::Slider { position, text: value, title } => {
             let font = if *title { semibold(16.0) } else { label_font };
-            text(p, pos2(x0, r.top() + 23.0), Align2::LEFT_CENTER, &row.label, font, faded(theme().settings_label, on));
-            text(
-                p,
-                pos2(x1, r.top() + 21.25),
-                Align2::RIGHT_CENTER,
-                value,
-                regular(14.0),
-                faded(theme().settings_label, on),
-            );
+            let (left, right) = ((x0, r.top() + 23.0), (x1, r.top() + 21.25));
+            name_and_value(p, left, right, (&row.label, &font, ink), (value, 14.0, ink), SLIDER_NAME);
             let ty = r.top() + 43.5;
             let mut pos = position.clamp(0.0, 1.0);
             if on {
@@ -745,14 +761,7 @@ fn draw_row(
         }
         ExportRowKind::Segments { labels, chosen, labelled } => {
             let seg = if *labelled {
-                text(
-                    p,
-                    pos2(x0, r.top() + 19.75),
-                    Align2::LEFT_CENTER,
-                    &row.label,
-                    label_font,
-                    faded(theme().settings_label, on),
-                );
+                label_fit::name(p, pos2(x0, r.top() + 19.75), &row.label, &label_font, ink, x1 - x0, SEGMENTS_NAME);
                 Rect::from_min_max(pos2(x0, r.top() + 36.25), pos2(x1, r.top() + 68.25))
             } else {
                 Rect::from_min_max(pos2(x0, mid - 16.0), pos2(x1, mid + 16.0))
@@ -764,7 +773,7 @@ fn draw_row(
                 if i == *chosen as usize {
                     p.rect_filled(part.shrink(2.0), 6, c(theme().segment_selected));
                 }
-                text(p, part.center(), Align2::CENTER_CENTER, l, regular(13.3), c(theme().text));
+                label_fit::segment(p, part, l, &regular(13.3), c(theme().text));
                 if on && area(ui, part, Sense::click(), i + 1).clicked() {
                     session.export_segment(row.control, i as u32);
                 }
@@ -805,14 +814,22 @@ fn draw_row(
             }
         }
         ExportRowKind::Value { text: value } => {
-            text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(theme().settings_label, on));
-            text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), c(theme().value));
+            name_and_value(
+                p,
+                (x0, mid),
+                (x1, mid),
+                (&row.label, &label_font, ink),
+                (value, 14.0, c(theme().value)),
+                ROW_NAME,
+            );
         }
         ExportRowKind::Field { text: value } => {
-            text(p, pos2(x0, mid), Align2::LEFT_CENTER, &row.label, label_font, faded(theme().settings_label, on));
+            let room = label_fit::share(p, x1 - x0, (&row.label, &label_font), (value, &regular(14.0)));
             // the value typed into on the right, past the label
             let rect = Rect::from_min_max(pos2(x0 + (x1 - x0) * 0.4, mid - 13.0), pos2(x1, mid + 13.0));
             let editing = st.editing.as_ref().is_some_and(|(c, _)| *c == row.control);
+            let beside = if editing { room.label.min(rect.left() - x0) } else { room.label };
+            label_fit::name(p, pos2(x0, mid), &row.label, &label_font, ink, beside, ROW_NAME);
             if editing {
                 let mut done = None;
                 if let Some((_, typed)) = st.editing.as_mut() {
@@ -825,7 +842,7 @@ fn draw_row(
                     st.editing = None;
                 }
             } else {
-                text(p, pos2(x1, mid), Align2::RIGHT_CENTER, value, regular(14.0), c(theme().text));
+                label_fit::value(p, pos2(x1, mid), value, &regular(14.0), c(theme().text), room.value, ROW_NAME);
                 if on && area(ui, r, Sense::click(), 0).clicked() {
                     st.editing = Some((row.control, value.clone()));
                 }

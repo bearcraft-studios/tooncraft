@@ -578,7 +578,7 @@ private fun Card(s: Session, vm: CanvasViewModel, card: ExportCard, onPicker: (E
 }
 
 @Composable
-private fun RowLabel(text: String, on: Boolean, lines: Int = 1) = T(text, 14f, ExportLook.label.faded(on), FontWeight.Medium, lines = lines)
+private fun RowLabel(text: String, on: Boolean, height: Float = nameSizes.row) = FitName(text, 14f, ExportLook.label.faded(on), height = height)
 
 /** One row of a card. */
 @Composable
@@ -594,8 +594,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
             rowModifier.tap { if (on) onPicker(row.control) }.padding(start = inset.dp, end = (inset - 5.75f).dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.weight(1f)) { RowLabel(row.label, on) }
-            T(kind.value, 16.1f, rgb(t.foreground).faded(on))
+            NameAndValue(row.label, kind.value, 16.1f, k.label.faded(on), rgb(t.foreground).faded(on), Modifier.weight(1f))
             Canvas(Modifier.size(25.dp)) { drawIcon(Icon.CHEVRON, rgb(t.foreground).faded(on), k.card) }
         }
         is ExportRowKind.Toggle -> Row(
@@ -607,7 +606,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
             }.padding(horizontal = inset.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.weight(1f).padding(end = 12.dp)) { RowLabel(row.label, on, lines = 2) }
+            Box(Modifier.weight(1f).padding(end = 12.dp)) { T(row.label, 14f, k.label.faded(on), FontWeight.Medium, lines = 2) }
             Canvas(Modifier.size(51.dp, 31.dp)) {
                 drawRoundRect((if (kind.on) rgb(t.accent1) else k.toggleOff).faded(on), cornerRadius = CornerRadius(size.height / 2))
                 val x = if (kind.on) size.width - size.height / 2 else size.height / 2
@@ -617,12 +616,9 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
         is ExportRowKind.Slider -> {
             var dragging by remember { mutableStateOf(false) }
             Box(rowModifier) {
-                Box(Modifier.fillMaxWidth().height(46.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterStart) {
-                    if (kind.title) T(row.label, 16f, k.label.faded(on), FontWeight.SemiBold) else RowLabel(row.label, on)
-                }
-                Box(Modifier.fillMaxWidth().height(42.5f.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterEnd) {
-                    T(kind.text, 14f, k.label.faded(on))
-                }
+                val ink = k.label.faded(on)
+                val (size, weight) = if (kind.title) 16f to FontWeight.SemiBold else 14f to FontWeight.Medium
+                NameAndValue(row.label, kind.text, 14f, ink, ink, Modifier.padding(horizontal = inset.dp), size, weight, nameSizes.slider, nameBox = 46f, valueBox = 42.5f)
                 Canvas(
                     Modifier.fillMaxSize().pointerInput(on) {
                         if (!on) return@pointerInput
@@ -655,7 +651,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
         }
         is ExportRowKind.Segments -> Column(rowModifier.padding(horizontal = inset.dp), verticalArrangement = if (kind.labelled) Arrangement.Top else Arrangement.Center) {
             if (kind.labelled) {
-                Box(Modifier.height(36.25f.dp).padding(bottom = 3f.dp), contentAlignment = Alignment.CenterStart) { RowLabel(row.label, on) }
+                Box(Modifier.height(36.25f.dp).padding(bottom = 3f.dp), contentAlignment = Alignment.CenterStart) { RowLabel(row.label, on, nameSizes.segments) }
             }
             Row(Modifier.fillMaxWidth().height(32.dp).background(k.segmentTrack, RoundedCornerShape(8.dp)).padding(2.dp)) {
                 kind.labels.forEachIndexed { i, label ->
@@ -667,7 +663,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
                                 vm.changed()
                             },
                         contentAlignment = Alignment.Center,
-                    ) { T(label, 13.3f, k.text) }
+                    ) { FitSegment(label, 13.3f, k.text) }
                 }
             }
         }
@@ -680,8 +676,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: ExportItem, onPicker: 
             }
         }
         is ExportRowKind.Value -> Row(rowModifier.padding(horizontal = inset.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { RowLabel(row.label, on) }
-            T(kind.text, 14f, k.value)
+            NameAndValue(row.label, kind.text, 14f, k.label.faded(on), k.value)
         }
         is ExportRowKind.Field -> FieldRow(s, vm, row, kind.text, on, rowModifier)
         is ExportRowKind.Button -> Box(rowModifier.padding(start = inset.dp, end = inset.dp, top = 3.dp, bottom = 3.dp)) {

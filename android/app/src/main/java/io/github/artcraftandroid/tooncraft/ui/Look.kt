@@ -343,8 +343,6 @@ fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false, o
     )
 }
 
-/** A segmented control's label: medium, the size the core gives every segmented control. */
+/** A segmented control's label: medium, the size the core gives every segmented control, whole in its segment. */
 @Composable
-fun SegmentLabel(text: String, colour: Color) {
-    Text(text, color = colour, fontSize = units(Look.sizes.segmentLabel), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1)
-}
+fun SegmentLabel(text: String, colour: Color) = FitSegment(text, Look.sizes.segmentLabel, colour, FontWeight.Medium)

@@ -329,7 +329,7 @@ pub(crate) fn setting_row(
             }
         }
         EffectRowKind::Toggle { on } => {
-            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label, k::SWITCH_WIDTH);
             let switch = crate::properties::switch_rect(r);
             if crate::properties::toggle(ui, switch, *on, key) {
                 session.set_effect_flag(row, id, spec.control, !on);
@@ -337,7 +337,7 @@ pub(crate) fn setting_row(
         }
         EffectRowKind::Colour { r: red, g, b, a, stops, .. } => {
             let well_at = pos2(r.right() - k::ROW_PAD - 15.0, middle);
-            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label, 30.0);
             if stops.is_empty() {
                 // a round well: a checker's two halves under the colour, so its alpha shows
                 crate::gradient::checker_disc(&p, well_at, 15.0);
@@ -371,7 +371,7 @@ pub(crate) fn setting_row(
             }
         }
         EffectRowKind::Number { value, text } => {
-            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label, 110.0);
             let field = Rect::from_min_size(pos2(r.right() - k::ROW_PAD - 110.0, middle - 16.0), vec2(110.0, 32.0));
             p.rect_filled(field, 8, c(theme().field));
             p.rect_stroke(field, 8, Stroke::new(1.0, c(theme().field_border)), egui::StrokeKind::Inside);
@@ -406,7 +406,7 @@ pub(crate) fn setting_row(
             }
         }
         EffectRowKind::Text { text, editable } => {
-            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label, r.width() / 2.0 - k::ROW_PAD);
             let value =
                 Rect::from_min_max(pos2(r.center().x, middle - 15.5), pos2(r.right() - k::ROW_PAD, middle + 15.5));
             let editing = state.effect_text.as_ref().is_some_and(|(k, _)| *k == spec.control);
@@ -442,7 +442,7 @@ pub(crate) fn setting_row(
             }
         }
         EffectRowKind::Link => {
-            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label);
+            crate::properties::row_label(&p, r, k::ROW_MIDDLE, &spec.label, crate::properties::CHEVRON_ROOM);
             crate::properties::chevron(&p, r.right(), middle);
             // the pages links push: the rig's hierarchy and its bindings
             if ui.interact(r, key, Sense::click()).clicked() {

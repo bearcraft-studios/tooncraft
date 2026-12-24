@@ -26,16 +26,19 @@ pub(crate) fn card(p: &egui::Painter, r: Rect, title: &str) {
     }
 }
 
-/// A row's label on the left of row `r`, its middle `middle` down.
-pub(crate) fn row_label(p: &egui::Painter, r: Rect, middle: f32, label: &str) {
-    p.text(
-        pos2(r.left() + k::ROW_PAD, r.top() + middle),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(k::ROW_LABEL),
-        c(theme().card_title),
-    );
+/// A row's label on the left of row `r`, its middle `middle` down, whole beside what the row holds
+/// at its right, `beside` wide.
+pub(crate) fn row_label(p: &egui::Painter, r: Rect, middle: f32, label: &str, beside: f32) {
+    let at = pos2(r.left() + k::ROW_PAD, r.top() + middle);
+    // (a slider's stays over its knob)
+    let height = if middle < k::ROW_MIDDLE { tooncraft_core::label_fit::SLIDER_NAME } else { 2.0 * middle };
+    let room = r.width() - 2.0 * k::ROW_PAD - beside;
+    let font = FontId::proportional(k::ROW_LABEL);
+    crate::label_fit::name(p, at, label, &font, c(theme().card_title), room, height);
 }
+
+/// What the chevron at a row's end takes of its room.
+pub(crate) const CHEVRON_ROOM: f32 = k::CHOICE_VALUE_RIGHT - k::ROW_PAD;
 
 /// The chevron after a list's value, on a card whose right edge is `right`, at `middle`.
 pub(crate) fn chevron(p: &egui::Painter, right: f32, middle: f32) {
@@ -87,7 +90,8 @@ pub(crate) fn slider_row(
         SLIDER_KNOB_SECONDS, slider_follow, slider_grip, slider_knob_size, slider_lift,
     };
     let p = ui.painter().clone();
-    row_label(&p, r, k::SLIDER_LABEL_MIDDLE, label);
+    let value_width = crate::label_fit::width(&p, written.text, &FontId::proportional(k::SLIDER_VALUE));
+    row_label(&p, r, k::SLIDER_LABEL_MIDDLE, label, value_width);
     let typed = value_field(ui, r, &written, id);
     let middle = r.top() + k::SLIDER_TRACK_MIDDLE;
     let half = k::SLIDER_TRACK / 2.0;
@@ -315,14 +319,12 @@ fn opacity_row(ui: &mut Ui, r: Rect, value: f32, id: &str) -> Option<f32> {
 
 /// A row with a label and a value with a chevron (a list it would open).
 pub(crate) fn choice_row(p: &egui::Painter, r: Rect, label: &str, value: &str) {
-    row_label(p, r, k::ROW_MIDDLE, label);
-    p.text(
-        pos2(r.right() - k::CHOICE_VALUE_RIGHT, r.top() + k::ROW_MIDDLE),
-        Align2::RIGHT_CENTER,
-        value,
-        FontId::proportional(k::CHOICE_VALUE),
-        c(theme().foreground),
-    );
+    let (font, value_font) = (FontId::proportional(k::ROW_LABEL), FontId::proportional(k::CHOICE_VALUE));
+    let inner = r.width() - k::ROW_PAD - k::CHOICE_VALUE_RIGHT;
+    let room = crate::label_fit::share(p, inner, (label, &font), (value, &value_font));
+    row_label(p, r, k::ROW_MIDDLE, label, r.width() - 2.0 * k::ROW_PAD - room.label);
+    let at = pos2(r.right() - k::CHOICE_VALUE_RIGHT, r.top() + k::ROW_MIDDLE);
+    crate::label_fit::value(p, at, value, &value_font, c(theme().foreground), room.value, 2.0 * k::ROW_MIDDLE);
     chevron(p, r.right(), r.top() + k::ROW_MIDDLE);
 }
 
@@ -334,7 +336,7 @@ pub(crate) fn picker_row(ui: &mut Ui, r: Rect, label: &str, id: &str) -> bool {
     if response.is_pointer_button_down_on() {
         p.rect_filled(r, 0, c(theme().foreground).gamma_multiply(k::PICKER_PRESSED_ALPHA));
     }
-    row_label(&p, r, k::PICKER_ROW_MIDDLE, label);
+    row_label(&p, r, k::PICKER_ROW_MIDDLE, label, CHEVRON_ROOM);
     chevron(&p, r.right(), r.top() + k::PICKER_ROW_MIDDLE);
     response.clicked()
 }
@@ -361,7 +363,7 @@ pub(crate) fn switch_rect(r: Rect) -> Rect {
 /// A row with its label on the left and the app's switch on the right. Returns whether the switch
 /// was tapped.
 fn toggle_row(ui: &mut Ui, r: Rect, label: &str, on: bool, id: &str) -> bool {
-    row_label(ui.painter(), r, k::ROW_MIDDLE, label);
+    row_label(ui.painter(), r, k::ROW_MIDDLE, label, k::SWITCH_WIDTH);
     toggle(ui, switch_rect(r), on, id)
 }
 

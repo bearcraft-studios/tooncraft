@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.PanelBody
@@ -76,7 +76,7 @@ internal fun Line() {
 internal fun SwitchRow(label: String, on: Boolean, onSet: (Boolean) -> Unit) {
     val t = Look.theme
     Row(Modifier.fillMaxWidth().height(47.dp).quietTap { onSet(!on) }.padding(horizontal = 11.25.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
+        Box(Modifier.weight(1f)) { FitName(label, 14f, rgb(t.settingsLabel)) }
         Canvas(Modifier.size(51.dp, 31.dp)) {
             drawRoundRect(if (on) rgb(t.accent1) else rgb(t.toggleOff), cornerRadius = CornerRadius(size.height / 2))
             val x = if (on) size.width - size.height / 2 else size.height / 2
@@ -91,7 +91,7 @@ internal fun ButtonRow(label: String, destructive: Boolean = false, onTap: () ->
     val t = Look.theme
     Box(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 11.25.dp, vertical = 3.dp)) {
         Box(Modifier.fillMaxSize().background(rgb(t.button), RoundedCornerShape(8.dp)).clickable(onClick = onTap), contentAlignment = Alignment.Center) {
-            Words(label, 16f, if (destructive) Color(0xFFFF453A) else rgb(t.buttonText))
+            FitName(label, 16f, if (destructive) Color(0xFFFF453A) else rgb(t.buttonText), FontWeight.Normal, height = 44f, align = TextAlign.Center)
         }
     }
 }
@@ -106,12 +106,7 @@ private fun SliderRow(label: String, least: Float, most: Float, step: Float, val
     val text = (if (whole) Math.round(shown).toString() else String.format(java.util.Locale.ROOT, "%.2f", shown)) + unit
     val set by rememberUpdatedState(onSet)
     Box(Modifier.fillMaxWidth().height(63.dp)) {
-        Box(Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 11.25.dp), contentAlignment = Alignment.CenterStart) {
-            Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium)
-        }
-        Box(Modifier.fillMaxWidth().height(42.5.dp).padding(horizontal = 11.25.dp), contentAlignment = Alignment.CenterEnd) {
-            Words(text, 14f, rgb(t.settingsLabel))
-        }
+        NameAndValue(label, text, 14f, rgb(t.settingsLabel), rgb(t.settingsLabel), Modifier.padding(horizontal = 11.25.dp), height = nameSizes.slider, nameBox = 46f, valueBox = 42.5f)
         Canvas(
             Modifier.fillMaxSize().pointerInput(least, most, step) {
                 val x0 = 17.25f * density
@@ -155,7 +150,7 @@ private fun ColourRow(label: String, colour: UInt, onSet: (UInt) -> Unit) {
         }.padding(horizontal = 11.25.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
+        Box(Modifier.weight(1f)) { FitName(label, 14f, rgb(t.settingsLabel)) }
         Box(Modifier.size(28.dp).background(rgb(colour), CircleShape))
     }
 }
@@ -179,8 +174,7 @@ private fun FolderRow(vm: CanvasViewModel, key: String, label: String, chosen: S
         Modifier.fillMaxWidth().height(47.dp).quietTap { picker.launch(null) }.padding(horizontal = 11.25.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
-        Words(chosen ?: "None", 14f, rgb(t.secondaryLabel))
+        NameAndValue(label, chosen ?: "None", 14f, rgb(t.settingsLabel), rgb(t.secondaryLabel))
     }
     if (chosen != null) {
         Line()
@@ -409,13 +403,11 @@ fun PluginPanelView(vm: CanvasViewModel, w: Float, h: Float) {
                             Modifier.fillMaxWidth().height(47.dp).quietTap { touch(((row.chosen.toInt() + 1) % row.options.size.coerceAtLeast(1)).toFloat()) }.padding(horizontal = 11.25.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(Modifier.weight(1f)) { Words(row.label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
-                            // a long name (a bone's, a layer's) on one line, leaving the label its room
-                            Box(Modifier.widthIn(max = 190.dp)) { Label(row.options.getOrElse(row.chosen.toInt()) { "" }, 14f, rgb(t.accent1), shorten = true) }
+                            NameAndValue(row.label, row.options.getOrElse(row.chosen.toInt()) { "" }, 14f, rgb(t.settingsLabel), rgb(t.accent1))
                         }
                         is PanelRow.Button -> ButtonRow(row.label) { touch(1f) }
                         is PanelRow.Colours -> Row(Modifier.fillMaxWidth().height(47.dp).padding(horizontal = 11.25.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) { Words(row.label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
+                            Box(Modifier.weight(1f)) { FitName(row.label, 14f, rgb(t.settingsLabel)) }
                             row.colours.forEachIndexed { k, c ->
                                 val ring = row.chosen?.toInt() == k
                                 Box(

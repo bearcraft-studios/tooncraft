@@ -364,7 +364,7 @@ internal fun SettingRow(
             }
         }
         is EffectRowKind.Colour -> {
-            RowLabel(x, y, w, m.middle, spec.label)
+            RowLabel(x, y, w, m.middle, spec.label, 30f)
             val cx = x + w - m.pad - 15f
             val cy = y + m.middle
             At(cx - 18f, cy - 18f, 36f, 36f) {
@@ -397,7 +397,7 @@ internal fun SettingRow(
             }
         }
         is EffectRowKind.Number -> {
-            RowLabel(x, y, w, m.middle, spec.label)
+            RowLabel(x, y, w, m.middle, spec.label, 110f)
             var typed by remember(k.text) { mutableStateOf(k.text) }
             val fieldX = x + w - m.pad - 110f
             Box(
@@ -453,7 +453,7 @@ internal fun SettingRow(
             }
         }
         is EffectRowKind.Text -> {
-            RowLabel(x, y, w, m.middle, spec.label)
+            RowLabel(x, y, w, m.middle, spec.label, w / 2f - m.pad)
             val valueX = x + w / 2f
             val valueW = w / 2f - m.pad
             val valueY = y + m.middle - 15.5f
@@ -483,7 +483,7 @@ internal fun SettingRow(
         }
         is EffectRowKind.Link -> {
             Box(Modifier.offset(x.dp, y.dp).size(w.dp, spec.height.dp).clickable { onLink(spec.control) })
-            RowLabel(x, y, w, m.middle, spec.label)
+            RowLabel(x, y, w, m.middle, spec.label, chevronRoom)
             Chevron(x + w, y + m.middle)
         }
         is EffectRowKind.Button -> {

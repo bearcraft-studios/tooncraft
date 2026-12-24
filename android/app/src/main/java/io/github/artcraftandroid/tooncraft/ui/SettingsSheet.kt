@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -122,9 +123,9 @@ private fun S(text: String, size: Float, colour: Color, weight: FontWeight = Fon
     Text(text, modifier, color = colour, fontSize = units(size), fontFamily = Look.family, fontWeight = weight, textAlign = align, maxLines = 1)
 }
 
-/** A row's label: medium, sized so Inter's widths match the reference's. */
+/** A row's label: medium, sized so Inter's widths match the reference's; whole beside what follows it. */
 @Composable
-private fun RowLabel(text: String) = S(text, 14f, SettingsLook.label, FontWeight.Medium)
+private fun RowLabel(text: String, height: Float = nameSizes.row) = FitName(text, 14f, SettingsLook.label, height = height)
 
 private val quiet = MutableInteractionSource()
 
@@ -373,12 +374,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
         is SettingsKind.Slider -> {
             var dragging by remember { mutableStateOf(false) }
             Box(rowModifier) {
-                Box(Modifier.fillMaxWidth().height(46.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterStart) {
-                    RowLabel(row.label)
-                }
-                Box(Modifier.fillMaxWidth().height(42.5f.dp).padding(horizontal = inset.dp), contentAlignment = Alignment.CenterEnd) {
-                    S(kind.text, 14f, k.label)
-                }
+                NameAndValue(row.label, kind.text, 14f, k.label, k.label, Modifier.padding(horizontal = inset.dp), height = nameSizes.slider, nameBox = 46f, valueBox = 42.5f)
                 Canvas(
                     Modifier.fillMaxSize().pointerInput(Unit) {
                         val x0 = (inset + k.THUMB) * density
@@ -447,8 +443,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
             rowModifier.tap { onPicker(row.control) }.padding(start = inset.dp, end = (inset - 5.75f).dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.weight(1f)) { RowLabel(row.label) }
-            S(kind.value, 16.1f, rgb(t.foreground))
+            NameAndValue(row.label, kind.value, 16.1f, k.label, rgb(t.foreground), Modifier.weight(1f))
             Canvas(Modifier.size(25.dp)) { drawIcon(Icon.CHEVRON, rgb(t.foreground), k.card) }
         }
         is SettingsKind.Disclosure -> Row(
@@ -459,7 +454,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
             Canvas(Modifier.size(25.dp)) { drawIcon(Icon.CHEVRON, rgb(t.foreground), k.card) }
         }
         is SettingsKind.Segments -> Column(rowModifier.padding(horizontal = inset.dp)) {
-            Box(Modifier.height(36.25f.dp).padding(bottom = 3f.dp), contentAlignment = Alignment.CenterStart) { RowLabel(row.label) }
+            Box(Modifier.height(36.25f.dp).padding(bottom = 3f.dp), contentAlignment = Alignment.CenterStart) { RowLabel(row.label, nameSizes.segments) }
             Row(Modifier.fillMaxWidth().height(32.dp).background(k.segmentTrack, RoundedCornerShape(8.dp)).padding(2.dp)) {
                 kind.labels.forEachIndexed { i, label ->
                     val on = i.toUInt() == kind.chosen
@@ -470,13 +465,12 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                                 vm.settingsChanged(s)
                             },
                         contentAlignment = Alignment.Center,
-                    ) { S(label, 13.3f, rgb(t.text)) }
+                    ) { FitSegment(label, 13.3f, rgb(t.text)) }
                 }
             }
         }
         is SettingsKind.Value -> Row(rowModifier.padding(horizontal = inset.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { RowLabel(row.label) }
-            S(kind.text, 14f, k.value)
+            NameAndValue(row.label, kind.text, 14f, k.label, k.value)
         }
         is SettingsKind.Field -> FieldRow(s, vm, row, kind, rowModifier)
         is SettingsKind.Colour -> Row(rowModifier.padding(horizontal = inset.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -496,7 +490,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                 if (icon != null) {
                     Canvas(Modifier.size(36.dp).padding(end = 6.dp)) { drawIcon(icon, k.buttonText, k.button) }
                 }
-                S(row.label, 16f, k.buttonText)
+                FitName(row.label, 16f, k.buttonText, FontWeight.Normal, height = 44f, align = TextAlign.Center)
             }
         }
         is SettingsKind.Keys -> {
@@ -509,13 +503,7 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                     },
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    RowLabel(row.label)
-                    val keys = kind.text
-                    if (keys != null) {
-                        Box(Modifier.fillMaxWidth().padding(end = 8.dp), contentAlignment = Alignment.CenterEnd) {
-                            S(keys, 14f, if (kind.recording) rgb(t.accent1) else k.label)
-                        }
-                    }
+                    NameAndValue(row.label, kind.text ?: "", 14f, k.label, if (kind.recording) rgb(t.accent1) else k.label, Modifier.padding(end = 8.dp))
                 }
                 Box(Modifier.width(23.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
                     if (kind.clear && !kind.recording && shortcut != null) {
@@ -530,6 +518,9 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
     }
 }
 
+/** How wide a row's field is while typed in, where there is room. */
+private const val FIELD = 240f
+
 /** A value typed into the row: a whole number, or the project's name. */
 @Composable
 private fun FieldRow(s: Session, vm: CanvasViewModel, row: SettingsItem, kind: SettingsKind.Field, modifier: Modifier) {
@@ -543,20 +534,27 @@ private fun FieldRow(s: Session, vm: CanvasViewModel, row: SettingsItem, kind: S
         vm.settingsChanged(s)
     }
     Row(modifier.padding(horizontal = k.INSET.dp).tap { if (editing == null) editing = kind.text }, verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { RowLabel(row.label) }
         val typed = editing
         if (typed == null) {
-            S(kind.text, 14f, k.field)
+            NameAndValue(row.label, kind.text, 14f, k.label, k.field)
         } else {
-            EndCaretField(
-                typed,
-                onValueChange = { editing = it },
-                modifier = Modifier.width(240.dp).focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
-                singleLine = true,
-                textStyle = TextStyle(color = k.field, fontSize = units(14f), fontFamily = Look.family, textAlign = TextAlign.End),
-                keyboardOptions = KeyboardOptions(keyboardType = if (kind.number) KeyboardType.Number else KeyboardType.Text, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { commit() }),
-            )
+            BoxWithConstraints(Modifier.weight(1f)) {
+                // (the field takes half of a row too narrow for it and the name)
+                val inner = maxWidth.value
+                val field = if (labelWidth(row.label, 14f, FontWeight.Medium) + FIELD <= inner) FIELD else minOf(FIELD, inner / 2f)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { RowLabel(row.label) }
+                    EndCaretField(
+                        typed,
+                        onValueChange = { editing = it },
+                        modifier = Modifier.width(field.dp).focusRequester(focus).onFocusChanged { if (!it.isFocused && editing != null) commit() },
+                        singleLine = true,
+                        textStyle = TextStyle(color = k.field, fontSize = units(14f), fontFamily = Look.family, textAlign = TextAlign.End),
+                        keyboardOptions = KeyboardOptions(keyboardType = if (kind.number) KeyboardType.Number else KeyboardType.Text, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { commit() }),
+                    )
+                }
+            }
             LaunchedEffect(Unit) { focus.requestFocus() }
         }
     }
