@@ -47,6 +47,11 @@ impl Output {
         started.recv().unwrap_or_else(|_| Err("its thread ended".to_owned()))?;
         Ok(Output { over, thread: Some(thread) })
     }
+
+    /// Whether it plays no more (its thread takes a lost device's place by itself while it runs).
+    pub fn is_lost(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
 }
 
 impl Drop for Output {

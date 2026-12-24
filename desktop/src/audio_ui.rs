@@ -4,6 +4,7 @@
 //! core's.
 
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 use tooncraft_core::chrome::cards as k;
@@ -14,14 +15,21 @@ use crate::ui::{UiState, c, theme};
 /// The microphone's samples as they come: 16-bit little-endian, their rate and channels.
 type MicSamples = (Vec<u8>, u32, u16);
 
+/// How long after an output couldn't be started the next try is (one may be plugged in, or back
+/// after the PC slept).
+const OUTPUT_AGAIN: Duration = Duration::from_secs(2);
+
 /// The sound parts of the interface's state.
 #[derive(Default)]
 pub struct SoundUi {
     output: Option<crate::sound::Output>,
     /// The microphone, its samples coming to the interface's thread.
     input: Option<(crate::sound::Input, mpsc::Receiver<MicSamples>)>,
-    /// The output couldn't be started (tried once a run); no microphone is to be opened.
-    output_failed: bool,
+    /// When an output that couldn't be started, or stopped, is tried again; how often it was.
+    output_again: Option<Instant>,
+    output_tries: u32,
+    /// No sound device is to be opened (the snapshot); no microphone.
+    no_output: bool,
     no_microphone: bool,
     /// The Add Audio alert is open.
     pub add_alert: bool,
@@ -30,8 +38,40 @@ pub struct SoundUi {
 impl SoundUi {
     /// Opens no sound device (the snapshot).
     pub fn quiet(&mut self) {
-        self.output_failed = true;
+        self.no_output = true;
         self.no_microphone = true;
+    }
+
+    /// The speakers started while they are `wanted`, by `start`: again a while after they couldn't
+    /// be, or stopped (their device gone, another chosen).
+    fn keep_output(
+        &mut self,
+        wanted: bool,
+        now: Instant,
+        start: impl FnOnce() -> Result<crate::sound::Output, String>,
+    ) {
+        if self.output.as_ref().is_some_and(crate::sound::Output::is_lost) {
+            log::warn!("the sound output was lost: started again");
+            self.output = None;
+        }
+        if self.output.is_some() || self.no_output || !wanted || self.output_again.is_some_and(|at| now < at) {
+            return;
+        }
+        match start() {
+            Ok(o) => {
+                if self.output_tries > 0 {
+                    log::info!("sound output: started at try {}", self.output_tries + 1);
+                }
+                (self.output, self.output_again, self.output_tries) = (Some(o), None, 0);
+            }
+            Err(e) => {
+                if self.output_tries == 0 {
+                    log::warn!("no sound output: {e} (tried again every {} s)", OUTPUT_AGAIN.as_secs());
+                }
+                self.output_tries = self.output_tries.saturating_add(1);
+                self.output_again = Some(now + OUTPUT_AGAIN);
+            }
+        }
     }
 }
 
@@ -39,15 +79,7 @@ impl SoundUi {
 /// and the sheet.
 pub fn frame(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect) {
     let st = &mut state.sound;
-    if st.output.is_none() && !st.output_failed && session.has_sound() {
-        match crate::sound::Output::start(session.sound_out()) {
-            Ok(o) => st.output = Some(o),
-            Err(e) => {
-                log::warn!("no sound output: {e}");
-                st.output_failed = true;
-            }
-        }
-    }
+    st.keep_output(session.has_sound(), Instant::now(), || crate::sound::Output::start(session.sound_out()));
     if st.add_alert {
         let items = tooncraft_core::sound_add_menu();
         let mut buttons: Vec<(String, bool)> =
@@ -267,4 +299,28 @@ pub fn card(ui: &mut Ui, session: &Session, left: f32, top: f32, w: f32) -> Opti
         session.set_sound_offset(v * most);
     }
     Some(r.bottom())
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    /// No speakers as a scene with sound opens (or as the PC wakes): tried once, the app stayed
+    /// silent until it was started again. Tried again a while later, not on every frame.
+    #[test]
+    fn speakers_that_couldnt_start_are_tried_again() {
+        let mut ui = SoundUi::default();
+        let (began, mut tries) = (Instant::now(), 0);
+        for ms in (0..5_000).step_by(16) {
+            ui.keep_output(true, began + Duration::from_millis(ms), || {
+                tries += 1;
+                Err("no device".to_owned())
+            });
+        }
+        assert_eq!(tries, 3, "at 0, 2 and 4 seconds");
+        // none is opened while nothing has sound, nor for the snapshot
+        ui.keep_output(false, began + Duration::from_secs(60), || panic!("no sound wanted"));
+        ui.quiet();
+        ui.keep_output(true, began + Duration::from_secs(60), || panic!("quiet"));
+    }
 }

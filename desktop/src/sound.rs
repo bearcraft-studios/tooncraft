@@ -133,6 +133,11 @@ mod system {
 #[cfg(not(windows))]
 pub struct Output {
     _stream: cpal::Stream,
+    /// The stream told of an error: its device is gone.
+    lost: Arc<std::sync::atomic::AtomicBool>,
+    /// The output it plays on, and when the system's default was last looked up.
+    name: Option<String>,
+    looked: std::cell::Cell<std::time::Instant>,
 }
 
 #[cfg(not(windows))]
@@ -146,7 +151,15 @@ impl Output {
         let channels = usize::from(config.channels.max(1));
         // (a reckoning until the system says when each callback's frames are heard)
         out.set_output(config.sample_rate.0, 0.05);
-        let err = |e: cpal::StreamError| log::warn!("sound output: {e}");
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gone = lost.clone();
+        let err = move |e: cpal::StreamError| {
+            // (a device gone can tell so again and again)
+            if !gone.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::warn!("sound output: {e}");
+            }
+        };
+        let name = device.name().ok();
         // the deck's two channels on the first two; one channel hears both
         let fill = move |frames: usize, delay: Option<f64>| -> Vec<f32> {
             let stereo = out.render_f32_heard_in(u32::try_from(frames).unwrap_or(u32::MAX), delay);
@@ -189,7 +202,21 @@ impl Output {
         }
         .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
-        Ok(Output { _stream: stream })
+        Ok(Output { _stream: stream, lost, name, looked: std::cell::Cell::new(std::time::Instant::now()) })
+    }
+
+    /// Whether it is to be started again: its device gone, or no longer the system's default
+    /// (looked up every two seconds).
+    pub fn is_lost(&self) -> bool {
+        if self.lost.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        if self.looked.get().elapsed() < std::time::Duration::from_secs(2) {
+            return false;
+        }
+        self.looked.set(std::time::Instant::now());
+        let default = cpal::default_host().default_output_device().and_then(|d| d.name().ok());
+        default.is_some() && default != self.name
     }
 }
 
