@@ -30,7 +30,10 @@ fn red(app: &ToonApp, layer: u64, x: i32) -> bool {
 #[test]
 fn every_change_of_a_message_waits_for_the_pen() {
     let session = Session::with_canvas(256, 256, 24);
+    session.set_viewport(640.0, 480.0, 1.0, 0.0, 0.0, 0.0, 0.0);
     session.add_drawing();
+    // where the canvas's `x`, `y` shows
+    let on_screen = |st: &crate::State, x, y| st.editor.view().to_screen().apply(Vec2::new(x, y));
     let layer = session.shared.state.lock().editor.drawing_layers()[0].id;
     let steps = || session.shared.state.lock().editor.undo_steps();
     let before = steps();
@@ -52,14 +55,16 @@ fn every_change_of_a_message_waits_for_the_pen() {
     {
         let mut st = session.shared.state.lock();
         st.editor.pick_tool(crate::editor::Tool::Brush);
-        assert!(st.editor.stroke_begin(Vec2::new(150.0, 150.0), 0.5));
+        let at = on_screen(&st, 150.0, 150.0);
+        assert!(st.editor.stroke_begin(at, 0.5));
     }
     go.send(()).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     {
         let mut st = session.shared.state.lock();
         assert!(st.editor.stroking(), "the stroke goes on");
-        st.editor.stroke_to(Vec2::new(200.0, 190.0), 0.5);
+        let at = on_screen(&st, 200.0, 190.0);
+        st.editor.stroke_to(at, 0.5);
         st.editor.stroke_end();
     }
     assert!(plugin.join().unwrap() >= Duration::from_millis(150), "the wait isn't counted against its time");

@@ -6242,7 +6242,6 @@ impl Editor {
         self.effects.take_times()
     }
 
-    /// The memory the effects' pictures kept for frames out of sight hold, and their budget.
     /// Drawing layer `id` as the canvas shows it at `frame`, under its effects and the rigs round it
     /// (none when nothing changes it).
     #[cfg(test)]
@@ -6256,6 +6255,7 @@ impl Editor {
         self.effects.get(id)
     }
 
+    /// The memory the effects' pictures kept for frames out of sight hold, and their budget.
     #[cfg(test)]
     pub(crate) fn effects_kept(&self) -> (u64, u64) {
         (self.effects.kept_bytes(), self.effects_budget)

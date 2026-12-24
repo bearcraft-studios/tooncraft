@@ -33,6 +33,9 @@ const MOST_PEN_WAIT: Duration = Duration::from_secs(120);
 thread_local! {
     /// The open of a project (see [`crate::State::opens`]) that the message this thread's plugin is
     /// at works on: the one open at its first look at it.
+    // (const already: clippy asks for it all the same where the target's thread locals aren't
+    // native, Android's)
+    #[allow(clippy::missing_const_for_thread_local)]
     static WORKS_ON: Cell<Option<u64>> = const { Cell::new(None) };
 }
 

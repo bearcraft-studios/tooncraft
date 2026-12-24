@@ -270,8 +270,8 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// Reads the palette folder `dir`: our palettes when nothing is kept there yet; the palettes there
-/// are files of when the library file can't be read; palettes the library names but whose files are gone are skipped, and ours
-/// are always there (as they were, at the end, when missing).
+/// are files of when the library file can't be read; palettes the library names but whose files are
+/// gone are skipped, and ours are always there (as they were, at the end, when missing).
 pub fn load(dir: &Path) -> Kept {
     let recent = read_json(&dir.join(file_name(RECENT_ID))).as_ref().and_then(palette::read).map(|p| p.swatches());
     let tab = read_json(&dir.join(PICKER_FILE))
@@ -542,8 +542,13 @@ mod tests {
         save_palette(&dir, &Palette::new("x", "X")).unwrap();
         let again = load(&dir);
         assert_eq!(names(&again.library), ["X", "Basic", "Skin", "Greys"]);
-        // a damaged library: our palettes
+        // a damaged library: the palettes there are files of, ours at the end where one's is gone; with
+        // no palette there, ours
         std::fs::write(dir.join(LIBRARY_FILE), b"{{").unwrap();
+        assert_eq!(names(&load(&dir).library), ["Basic", "Greys", "X", "Skin"]);
+        for id in [BASIC, GREYS, "x"] {
+            remove_palette(&dir, id).unwrap();
+        }
         assert_eq!(load(&dir).library, PaletteLibrary::default());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -349,6 +349,8 @@ mod tests {
         assert!(session.redo());
         assert!(near(key_at(&session, layer, mesh, "cx,3", at + 10), 45.0));
         // saved and reopened: its objects have new ids, and it still drives the mesh
+        // (this test's own message is over: one under way never works on a project opened since)
+        state.end_step();
         let bytes = session.project_file().unwrap();
         assert!(session.open_project_file(bytes).is_ok());
         let (layer, rig, mesh) = rig_and_mesh(&mut state);
@@ -726,7 +728,7 @@ mod tests {
         // the head bone's turn at rest: straight up, or on from the neck's
         let up = -quarter;
         let rest = if own { 0.0 } else { up };
-        let (hair, holder, skeleton, rig, mesh) = {
+        let (hair, drawn, holder, skeleton, rig, mesh) = {
             let mut st = session.shared.state.lock();
             let e = &mut st.editor;
             let p = &mut e.project;
@@ -778,7 +780,7 @@ mod tests {
             };
             holder.0.push(fx);
             let holder = holder.1;
-            let id = hair.id;
+            let (id, drawn) = (hair.id, hair.pixels.clone());
             let drawing = &mut clip.layers[0].drawings[0];
             (drawing.start, drawing.length) = (1, 24);
             drawing.layers = match on {
@@ -800,7 +802,7 @@ mod tests {
             }
             assert!(e.plugin_select_layer(id), "{what}");
             e.pick_tool(crate::Tool::Pointer);
-            (id, holder, skeleton, rig, mesh)
+            (id, drawn, holder, skeleton, rig, mesh)
         };
         session.timeline();
         // the bone the hair's motion hangs on, and its angle at rest
@@ -829,11 +831,10 @@ mod tests {
             person_keys(&session, holder, skeleton, "brot,1", 0, rest);
             person_keys(&session, holder, skeleton, "brot,1", 20, rest + quarter);
         }
-        // the middle of the hair as the canvas shows it at `frame`
+        // the middle of the hair as the canvas shows it at `frame` (as drawn, where nothing moves it)
         let shown = |frame: u32| {
             let mut st = session.shared.state.lock();
-            let picture =
-                st.editor.layer_shown(hair, frame).unwrap_or_else(|| panic!("{what}, frame {frame}: as drawn"));
+            let picture = st.editor.layer_shown(hair, frame).unwrap_or(&drawn);
             let page = picture.read_rect(IRect::new(0, 0, 200, 200));
             let (mut at, mut ink) = (Vec2::new(0.0, 0.0), 0.0);
             for (i, px) in page.as_chunks::<4>().0.iter().enumerate() {

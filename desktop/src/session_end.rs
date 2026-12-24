@@ -129,9 +129,12 @@ mod windows_messages {
             assert_eq!(message(none, WM_ENDSESSION, WPARAM(0)), Some(LRESULT(0)));
             assert!(session.project_path().is_some());
             session.add_drawing_layer();
+            // no folder to save in: a file in its place (one only gone is made again by the save)
             std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::write(&dir, b"").unwrap();
             assert_eq!(message(none, WM_QUERYENDSESSION, WPARAM(0)), Some(LRESULT(0)));
             // room again
+            std::fs::remove_file(&dir).unwrap();
             std::fs::create_dir_all(&dir).unwrap();
             assert_eq!(message(none, WM_QUERYENDSESSION, WPARAM(0)), Some(LRESULT(1)));
             assert_eq!(layers(), before + 2);

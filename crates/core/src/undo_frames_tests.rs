@@ -398,6 +398,8 @@ struct Redrawn {
     first_ms: f64,
     /// How often the picture was drawn again after the undo.
     redrawn: usize,
+    /// How many pictures the app (all its sessions together) let go of meanwhile.
+    let_go: usize,
     /// The longest the session kept a touch (or any other call) waiting while the frames were
     /// drawn (ms).
     held_ms: f64,
@@ -431,6 +433,7 @@ fn undo_to_a_picture_still_to_draw(gpu: &Gpu, zoom: f32, drawn_between: bool) ->
         settle(&s, gpu, &mut r, &out, size);
     }
     let drawn_before = draws.load(std::sync::atomic::Ordering::Relaxed);
+    let gone_before = tooncraft_engine::unpack::let_go_count();
     let began = Instant::now();
     assert!(s.undo());
     let undo_ms = began.elapsed().as_secs_f64() * 1000.0;
@@ -470,7 +473,9 @@ fn undo_to_a_picture_still_to_draw(gpu: &Gpu, zoom: f32, drawn_between: bool) ->
         toucher.join().unwrap()
     });
     let redrawn = draws.load(std::sync::atomic::Ordering::Relaxed) - drawn_before;
-    Redrawn { undo_ms, frames, lacking, stroked, slowest_ms, first_ms: first_ms.unwrap_or(0.0), redrawn, held_ms }
+    let let_go = (tooncraft_engine::unpack::let_go_count() - gone_before) as usize;
+    let first_ms = first_ms.unwrap_or(0.0);
+    Redrawn { undo_ms, frames, lacking, stroked, slowest_ms, first_ms, redrawn, let_go, held_ms }
 }
 
 /// The tester's case modelled (a low-end phone's canvas showed nothing for two seconds after each
@@ -481,6 +486,10 @@ fn undo_to_a_picture_still_to_draw(gpu: &Gpu, zoom: f32, drawn_between: bool) ->
 /// on every frame shows the picture brought back, the square there and the stroke undone gone
 /// (none shows the layer's last picture meanwhile); the picture is drawn again once; and the
 /// session is let go of while it is drawn, so that no touch waits for it.
+///
+/// The memory unpacked pictures are held in is the whole app's: a test beside this one letting go of
+/// them all, as an app out of sight does, takes this one's too, which is then drawn once more for
+/// each time (twice at most: more often is trouble whoever let go of it).
 #[test]
 fn an_undo_bringing_back_a_picture_still_to_draw_shows_it_from_the_first_frame() {
     let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
@@ -491,12 +500,13 @@ fn an_undo_bringing_back_a_picture_still_to_draw_shows_it_from_the_first_frame()
             let case = if drawn_between { "frames drawn between" } else { "no frame between" };
             eprintln!(
                 "at {zoom}, {case}: undo {:.1} ms; {} frames after it, the first {:.0} ms on, {} without the square, {} \
-                 with the stroke undone, the slowest {:.1} ms; the picture drawn again {} times; a touch kept waiting \
-                 {:.1} ms at most",
-                a.undo_ms, a.frames, a.first_ms, a.lacking, a.stroked, a.slowest_ms, a.redrawn, a.held_ms
+                 with the stroke undone, the slowest {:.1} ms; the picture drawn again {} times, {} pictures let go of \
+                 meanwhile; a touch kept waiting {:.1} ms at most",
+                a.undo_ms, a.frames, a.first_ms, a.lacking, a.stroked, a.slowest_ms, a.redrawn, a.let_go, a.held_ms
             );
             let draw_ms = SLOW_DRAW.as_secs_f64() * 1000.0;
-            if a.redrawn != 1
+            if a.redrawn == 0
+                || a.redrawn > 1 + a.let_go.min(2)
                 || a.lacking > 0
                 || a.stroked > 0
                 || a.undo_ms >= 100.0

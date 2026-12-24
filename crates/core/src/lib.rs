@@ -4384,8 +4384,21 @@ mod tests {
         }
     }
 
-    /// A full disk or a folder gone: the user hears of it once, not at every 30-second save, and
-    /// again only after a save has worked in between.
+    /// The folder `dir` can't be saved in: a file stands in its place (one only gone is made again by
+    /// the save).
+    fn no_folder(dir: &std::path::Path) {
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::write(dir, b"").unwrap();
+    }
+
+    /// The folder `dir` is back.
+    fn folder_back(dir: &std::path::Path) {
+        std::fs::remove_file(dir).unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    /// A full disk or no folder to save in: the user hears of it once, not at every 30-second save,
+    /// and again only after a save has worked in between.
     #[test]
     fn a_save_that_fails_is_told_once_until_one_works_again() {
         let dir = std::env::temp_dir().join(format!("tooncraft-save-trouble-{}", std::process::id()));
@@ -4400,8 +4413,8 @@ mod tests {
         change(&s);
         assert!(s.save().unwrap());
         assert_eq!(s.save_trouble(), None);
-        // the folder gone: told once, with why
-        std::fs::remove_dir_all(&dir).unwrap();
+        // no folder to save in: told once, with why
+        no_folder(&dir);
         change(&s);
         assert!(s.save().is_err());
         let told = s.save_trouble().unwrap();
@@ -4414,13 +4427,14 @@ mod tests {
             assert_eq!(s.save_trouble(), None);
         }
         // the folder back: saved, nothing told; gone again: told again
-        std::fs::create_dir_all(&dir).unwrap();
+        folder_back(&dir);
         assert!(s.save().unwrap());
         assert_eq!(s.save_trouble(), None);
-        std::fs::remove_dir_all(&dir).unwrap();
+        no_folder(&dir);
         change(&s);
         assert!(s.save().is_err());
         assert!(s.save_trouble().is_some());
+        let _ = std::fs::remove_file(&dir);
     }
 
     /// Projects tapped while the project can't be saved: the editor stays, and why is told at each
@@ -4436,7 +4450,7 @@ mod tests {
         let s = Session::new();
         s.open_project(path.to_string_lossy().into_owned()).unwrap();
         s.with(|st| st.editor.project.name.push('!'));
-        std::fs::remove_dir_all(&dir).unwrap();
+        no_folder(&dir);
         // a save on the clock tells once, with no way out offered (nothing was left)
         assert!(s.save().is_err());
         assert_eq!(s.save_trouble().unwrap().leave, None);
@@ -4456,7 +4470,7 @@ mod tests {
             assert_eq!(s.save_trouble(), None);
         }
         // saved again: it leaves
-        std::fs::create_dir_all(&dir).unwrap();
+        folder_back(&dir);
         assert!(s.close_project().is_ok());
         assert_eq!(s.project_path(), None);
         assert_eq!(s.save_trouble(), None);

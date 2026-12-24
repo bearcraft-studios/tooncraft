@@ -1004,8 +1004,10 @@ mod tests {
         *d.started.lock() = true;
         let queued = || d.queue.lock().iter().map(|j| j.index).collect::<Vec<_>>();
         d.ask(&source, 5, true);
+        // (three decoded, each off the line as the worker takes it)
         for i in 5..8 {
             d.kept.lock().put(("VID".into(), i), Arc::new(Raster::new(4, 2)), DEFAULT_BUDGET);
+            d.queue.lock().retain(|j| j.index != i);
         }
         // picture 6 shows: 8 to 11 are still to be decoded, 12 comes after them
         d.ask(&source, 6, false);

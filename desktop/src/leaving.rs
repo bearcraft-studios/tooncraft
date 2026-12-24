@@ -221,7 +221,9 @@ mod tests {
         let session = Session::new();
         session.open_project(path.to_string_lossy().into_owned()).unwrap();
         session.add_drawing_layer();
+        // no folder to save in: a file in its place (one only gone is made again by the save)
         std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"").unwrap();
 
         let ctx = egui::Context::default();
         crate::ui::prepare(&ctx);
@@ -271,5 +273,6 @@ mod tests {
         assert!(state.close_now, "Leave Without Saving closes the app");
         assert!(!state.to_projects && !state.closing);
         assert_eq!(session.project_path(), None);
+        let _ = std::fs::remove_file(&dir);
     }
 }
