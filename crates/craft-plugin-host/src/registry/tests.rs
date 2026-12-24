@@ -1129,3 +1129,35 @@ fn a_readme_of_brackets_alone_reads_at_once() {
     // (a debug build reads each in well under a second; before, one line took minutes)
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_plugin_from_another_repository_has_no_update_from_what_the_downloads_file_says_of_its_id() {
+    let (store, folder) = store("update-source");
+    let net = Net::default();
+    let fetch = |r: Request| net.fetch(r);
+    let id = "jane.grid";
+    net.answer(LIST, 200, &[], &list_of(vec![entry_json(id, "jane/grid")]));
+    net.answer(STATS, 200, &[], br#"{"plugins": {"jane.grid": {"downloads": 5, "latest": "1.5.0"}}}"#);
+    let catalogue = store.refresh(10, true, &fetch).catalogue.unwrap();
+    let installed = [Installed { id: id.to_owned(), version: "1.0.0".to_owned(), apps_own: false }];
+    let origin = |repo: &str| Origin {
+        repo: Some(repo.to_owned()),
+        folder: None,
+        url: format!("https://github.com/{repo}/releases/download/v1.0.0/grid.craft-plugin"),
+        version: Some("1.0.0".to_owned()),
+        sha256: String::new(),
+        listed: false,
+    };
+    // no release of either is kept: the listed one's newest is the downloads file's, Sam's isn't known
+    for (repo, latest) in [("sam/grid", None), ("Jane/Grid", Some("1.5.0"))] {
+        store.installed(id, origin(repo));
+        let known = store.kept_updates(Some(&catalogue), &installed);
+        assert_eq!(known.first().map(|u| u.latest.as_str()), latest, "{repo}");
+        let found = store.check_updates(Some(&catalogue), &installed, 20, 1, &fetch);
+        assert_eq!(found, known, "{repo}: its release can't be read");
+    }
+    // from nowhere noted, it is the list's
+    store.forget(id);
+    assert_eq!(store.kept_updates(Some(&catalogue), &installed).len(), 1);
+    let _ = std::fs::remove_dir_all(folder);
+}

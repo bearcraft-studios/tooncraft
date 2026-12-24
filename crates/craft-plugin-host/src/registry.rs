@@ -1481,13 +1481,20 @@ impl Store {
     }
 
     /// The newest version known of the plugin at each of `homes` (by id): its release as kept, else
-    /// (and always for one in a folder) the downloads file's.
+    /// (and always for one in a folder) the downloads file's, which counts the plugins of the list:
+    /// what it says of an id isn't of a plugin that came from another repository.
     fn latest_known(&self, catalogue: Option<&Catalogue>, homes: &BTreeMap<String, Home>) -> BTreeMap<String, String> {
         homes
             .iter()
             .filter_map(|(id, home)| {
                 let release = home.folder.is_none().then(|| self.kept_release(&home.repo)).flatten().map(|r| r.version);
-                let counted = || catalogue.and_then(|c| c.stats.plugins.get(id)).and_then(|c| c.latest.clone());
+                let listed = catalogue.and_then(|c| c.registry.entry(id)).map(Entry::home);
+                let of_the_list = match &home.folder {
+                    Some(_) => home.repo.eq_ignore_ascii_case(&self.sources.repo),
+                    None => listed.is_some_and(|l| l.folder.is_none() && l.repo.eq_ignore_ascii_case(&home.repo)),
+                };
+                let stats = catalogue.map(|c| &c.stats).filter(|_| of_the_list);
+                let counted = || stats.and_then(|s| s.plugins.get(id)).and_then(|c| c.latest.clone());
                 Some((id.clone(), release.or_else(counted)?))
             })
             .collect()
