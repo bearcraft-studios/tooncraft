@@ -48,8 +48,13 @@ fun MediaLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, adding: RowA
     val takeImage = { uri: android.net.Uri? ->
         if (uri != null) {
             Thread {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null || !s.importImage(displayName(context, uri), bytes)) {
+                // (a picked file may be gone, out of reach or too big by the time it is read: told
+                // like any picture that can't be read, never the app taken down from this thread)
+                val bytes = readOrNone({ context.contentResolver.openInputStream(uri) }) {
+                    io.github.artcraftandroid.tooncraft.RunLog.failed("reading a picked picture", it)
+                }
+                val name = runCatching { displayName(context, uri) }.getOrDefault("Image")
+                if (bytes == null || !s.importImage(name, bytes)) {
                     failed("Import Failed", "The picture couldn't be read.")
                 }
                 vm.changed()
@@ -85,6 +90,21 @@ fun MediaLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, adding: RowA
         }
     }
     message?.let { (title, text) -> Alert(w, h, title, text, listOf("OK" to false)) { message = null } }
+}
+
+/**
+ * The bytes of the stream [open] gives, read to its end. None when it gives none, when it can't be
+ * opened or read whole (a file another app holds may be gone or out of reach: offline, its
+ * permission over) or when it is too big for the memory the app may take; [told] hears why.
+ */
+internal fun readOrNone(open: () -> java.io.InputStream?, told: (Throwable) -> Unit = {}): ByteArray? = try {
+    open()?.use { it.readBytes() }
+} catch (e: Exception) {
+    told(e)
+    null
+} catch (e: OutOfMemoryError) {
+    told(e)
+    null
 }
 
 /** Where picked files are copied for an import, emptied once each import is over. */
