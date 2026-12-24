@@ -2022,6 +2022,15 @@ impl Session {
         let (fresh, drawn) = (packs.fresh(), packs.thumbnails().drawn());
         // (kept whether or not the file is written: they are what those pictures pack to)
         *saving = Some((path.clone(), packs));
+        // the folder the file lay in renamed or taken away from outside the editor (another
+        // window, the system's file manager): made again, so that the work is kept where it was
+        // rather than nowhere, every save failing until the project is left unsaved
+        if let Some(folder) = path.parent()
+            && !folder.as_os_str().is_empty()
+            && !folder.exists()
+        {
+            let _ = std::fs::create_dir_all(folder);
+        }
         // the file as the save before left it kept beside it: what an open falls back on
         save_guard::keep_previous(&path, file_counts.is_none_or(|b| b.painted > 0));
         write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;

@@ -574,6 +574,30 @@ mod tests {
         assert_eq!(painted(&again.timeline()), 2);
     }
 
+    #[test]
+    fn a_project_whose_folder_was_renamed_from_outside_is_still_saved() {
+        let dir = folder("renamed");
+        let inside = dir.join("Scenes");
+        std::fs::create_dir_all(&inside).unwrap();
+        let path = inside.join("Walk.tsproj");
+        new_file(&path, 200, 100);
+        let s = opened(&path);
+        stroke(&s, 50.0);
+        assert!(s.save().unwrap());
+        // its folder renamed while it is open (another window, the system's file manager)
+        std::fs::rename(&inside, dir.join("Shots")).unwrap();
+        s.add_drawing();
+        stroke(&s, 80.0);
+        // must-fail: with no folder to write in every save failed, and leaving lost the drawing
+        let saved = s.save();
+        let trouble = s.save_trouble().is_some();
+        let kept = path.is_file().then(|| painted(&opened(&path).timeline()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(saved, Ok(true)), "{saved:?}");
+        assert!(!trouble);
+        assert_eq!(kept, Some(2));
+    }
+
     /// A line drawing (`w` × `h` premultiplied RGBA): rings and strokes over a third of it, as an
     /// animation drawing has, different for each `seed`.
     fn line_art(w: u32, h: u32, seed: u32) -> Vec<u8> {
