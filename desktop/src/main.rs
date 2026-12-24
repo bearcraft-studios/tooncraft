@@ -166,6 +166,14 @@ fn brushes_folder() -> PathBuf {
     projects_folder().with_file_name("brushes")
 }
 
+/// The folder the undo history moves its oldest pictures into past its share of memory: beside
+/// the projects, never among the system's temporary files. Those are cleared while the app stays
+/// open for days (by the system, or a cleaner): an undone picture whose file had gone came back
+/// clear, and was saved so. What a run that ended left there goes at the next start.
+fn undo_folder() -> PathBuf {
+    projects_folder().with_file_name("undo")
+}
+
 /// The settings' folder, beside the brushes.
 fn settings_folder() -> PathBuf {
     projects_folder().with_file_name("settings")
@@ -736,7 +744,7 @@ impl ApplicationHandler for App {
         session.set_brush_folder(brushes_folder().to_string_lossy().into_owned());
         session.set_palette_folder(palettes_folder().to_string_lossy().into_owned());
         // the undo history's oldest pictures, moved out of memory past its share
-        session.set_undo_folder(std::env::temp_dir().join("tooncraft-undo").to_string_lossy().into_owned());
+        session.set_undo_folder(undo_folder().to_string_lossy().into_owned());
         session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
         // the plugins, kept beside the settings, woken through the event loop
         let plugins = tooncraft_core::plugins::Plugins::new(plugins_folder().to_string_lossy().into_owned());
@@ -1009,6 +1017,16 @@ fn app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     }
     pixels.truncate(info.buffer_size());
     Some((pixels, info.width, info.height))
+}
+
+#[cfg(test)]
+#[test]
+fn the_undo_historys_pictures_are_kept_in_the_apps_folder_not_among_temporary_files() {
+    // (beside the projects, wherever those are: the app's own folder, which nothing else clears)
+    let folder = undo_folder();
+    assert_eq!(folder.parent(), Some(app_folder().as_path()));
+    assert_eq!(folder.file_name(), Some(std::ffi::OsStr::new("undo")));
+    assert_ne!(folder, std::env::temp_dir().join("tooncraft-undo"));
 }
 
 #[cfg(test)]
