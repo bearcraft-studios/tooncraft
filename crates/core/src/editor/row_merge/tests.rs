@@ -174,3 +174,55 @@ fn a_merged_picture_shows_the_symbols_frame_seen_at_its_first_frame() {
         assert_eq!((red, both.layers[0].pixels.pixel(25, 5)), (vec![2], BLUE), "in a group: {grouped}");
     }
 }
+
+/// A symbol whose drawing the merge cuts at its start plays on from where it was, alone or beside
+/// the other row's layers, its Time keyed or not: every frame shows what it did before.
+#[test]
+fn a_symbol_cut_by_the_merge_plays_on_from_where_it_was() {
+    use tooncraft_engine::easing::Easing;
+    use tooncraft_engine::geom::Vec2;
+    use tooncraft_engine::keyframes::{INT, KeyValue};
+    use tooncraft_engine::symbol::TIME;
+    for keyed in [false, true] {
+        let mut p = Project::new("m", 40, 20, 24);
+        let mut inner = p.new_animation_layer("Inner");
+        inner.drawings = (0..6u32)
+            .map(|k| {
+                let mut d = p.new_drawing(k + 1, 1);
+                d.layers[0].pixels.paste(k.cast_signed(), 0, 1, 1, &RED);
+                d
+            })
+            .collect();
+        let clip = p.new_symbol("S", (40, 20), 24, vec![inner]);
+        let mut top = p.new_animation_layer("Top");
+        let mut d = p.new_drawing(1, 6);
+        d.layers = vec![p.new_symbol_layer("Layer 1", clip, Vec2::ZERO)];
+        if keyed {
+            d.layers[0].keyframes.channel_mut(TIME, INT).unwrap().set(0, KeyValue::Int(1), &Easing::default());
+        }
+        top.drawings = vec![d];
+        let mut under = p.new_animation_layer("Under");
+        let mut d = p.new_drawing(3, 2);
+        d.layers[0].pixels.paste(20, 0, 10, 20, &BLUE.repeat(200));
+        under.drawings = vec![d];
+        p.scenes[0].layers = vec![top, under];
+        let mut e = Editor::new(p);
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e.set_merge_behaviour(0);
+        let seen = |e: &Editor| -> Vec<Option<u32>> {
+            (1..=6)
+                .map(|f| {
+                    let shown = e.project.with_symbols_at(e.clip().unwrap(), f, (40, 20));
+                    let d = shown.layers[0].drawings.iter().find(|d| d.covers(f)).unwrap();
+                    (0..8).find(|&x| d.layers[0].pixels.pixel(x, 0) == RED)
+                })
+                .collect()
+        };
+        let before = seen(&e);
+        assert_eq!(before, (0..6).map(Some).collect::<Vec<_>>());
+        assert!(e.merge_rows_down(0));
+        // 1-2 alone, 3-4 over the other row's layer, 5-6 alone again
+        assert_eq!(spans(&e), [(1, 2, 1), (3, 4, 2), (5, 6, 1)]);
+        assert_eq!(seen(&e), before, "time keyed: {keyed}");
+    }
+}

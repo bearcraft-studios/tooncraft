@@ -181,6 +181,23 @@ impl Editor {
         self.land_merged(&work, drawn)
     }
 
+    /// Drawing `d` as a drawing starting at row frame `first` instead holds it: its symbols play on
+    /// from where they were there, not from their start again, their Time keys on the frames they
+    /// were on. The rest is as it was (a layer keyed later is drawn, not copied).
+    fn starting_at(&self, d: &Drawing, first: u32) -> Drawing {
+        let mut copy = d.clone();
+        let moved = first.saturating_sub(d.start);
+        if moved > 0 {
+            for l in copy.layers.iter_mut().filter(|l| l.is_symbol()) {
+                for c in l.keyframes.channels.iter_mut().filter(|c| c.id == tooncraft_engine::symbol::TIME) {
+                    c.keys.iter_mut().for_each(|k| k.frame -= i64::from(moved));
+                }
+            }
+            self.run_on(d, &mut copy, moved);
+        }
+        copy
+    }
+
     /// What Merge Down on row `index` is to draw, to be drawn away from the editor
     /// ([`MergeWork::draw`]) and brought back ([`Editor::land_merged`]). None when the row doesn't
     /// merge with the one under it.
@@ -266,8 +283,10 @@ impl Editor {
                 first: *first,
                 last: *last,
                 holds: match e {
-                    Entry::Copy(d) => Holds::Copies(d.layers.clone()),
-                    Entry::Separate(u, l) => Holds::Copies(both(u, l)),
+                    Entry::Copy(d) => Holds::Copies(self.starting_at(d, *first).layers),
+                    Entry::Separate(u, l) => {
+                        Holds::Copies(both(&self.starting_at(u, *first), &self.starting_at(l, *first)))
+                    }
                     Entry::Vector(u, l) => Holds::Shapes(both(u, l)),
                     Entry::Picture => Holds::Picture,
                 },

@@ -4824,7 +4824,7 @@ impl Editor {
     /// made to start at the frame of their clip `d`'s showed there, so a video or a clip cut in two
     /// plays on across the cut rather than from its Time again (GitHub #91); its sound with it.
     /// Those with Time keys already do (their keys moved with the rest).
-    fn run_on(
+    pub(super) fn run_on(
         &self,
         d: &tooncraft_engine::project::Drawing,
         copy: &mut tooncraft_engine::project::Drawing,
