@@ -588,13 +588,26 @@ pub const EDITOR_WIDE_TITLE_Y: f32 = 32.0;
 /// The pad's sliders and colour disc keep their distance from the screen's right edge, as
 /// measured on the 744-wide page (and 1133-wide: the strength slider 172.5 from it).
 pub const EDITOR_MEASURED_WIDTH: f32 = 744.0;
+/// Below this width the pad has no room beside the settings: the header goes across the top, the
+/// pad's sliders and colour disc on a strip of their own under it, the pad under them across the
+/// screen, and the settings (the rail and its cards, as wide as is left) fill the lower half.
+pub const EDITOR_NARROW_BELOW: f32 = 736.0;
+/// The narrow page's strip with the pad's sliders: its height, and its sliders' left.
+pub const EDITOR_NARROW_STRIP: f32 = 50.0;
+pub const EDITOR_NARROW_SIDE: f32 = 14.0;
+/// The narrow page's pad is this tall at the least, taking from the settings' half on a short
+/// screen, while the settings keep this much.
+pub const EDITOR_LEAST_PAD: f32 = 160.0;
+pub const EDITOR_LEAST_SETTINGS: f32 = 200.0;
 
-/// The brush editor laid out for a screen `width` wide: the rail or the sidebar, the title, how
-/// far right the header's buttons, the cards and the pad move past a sidebar, and the pad's
-/// sliders and colour disc from the right edge.
+/// The brush editor laid out for a screen `width` × `height`: the rail or the sidebar, the title,
+/// the header's buttons, the pad with its sliders and colour disc (from the right edge), and the
+/// settings: beside the pad, or (on a narrow screen) under it.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct BrushEditorLayout {
     pub wide: bool,
+    /// The settings under the pad (below [`EDITOR_NARROW_BELOW`]).
+    pub narrow: bool,
     pub tab_rail: f32,
     pub tab_chip_x: f32,
     pub tab_chip_width: f32,
@@ -605,21 +618,41 @@ pub struct BrushEditorLayout {
     pub title_size: f32,
     pub title_one_line: bool,
     pub title_y: f32,
-    /// Added to the header buttons', the options', the cards' and the pad's lefts.
-    pub shift: f32,
+    /// The header's buttons.
+    pub done_x: f32,
+    pub cancel_x: f32,
+    pub clear_x: f32,
+    pub button_width: f32,
+    /// The pad's sliders and colour disc: their middle, their lefts and the sliders' width.
+    pub sliders_y: f32,
     pub pad_size_x: f32,
     pub pad_strength_x: f32,
+    pub pad_slider_width: f32,
     pub pad_colour_x: f32,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub pad_width: f32,
+    pub pad_height: f32,
+    /// The top of the rail's and the cards' columns (both reach the screen's bottom), and of a
+    /// pushed list with its back button.
+    pub settings_top: f32,
+    pub picker_top: f32,
+    pub options_x: f32,
+    pub options_width: f32,
+    pub card_x: f32,
+    pub card_width: f32,
 }
 
 #[uniffi::export]
-pub fn brush_editor_layout(width: f32) -> BrushEditorLayout {
+pub fn brush_editor_layout(width: f32, height: f32) -> BrushEditorLayout {
     let width = if width.is_finite() { width } else { EDITOR_MEASURED_WIDTH };
+    let height = if height.is_finite() { height } else { crate::interface_size::DESIGN_LONG };
     let wide = width >= EDITOR_WIDE_FROM;
     let right = width - EDITOR_MEASURED_WIDTH;
     let z = SIZES;
     let mut l = BrushEditorLayout {
         wide,
+        narrow: false,
         tab_rail: z.tab_rail,
         tab_chip_x: z.tab_chip_x,
         tab_chip_width: z.tab_chip_width,
@@ -629,10 +662,25 @@ pub fn brush_editor_layout(width: f32) -> BrushEditorLayout {
         title_size: z.editor_title_size,
         title_one_line: false,
         title_y: z.editor_header / 2.0,
-        shift: 0.0,
+        done_x: z.done_x,
+        cancel_x: z.cancel_x,
+        clear_x: z.clear_x,
+        button_width: z.editor_button_width,
+        sliders_y: z.editor_header / 2.0,
         pad_size_x: z.pad_size_x + right,
         pad_strength_x: z.pad_strength_x + right,
+        pad_slider_width: z.pad_slider_width,
         pad_colour_x: z.pad_colour_x + right,
+        pad_x: z.pad_x,
+        pad_y: z.editor_header,
+        pad_width: (width - z.pad_x).max(0.0),
+        pad_height: (height - z.editor_header).max(0.0),
+        settings_top: z.editor_header,
+        picker_top: 0.0,
+        options_x: z.options_x,
+        options_width: z.options_width,
+        card_x: z.card_x,
+        card_width: z.card_width,
     };
     if wide {
         l.tab_rail = EDITOR_SIDEBAR;
@@ -645,9 +693,98 @@ pub fn brush_editor_layout(width: f32) -> BrushEditorLayout {
         l.title_one_line = true;
         l.title_y = EDITOR_WIDE_TITLE_Y;
         // the cards from the sidebar's edge (measured), all the page past it moved as far
-        l.shift = EDITOR_SIDEBAR - z.card_x;
+        let shift = EDITOR_SIDEBAR - z.card_x;
+        for x in [&mut l.done_x, &mut l.cancel_x, &mut l.clear_x, &mut l.pad_x, &mut l.options_x, &mut l.card_x] {
+            *x += shift;
+        }
+        l.pad_width = (width - l.pad_x).max(0.0);
+    } else if width < EDITOR_NARROW_BELOW {
+        l.narrow = true;
+        // the buttons as measured where they fit, else as wide as the room lets them
+        let gap = z.cancel_x - z.done_x - z.editor_button_width;
+        let room = (width - z.done_x - EDITOR_NARROW_SIDE - 2.0 * gap) / 3.0;
+        l.button_width = room.clamp(1.0, z.editor_button_width);
+        l.cancel_x = l.done_x + l.button_width + gap;
+        l.clear_x = l.cancel_x + l.button_width + gap;
+        // the sliders on their strip: the gaps between them and the disc as measured, each as wide
+        // as the room lets it, at the most the editor's own bar's
+        l.sliders_y = z.editor_header + EDITOR_NARROW_STRIP / 2.0;
+        let between = z.pad_strength_x - z.pad_size_x - z.pad_slider_width;
+        let disc = z.pad_colour_x - z.pad_strength_x - z.pad_slider_width;
+        l.pad_slider_width =
+            ((l.pad_colour_x - disc - between - EDITOR_NARROW_SIDE) / 2.0).clamp(1.0, crate::chrome::SLIDER_WIDE);
+        l.pad_strength_x = l.pad_colour_x - disc - l.pad_slider_width;
+        l.pad_size_x = l.pad_strength_x - between - l.pad_slider_width;
+        l.pad_x = 0.0;
+        l.pad_y = z.editor_header + EDITOR_NARROW_STRIP;
+        l.pad_width = width.max(0.0);
+        let half = (height / 2.0).round();
+        l.settings_top = half.max((l.pad_y + EDITOR_LEAST_PAD).min(height - EDITOR_LEAST_SETTINGS)).max(l.pad_y);
+        l.pad_height = l.settings_top - l.pad_y;
+        l.picker_top = l.settings_top;
+        l.options_width = (width - l.options_x).max(1.0);
+        l.card_width = (width - l.card_x - (z.pad_x - z.card_x - z.card_width)).max(1.0);
     }
     l
+}
+
+/// The rail's rows: the tabs, and with the dual brush on (`dual`) its two brushes under its tab.
+fn rail_rows(tabs: usize, dual: bool) -> u32 {
+    tabs as u32 + if dual { 2 } else { 0 }
+}
+
+/// How tall the brush editor's rail (or sidebar) of `tabs` tabs is, its two brushes' rows with the
+/// dual brush on (`dual`) counted: past the room under [`BrushEditorLayout::settings_top`] and
+/// `content_top` it scrolls.
+#[uniffi::export]
+pub fn brush_editor_rail_height(tabs: u32, dual: bool) -> f32 {
+    rail_rows(tabs as usize, dual) as f32 * SIZES.tab_row
+}
+
+/// The rail's scroll that shows the chosen tab whole, `visible` of it shown, moving from `scroll`
+/// as little as it can: with the dual brush's tab chosen and it on, its two brushes too.
+#[uniffi::export]
+pub fn brush_editor_rail_reveal(
+    tabs: Vec<crate::EditorTab>,
+    tab: crate::EditorTab,
+    dual: bool,
+    visible: f32,
+    scroll: f32,
+) -> f32 {
+    use crate::EditorTab::DualBrush;
+    let count = rail_rows(tabs.len(), dual);
+    let place = |t| tabs.iter().position(|x| *x == t).unwrap_or(0);
+    let below = dual && place(tab) > place(DualBrush);
+    let row = place(tab) as u32 + if below { 2 } else { 0 };
+    let scroll =
+        if dual && tab == DualBrush { column_reveal(count, SIZES.tab_row, visible, scroll, row + 2) } else { scroll };
+    column_reveal(count, SIZES.tab_row, visible, scroll, row)
+}
+
+/// The textures sheet's grid: how many pictures a row holds and how far apart they are.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct TextureGrid {
+    pub columns: u32,
+    pub pitch: f32,
+}
+
+/// The least a texture's picture keeps from the next one.
+pub const TEXTURE_LEAST_GAP: f32 = 14.0;
+
+/// The textures sheet's grid on a sheet `width` across: three a row as measured where they fit,
+/// else three nearer each other, else two, else one, none past the sheet's right side.
+#[uniffi::export]
+pub fn texture_grid(width: f32) -> TextureGrid {
+    let z = SIZES;
+    let width = if width.is_finite() { width } else { EDITOR_MEASURED_WIDTH };
+    let room = width - 2.0 * z.sheet_cell_x - z.sheet_preview;
+    for columns in [3u32, 2] {
+        let pitch = (room / (columns - 1) as f32).min(z.sheet_cell_pitch);
+        if pitch >= z.sheet_preview + TEXTURE_LEAST_GAP {
+            return TextureGrid { columns, pitch };
+        }
+    }
+    TextureGrid { columns: 1, pitch: z.sheet_cell_pitch }
 }
 
 /// The library's brush column scrolled to `wanted` (points from its top: a drag, the wheel, a
@@ -1570,19 +1707,126 @@ mod tests {
     /// page (the strength slider 172.5 from it, measured). Portrait (744) keeps the rail.
     #[test]
     fn the_brush_editor_lists_its_tabs_in_a_sidebar_on_a_wide_screen() {
-        let l = brush_editor_layout(1133.0);
+        let l = brush_editor_layout(1133.0, 744.0);
         assert!(l.wide && l.title_one_line);
         assert_eq!((l.tab_rail, l.tab_chip_x, l.tab_chip_x + l.tab_chip_width), (227.0, 5.0, 214.5));
         assert_eq!((l.tab_icon_x, l.tab_label_x, l.tab_label_size), (27.0, 50.0, 17.0));
-        assert_eq!(SIZES.card_x + l.shift, 227.0);
-        assert_eq!(SIZES.done_x + l.shift, 232.0);
-        assert_eq!(SIZES.pad_x + l.shift, 570.0);
+        assert_eq!((l.card_x, l.done_x, l.pad_x), (227.0, 232.0, 570.0));
         assert_eq!(1133.0 - l.pad_strength_x, 173.0);
         assert_eq!(1133.0 - l.pad_colour_x, 744.0 - SIZES.pad_colour_x);
-        let p = brush_editor_layout(744.0);
+        let p = brush_editor_layout(744.0, 1133.0);
         assert!(!p.wide && !p.title_one_line);
-        assert_eq!((p.tab_rail, p.shift, p.pad_size_x), (SIZES.tab_rail, 0.0, SIZES.pad_size_x));
-        assert!(!brush_editor_layout(999.0).wide && brush_editor_layout(f32::NAN).pad_size_x == SIZES.pad_size_x);
+        assert_eq!((p.tab_rail, p.card_x, p.pad_size_x), (SIZES.tab_rail, SIZES.card_x, SIZES.pad_size_x));
+        assert!(!brush_editor_layout(999.0, 700.0).wide);
+        assert_eq!(brush_editor_layout(f32::NAN, f32::NAN), p);
+    }
+
+    /// The page's parts as (name, left, top, right, bottom).
+    fn editor_parts(l: &BrushEditorLayout, w: f32, h: f32) -> Vec<(&'static str, [f32; 4])> {
+        let z = SIZES;
+        let button = |x: f32| [x, z.editor_button_y, x + l.button_width, z.editor_button_y + z.editor_button_height];
+        let strip = |x: f32, wide: f32| [x, l.sliders_y - 15.0, x + wide, l.sliders_y + 15.0];
+        vec![
+            ("Done", button(l.done_x)),
+            ("Cancel", button(l.cancel_x)),
+            ("Clear", button(l.clear_x)),
+            ("size", strip(l.pad_size_x, l.pad_slider_width)),
+            ("strength", strip(l.pad_strength_x, l.pad_slider_width)),
+            ("colour", strip(l.pad_colour_x, 30.0)),
+            ("pad", [l.pad_x, l.pad_y, l.pad_x + l.pad_width, l.pad_y + l.pad_height]),
+            ("rail", [0.0, l.settings_top, l.tab_rail, h]),
+            ("cards", [l.card_x, l.settings_top, l.card_x + l.card_width, h]),
+            ("screen", [0.0, 0.0, w, h]),
+        ]
+    }
+
+    /// On every phone, upright or on its side, at the automatic interface size and the largest it
+    /// takes, and in the desktop's least window: no two of the brush editor's parts over one
+    /// another, each on the screen, and a pad to draw on. (An upright phone had the pad's sliders
+    /// over Cancel and Clear, and 84 units of pad.)
+    #[test]
+    fn the_brush_editors_parts_never_overlap_and_the_pad_can_be_drawn_on_at_any_phones_size() {
+        use crate::interface_size::{DeviceKind, interface_scale_for};
+        let phones = [(360.0, 800.0), (360.0, 640.0), (412.0, 915.0), (385.0, 830.0), (320.0, 568.0)];
+        let mut screens = vec![(640.0, 480.0), (735.9, 1000.0), (736.0, 1000.0), (700.0, 500.0)];
+        for (a, b) in phones {
+            for (w, h) in [(a, b), (b, a)] {
+                for size in [None, Some(200)] {
+                    let s = interface_scale_for(w, h, 1.0, DeviceKind::Phone, size);
+                    screens.push((s.width, s.height));
+                }
+            }
+        }
+        for (w, h) in screens {
+            let l = brush_editor_layout(w, h);
+            let parts = editor_parts(&l, w, h);
+            for (i, (a, r)) in parts.iter().enumerate() {
+                assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[2] <= w + 1e-3 && r[3] <= h + 1e-3, "{w} × {h}: {a} {r:?}");
+                for (b, q) in parts.iter().skip(i + 1).filter(|p| p.0 != "screen") {
+                    let apart =
+                        r[2] <= q[0] + 1e-3 || q[2] <= r[0] + 1e-3 || r[3] <= q[1] + 1e-3 || q[3] <= r[1] + 1e-3;
+                    assert!(apart, "{w} × {h}: {a} {r:?} over {b} {q:?}");
+                }
+            }
+            assert!(l.pad_width >= 300.0 && l.pad_height >= 160.0, "{w} × {h}: {l:?}");
+            assert!(l.pad_slider_width >= SIZES.pad_slider_width && l.button_width >= 80.0, "{w} × {h}: {l:?}");
+            assert_eq!(l.narrow, w < EDITOR_NARROW_BELOW);
+        }
+        // the tester's kind of phone (360 dp across): the pad right across, over the lower half
+        let l = brush_editor_layout(500.0, 1111.0);
+        assert_eq!((l.pad_x, l.pad_y, l.pad_width, l.pad_height), (0.0, 100.0, 500.0, 456.0));
+        assert_eq!((l.settings_top, l.picker_top, l.card_width), (556.0, 556.0, 419.5));
+        assert_eq!((l.pad_size_x, l.pad_strength_x, l.pad_slider_width, l.pad_colour_x), (14.0, 225.5, 205.5, 460.0));
+        // a small part of a split screen still has every button on it
+        let l = brush_editor_layout(305.0, 800.0);
+        assert!(l.clear_x + l.button_width <= 305.0 && l.pad_size_x >= 0.0, "{l:?}");
+    }
+
+    /// From 736 on, the page is as it was before the narrow one came: the measured places.
+    #[test]
+    fn the_brush_editor_from_736_wide_keeps_the_measured_places() {
+        let z = SIZES;
+        for w in [736.0, 744.0, 889.0, 999.0, 1000.0, 1111.0, 1133.0, 1440.0] {
+            let (l, h) = (brush_editor_layout(w, 700.0), 700.0);
+            let shift = if w >= 1000.0 { 227.0 - 73.0 } else { 0.0 };
+            assert_eq!((l.done_x, l.cancel_x, l.clear_x), (78.0 + shift, 190.5 + shift, 303.0 + shift));
+            assert_eq!((l.button_width, l.sliders_y, l.pad_slider_width), (101.0, 25.0, 104.0));
+            assert_eq!((l.pad_size_x, l.pad_strength_x, l.pad_colour_x), (w - 283.0, w - 173.0, w - 40.0));
+            assert_eq!((l.pad_x, l.pad_y), (416.0 + shift, 50.0));
+            assert_eq!((l.pad_width, l.pad_height), (w - 416.0 - shift, h - 50.0));
+            assert_eq!((l.settings_top, l.picker_top), (50.0, 0.0));
+            assert_eq!((l.options_x, l.options_width), (66.0 + shift, 350.0));
+            assert_eq!((l.card_x, l.card_width), (z.card_x + shift, 335.5));
+        }
+    }
+
+    #[test]
+    fn the_brush_editors_rail_scrolls_to_its_chosen_tab_where_it_is_taller_than_its_room() {
+        use crate::EditorTab;
+        let all = EditorTab::ALL.to_vec();
+        let shown = |tab, dual, visible, from| brush_editor_rail_reveal(all.clone(), tab, dual, visible, from);
+        assert_eq!((brush_editor_rail_height(11, false), brush_editor_rail_height(11, true)), (550.0, 650.0));
+        // it all fits: never scrolled
+        assert_eq!(shown(EditorTab::General, true, 650.0, 0.0), 0.0);
+        // a phone on its side: the last tab brought in sight, the first brought back
+        assert_eq!(shown(EditorTab::General, false, 435.5, 0.0), 114.5);
+        assert_eq!(shown(EditorTab::Stroke, false, 435.5, 114.5), 0.0);
+        assert_eq!(shown(EditorTab::Grain, false, 435.5, 60.0), 60.0);
+        // the dual brush on: its two brushes with its tab, the tabs after it two rows lower
+        assert_eq!(shown(EditorTab::DualBrush, true, 200.0, 0.0), 300.0);
+        assert_eq!(shown(EditorTab::General, true, 200.0, 0.0), 450.0);
+    }
+
+    #[test]
+    fn the_textures_sheets_pictures_all_lie_on_the_sheet_however_narrow() {
+        assert_eq!(texture_grid(744.0), TextureGrid { columns: 3, pitch: 257.0 });
+        assert_eq!(texture_grid(1440.0), TextureGrid { columns: 3, pitch: 257.0 });
+        assert_eq!(texture_grid(500.0), TextureGrid { columns: 2, pitch: 257.0 });
+        for w in 190..1440 {
+            let g = texture_grid(w as f32);
+            let right = SIZES.sheet_cell_x + (g.columns - 1) as f32 * g.pitch + SIZES.sheet_preview;
+            assert!(right <= w as f32 && g.pitch >= SIZES.sheet_preview + TEXTURE_LEAST_GAP, "{w}: {g:?}");
+        }
     }
     use crate::Tool;
 

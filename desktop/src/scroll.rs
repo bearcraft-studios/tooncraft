@@ -30,6 +30,7 @@ lists! {
     Bones,
     BrushCollections,
     BrushEditor,
+    BrushEditorTabs,
     BrushPicker,
     Brushes,
     ClipLibrary,

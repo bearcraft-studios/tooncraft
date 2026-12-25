@@ -40,6 +40,10 @@ pub struct BrushUi {
     /// The options column's and the textures sheet's scroll, and the tab they belong to.
     scroll: f32,
     scroll_tab: Option<EditorTab>,
+    /// The tabs' column's scroll, and the tab, the dual brush's state and the room it was last
+    /// brought in sight for.
+    rail_scroll: f32,
+    rail_for: Option<(EditorTab, bool, f32)>,
     sheet_scroll: f32,
     /// A pushed picker's list's scroll (none: not yet, so it opens on what is chosen).
     picker_scroll: Option<f32>,
@@ -609,19 +613,19 @@ fn clicked_off(ui: &Ui, r: Rect) -> bool {
 
 /// The brush editor over the whole screen.
 pub fn editor(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorView) {
-    let s = tooncraft_core::brush_sizes();
     let screen = ui.max_rect();
     let ppp = ui.ctx().pixels_per_point();
     let p = ui.painter().clone();
     p.rect_filled(screen, 0, c(theme().background2));
     // the scratch pad
-    // a rail of icons, or on a wide screen a sidebar of icons and labels with the page moved past it
-    let l = tooncraft_core::brush_editor_layout(screen.width());
-    let pad = Rect::from_min_max(pos2(screen.left() + s.pad_x + l.shift, screen.top() + s.editor_header), screen.max);
+    // a rail of icons, or on a wide screen a sidebar of icons and labels with the page moved past
+    // it; on a narrow one the pad over the settings
+    let l = tooncraft_core::brush_editor_layout(screen.width(), screen.height());
+    let pad = Rect::from_min_size(screen.min + vec2(l.pad_x, l.pad_y), vec2(l.pad_width, l.pad_height));
     p.rect_filled(pad, 0, c(theme().pad));
     scratch_pad(ui, session, st, view, pad, ppp);
     header(ui, session, &p, screen);
-    tab_rail(ui, session, &p, view, screen);
+    tab_rail(ui, session, st, &p, view, screen);
     if let Some(control) = view.picker {
         picker(ui, session, st, &p, view, control, screen);
     } else {
@@ -643,7 +647,7 @@ fn button(ui: &mut Ui, p: &egui::Painter, r: Rect, label: &str, fill: u32, id: &
 
 fn header(ui: &mut Ui, session: &Session, p: &egui::Painter, screen: Rect) {
     let s = tooncraft_core::brush_sizes();
-    let l = tooncraft_core::brush_editor_layout(screen.width());
+    let l = tooncraft_core::brush_editor_layout(screen.width(), screen.height());
     let (x, top) = (screen.left(), screen.top());
     if l.title_one_line {
         let at = pos2(x + s.editor_title_x, top + l.title_y);
@@ -655,26 +659,23 @@ fn header(ui: &mut Ui, session: &Session, p: &egui::Painter, screen: Rect) {
         text(p, at, Align2::LEFT_CENTER, "Editor", bold(l.title_size), theme().panel_title);
     }
     let b = |bx: f32| {
-        Rect::from_min_size(
-            pos2(x + bx + l.shift, top + s.editor_button_y),
-            vec2(s.editor_button_width, s.editor_button_height),
-        )
+        Rect::from_min_size(pos2(x + bx, top + s.editor_button_y), vec2(l.button_width, s.editor_button_height))
     };
-    if button(ui, p, b(s.done_x), "Done", theme().accent2, "done") {
+    if button(ui, p, b(l.done_x), "Done", theme().accent2, "done") {
         session.close_brush_editor(true);
     }
-    if button(ui, p, b(s.cancel_x), "Cancel", theme().quiet_button, "cancel") {
+    if button(ui, p, b(l.cancel_x), "Cancel", theme().quiet_button, "cancel") {
         session.close_brush_editor(false);
     }
-    if button(ui, p, b(s.clear_x), "Clear", theme().quiet_button, "clear") {
+    if button(ui, p, b(l.clear_x), "Clear", theme().quiet_button, "clear") {
         session.clear_scratch();
     }
     // the pad's own size and strength sliders, and its colour
     let tools = session.tool_state();
-    let mid = top + s.editor_header / 2.0;
+    let mid = top + l.sliders_y;
     for (sx, value, id) in [(l.pad_size_x, tools.size, "pad size"), (l.pad_strength_x, tools.strength, "pad strength")]
     {
-        let r = Rect::from_min_size(pos2(x + sx, mid - 15.0), vec2(s.pad_slider_width, 30.0));
+        let r = Rect::from_min_size(pos2(x + sx, mid - 15.0), vec2(l.pad_slider_width, 30.0));
         if let Some(v) = bar_slider(ui, p, r, value, id) {
             if id == "pad size" {
                 session.set_brush_size(v);
@@ -715,10 +716,27 @@ fn tab_label_lines(p: &egui::Painter, tab: EditorTab, size: f32, room: f32) -> V
     if wide && label.contains(' ') { label.split(' ').map(str::to_owned).collect() } else { vec![label] }
 }
 
-fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorView, screen: Rect) {
+fn tab_rail(ui: &mut Ui, session: &Session, st: &mut BrushUi, p: &egui::Painter, view: &BrushEditorView, screen: Rect) {
     let s = tooncraft_core::brush_sizes();
-    let l = tooncraft_core::brush_editor_layout(screen.width());
-    let mut y = screen.top() + s.editor_header + s.content_top;
+    let l = tooncraft_core::brush_editor_layout(screen.width(), screen.height());
+    let column = Rect::from_min_max(
+        pos2(screen.left(), screen.top() + l.settings_top),
+        pos2(screen.left() + l.tab_rail, screen.bottom()),
+    );
+    // it scrolls where it is taller than its room, opening on the chosen tab
+    let visible = column.height() - s.content_top;
+    let (tabs, dual) = (view.tabs.len() as u32, view.dual.is_some());
+    let most = (tooncraft_core::brush_editor_rail_height(tabs, dual) - visible).max(0.0);
+    let shown = (view.tab, dual, visible);
+    if st.rail_for != Some(shown) {
+        st.rail_for = Some(shown);
+        st.rail_scroll =
+            tooncraft_core::brush_editor_rail_reveal(view.tabs.clone(), view.tab, dual, visible, st.rail_scroll);
+    }
+    let over = ui.rect_contains_pointer(column);
+    st.rail_scroll = crate::scroll::list(ScrollList::BrushEditorTabs, column, most, over).show(ui, st.rail_scroll);
+    let p = &(if most > 0.0 { p.with_clip_rect(column) } else { p.clone() });
+    let mut y = column.top() + s.content_top - st.rail_scroll;
     let chip = |y: f32| {
         Rect::from_min_size(pos2(screen.left() + l.tab_chip_x, y + 1.0), vec2(l.tab_chip_width, s.tab_row - 2.0))
     };
@@ -754,7 +772,8 @@ fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEdito
                 text(p, pos2(mid_x, y + 36.0 + k as f32 * 8.0), Align2::CENTER_CENTER, line, regular(8.5), colour);
             }
         }
-        if ui.interact(row, ui.scope_id().with(("tab", *tab as u8)), Sense::click()).clicked() {
+        let hit = row.intersect(column);
+        if hit.is_positive() && ui.interact(hit, ui.scope_id().with(("tab", *tab as u8)), Sense::click()).clicked() {
             session.select_editor_tab(*tab);
         }
         y += s.tab_row;
@@ -768,7 +787,9 @@ fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEdito
                     p.rect_filled(chip(y), 9, c(theme().accent2));
                 }
                 p.circle_filled(pos2(screen.left() + l.tab_icon_x, row.center().y), 14.0, Color32::WHITE);
-                if ui.interact(row, ui.scope_id().with(("dual", second)), Sense::click()).clicked() {
+                let hit = row.intersect(column);
+                if hit.is_positive() && ui.interact(hit, ui.scope_id().with(("dual", second)), Sense::click()).clicked()
+                {
                     session.select_dual_brush(second);
                 }
                 y += s.tab_row;
@@ -779,14 +800,14 @@ fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEdito
 
 fn options(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorView, screen: Rect) {
     let s = tooncraft_core::brush_sizes();
-    let shift = tooncraft_core::brush_editor_layout(screen.width()).shift;
+    let l = tooncraft_core::brush_editor_layout(screen.width(), screen.height());
     if st.scroll_tab != Some(view.tab) {
         st.scroll = 0.0;
         st.scroll_tab = Some(view.tab);
     }
     let column = Rect::from_min_max(
-        pos2(screen.left() + s.options_x + shift, screen.top() + s.editor_header),
-        pos2(screen.left() + s.options_x + shift + s.options_width, screen.bottom()),
+        pos2(screen.left() + l.options_x, screen.top() + l.settings_top),
+        pos2(screen.left() + l.options_x + l.options_width, screen.bottom()),
     );
     let cards = session.brush_editor_cards();
     let total: f32 = s.content_top + cards.iter().map(|c| c.height + s.card_gap).sum::<f32>();
@@ -796,7 +817,7 @@ fn options(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorV
     let p = ui.painter().with_clip_rect(column);
     let mut y = column.top() + s.content_top - st.scroll;
     for (k, card) in cards.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(screen.left() + s.card_x + shift, y), vec2(s.card_width, card.height));
+        let r = Rect::from_min_size(pos2(screen.left() + l.card_x, y), vec2(l.card_width, card.height));
         if r.bottom() > column.top() && r.top() < column.bottom() {
             draw_card(ui, session, st, &p, card, r, column, k);
         }
@@ -1104,11 +1125,11 @@ fn picker(
     screen: Rect,
 ) {
     let s = tooncraft_core::brush_sizes();
-    let shift = tooncraft_core::brush_editor_layout(screen.width()).shift;
-    let (x0, x1) = (screen.left() + s.options_x + shift, screen.left() + s.options_x + shift + s.options_width);
-    let column = Rect::from_min_max(pos2(x0, screen.top()), pos2(x1, screen.bottom()));
+    let l = tooncraft_core::brush_editor_layout(screen.width(), screen.height());
+    let (x0, x1) = (screen.left() + l.options_x, screen.left() + l.options_x + l.options_width);
+    let column = Rect::from_min_max(pos2(x0, screen.top() + l.picker_top), pos2(x1, screen.bottom()));
     p.rect_filled(column, 0, c(theme().background2));
-    let head = Rect::from_min_max(column.min, pos2(x1, screen.top() + s.editor_header));
+    let head = Rect::from_min_max(column.min, pos2(x1, column.top() + s.editor_header));
     p.rect_filled(head, 0, c(theme().background3));
     icons::draw_on(
         p,
@@ -1248,21 +1269,38 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
         return;
     }
     let x = screen.left();
+    // its parts from the right at their measured places, or on a narrower sheet as far from its side
+    let across = screen.width().min(tooncraft_core::EDITOR_MEASURED_WIDTH);
     // Select (Done while selecting): taps then select pictures, and a bar with Delete shows
     let selecting = session.textures_selecting();
     let selected = session.selected_textures();
     let select_label = if selecting { "Done" } else { "Select" };
-    text(&p, pos2(x + 684.0, top + 25.0), Align2::RIGHT_CENTER, select_label, regular(16.0), theme().sheet_label);
-    if area(Rect::from_min_max(pos2(x + 604.0, top), pos2(x + 694.0, top + 50.0)), "sheet select").clicked() {
+    text(
+        &p,
+        pos2(x + across - 60.0, top + 25.0),
+        Align2::RIGHT_CENTER,
+        select_label,
+        regular(16.0),
+        theme().sheet_label,
+    );
+    if area(Rect::from_min_max(pos2(x + across - 140.0, top), pos2(x + across - 50.0, top + 50.0)), "sheet select")
+        .clicked()
+    {
         session.set_textures_selecting(!selecting);
     }
-    let add = Rect::from_center_size(pos2(x + 719.25, top + 25.0), vec2(50.0, 50.0));
+    let add = Rect::from_center_size(pos2(x + across - 24.75, top + 25.0), vec2(50.0, 50.0));
     icons::draw_on(&p, add, Icon::Add, c(theme().sheet_label), c(theme().background3));
     if area(add, "sheet add").clicked() {
         st.sheet_add_menu = !st.sheet_add_menu;
     }
-    text(&p, pos2(x + 30.0, top + 68.5), Align2::LEFT_CENTER, "Textures", bold(s.sheet_title_size), theme().foreground);
-    let seg = Rect::from_min_size(pos2(x + s.sheet_segments_x, top + 57.5), vec2(s.sheet_segments_width, 32.0));
+    let title_at = pos2(x + 30.0, top + 68.5);
+    let title = text(&p, title_at, Align2::LEFT_CENTER, "Textures", bold(s.sheet_title_size), theme().foreground);
+    let tabs = if across < tooncraft_core::EDITOR_MEASURED_WIDTH {
+        tooncraft_core::sheet_tabs(across, title.right() - x)
+    } else {
+        tooncraft_core::SheetTabs { x: s.sheet_segments_x, width: s.sheet_segments_width }
+    };
+    let seg = Rect::from_min_size(pos2(x + tabs.x, top + 57.5), vec2(tabs.width, 32.0));
     let chosen = usize::from(kind == TextureKind::Grain);
     p.rect_filled(seg, 8, c(theme().segment_track));
     let half = seg.width() / 2.0;
@@ -1278,8 +1316,10 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
             session.open_textures(Some(if i == 1 { TextureKind::Grain } else { TextureKind::Shape }));
         }
     }
-    let search =
-        Rect::from_min_max(pos2(x + 30.0, top + s.sheet_search_y), pos2(x + 714.0, top + s.sheet_search_y + 36.0));
+    let search = Rect::from_min_max(
+        pos2(x + 30.0, top + s.sheet_search_y),
+        pos2(x + across - 30.0, top + s.sheet_search_y + 36.0),
+    );
     p.rect_filled(search, 10, c(theme().search));
     icons::draw_on(
         &p,
@@ -1318,7 +1358,9 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
     }
     let grid = Rect::from_min_max(pos2(x, top + s.sheet_grid_y - 10.0), screen.max);
     let list = session.textures(kind);
-    let rows = list.len().div_ceil(3);
+    let per_row = tooncraft_core::texture_grid(screen.width());
+    let columns = per_row.columns.max(1) as usize;
+    let rows = list.len().div_ceil(columns);
     let total = rows as f32 * s.sheet_row_pitch;
     let most = total - grid.height() + 20.0;
     // (its cells are areas over the sheet's layer, so the pointer is checked against the grid itself)
@@ -1329,10 +1371,10 @@ fn textures_sheet(ui: &mut Ui, session: &Session, st: &mut BrushUi, kind: Textur
     let ppp = ui.ctx().pixels_per_point();
     let px = (s.sheet_preview * ppp).round() as u32;
     for (i, t) in list.iter().enumerate() {
-        let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+        let (col, row) = ((i % columns) as f32, (i / columns) as f32);
         let cell = Rect::from_min_size(
             pos2(
-                x + s.sheet_cell_x + col * s.sheet_cell_pitch,
+                x + s.sheet_cell_x + col * per_row.pitch,
                 top + s.sheet_grid_y + row * s.sheet_row_pitch - st.sheet_scroll,
             ),
             vec2(s.sheet_preview, s.sheet_preview),

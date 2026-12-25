@@ -251,7 +251,7 @@ fun EffectMenuPopover(s: Session, vm: CanvasViewModel, screenH: Float, row: Bool
     Box(Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp).popoverCard().blockTouches())
     // the arrow, pointing right at the row
     val tipY = ay.coerceIn(card.y + 20f, card.y + card.height - 20f)
-    At(card.x + card.width - 1f, tipY - 13f, ax - (card.x + card.width - 1f), 26f) {
+    At(card.x + card.width - 1f, tipY - 13f, (ax - (card.x + card.width - 1f)).coerceAtLeast(0f), 26f) {
         Canvas(Modifier.fillMaxSize()) {
             drawPath(androidx.compose.ui.graphics.Path().apply {
                 moveTo(0f, 0f)

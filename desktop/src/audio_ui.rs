@@ -147,7 +147,8 @@ fn recording_sheet(ui: &mut Ui, session: &Session, state: &mut UiState, screen: 
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("recording sheet"));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(screen, 0, crate::ui::shade(theme().dim));
-    let sheet = Rect::from_center_size(screen.center(), vec2(z.width, z.height));
+    let sheet =
+        Rect::from_center_size(screen.center(), vec2(tooncraft_core::recording_sheet_width(screen.width()), z.height));
     let area = egui::Area::new(ui.scope_id().with("recording sink"))
         .constrain(false)
         .order(egui::Order::Foreground)

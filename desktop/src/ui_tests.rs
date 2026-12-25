@@ -4011,15 +4011,15 @@ fn a_press_on_the_easing_popovers_graph_or_card_over_the_timelines_rows_never_se
 /// right, over its slider's touches).
 fn editor_slider(session: &Session, width: f32, control: tooncraft_core::Control) -> Option<(String, egui::Pos2)> {
     let s = tooncraft_core::brush_sizes();
-    let left = s.card_x + tooncraft_core::brush_editor_layout(width).shift;
-    let mut y = s.editor_header + s.content_top;
+    let l = tooncraft_core::brush_editor_layout(width, 900.0);
+    let mut y = l.settings_top + s.content_top;
     for card in session.brush_editor_cards() {
         let mut ry = y + s.card_pad + if card.title.is_some() { s.card_title } else { 0.0 };
         for row in &card.rows {
             if row.control == control
                 && let tooncraft_core::RowKind::Slider { text, .. } = &row.kind
             {
-                return Some((text.clone(), egui::pos2(left + s.card_width - s.card_inset - 20.0, ry + 22.0)));
+                return Some((text.clone(), egui::pos2(l.card_x + l.card_width - s.card_inset - 20.0, ry + 22.0)));
             }
             ry += row.height;
         }
@@ -5432,4 +5432,69 @@ fn work_set_aside_is_told_once_over_the_editor() {
     frames(&ctx, (w, h), 3, |ui| ui::editor(ui, &session, &mut state));
     assert!(state.kept_aside.is_none(), "told once");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every part of the brush editor on narrow windows and phones: each button's label on its button
+/// and each on the screen, the pad drawn on by a stroke across it, every tab reached by scrolling
+/// the rail, and a list and the textures sheet with nothing past the right side.
+#[test]
+fn the_brush_editor_on_a_narrow_or_short_window_draws_on_its_pad_and_reaches_every_tab() {
+    // (an upright phone 360 × 800 dp and 360 × 640, one on its side, the window's least size)
+    for screen in [(500.0, 1111.0), (500.0, 889.0), (889.0, 500.0), (640.0, 480.0)] {
+        let ctx = context();
+        let session = Session::new();
+        let mut state = UiState::default();
+        assert!(session.open_brush_editor());
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        let l = tooncraft_core::brush_editor_layout(screen.0, screen.1);
+        let ink = |s: &Session| {
+            let picture = s.scratch_picture().expect("the pad's picture");
+            picture.pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[3])).sum::<u64>()
+        };
+        assert_eq!(ink(&session), 0);
+        // a stroke from one side of the pad to the other
+        let mid = l.pad_y + l.pad_height / 2.0;
+        let (a, b) = (egui::pos2(l.pad_x + 30.0, mid), egui::pos2(l.pad_x + l.pad_width - 30.0, mid));
+        feed_60(&ctx, screen, drag_events(a, b), |ui| ui::editor(ui, &session, &mut state));
+        assert!(ink(&session) > 0, "{screen:?}: the pad drew");
+        // Clear, under its own label
+        let clear = egui::pos2(l.clear_x + l.button_width / 2.0, 25.0);
+        let texts = texts_drawn(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+        let label = texts.iter().find(|t| t.0 == "Clear").expect("Clear").1;
+        assert!(label.contains(clear) && label.width() < l.button_width, "{screen:?}: {label:?}");
+        let (size, strength) = {
+            let t = session.tool_state();
+            (t.size, t.strength)
+        };
+        feed_60(&ctx, screen, click_at(clear), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(ink(&session), 0, "{screen:?}: cleared");
+        let t = session.tool_state();
+        assert_eq!((t.size, t.strength), (size, strength), "{screen:?}: no slider under Clear");
+        // the wheel over the rail brings its last tab up, and a click there picks it
+        assert_eq!(session.brush_editor().unwrap().tab, tooncraft_core::EditorTab::Stroke);
+        let rail = egui::pos2(l.tab_rail / 2.0, (l.settings_top + screen.1) / 2.0);
+        for _ in 0..12 {
+            feed_60(&ctx, screen, wheel_at(rail, -200.0), |ui| ui::editor(ui, &session, &mut state));
+        }
+        frames(&ctx, screen, 6, |ui| ui::editor(ui, &session, &mut state));
+        let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+        let shown = texts_shown(&shapes);
+        let last = shown.iter().find(|t| t.0 == "General").unwrap_or_else(|| panic!("{screen:?}: no General")).1;
+        assert!(last.bottom() <= screen.1 && last.top() >= l.settings_top, "{screen:?}: {last:?}");
+        feed_60(&ctx, screen, click_at(last.center()), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(session.brush_editor().unwrap().tab, tooncraft_core::EditorTab::General, "{screen:?}");
+        // the textures sheet: nothing past its right side
+        session.open_textures(Some(tooncraft_core::TextureKind::Shape));
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+        let found = texts_drawn(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+        let first = session.textures(tooncraft_core::TextureKind::Shape).into_iter().take(3).map(|t| t.name);
+        for name in first.chain(["Select".to_owned()]) {
+            let at = found.iter().rfind(|t| t.0 == name).unwrap_or_else(|| panic!("{screen:?}: no {name}")).1;
+            assert!(at.right() <= screen.0, "{screen:?}: {name} {at:?}");
+        }
+        for (_, r) in rects_in(&shapes, ui::c(ui::theme().search)) {
+            assert!(r.right() <= screen.0, "{screen:?}: the search {r:?}");
+        }
+    }
 }

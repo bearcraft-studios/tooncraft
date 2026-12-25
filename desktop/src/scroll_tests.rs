@@ -243,14 +243,15 @@ fn stage(list: ScrollList) -> Stage {
             state.popover_anchor = pos2(25.0, 200.0);
             Stage::editor((1024.0, 600.0), session, state)
         }
-        ScrollList::BrushEditor | ScrollList::BrushPicker | ScrollList::Textures => {
+        ScrollList::BrushEditor | ScrollList::BrushEditorTabs | ScrollList::BrushPicker | ScrollList::Textures => {
             assert!(session.open_brush_editor());
             match list {
                 ScrollList::BrushPicker => session.open_editor_picker(Some(tooncraft_core::Control::BlendMode)),
                 ScrollList::Textures => session.open_textures(Some(tooncraft_core::TextureKind::Grain)),
                 _ => session.select_editor_tab(tooncraft_core::EditorTab::Stroke),
             }
-            Stage::editor(if list == ScrollList::BrushEditor { (1024.0, 300.0) } else { least }, session, state)
+            let short = matches!(list, ScrollList::BrushEditor | ScrollList::BrushEditorTabs);
+            Stage::editor(if short { (1024.0, 300.0) } else { least }, session, state)
         }
         ScrollList::ClipLibrary => {
             for _ in 0..24 {

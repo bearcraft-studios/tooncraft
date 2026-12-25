@@ -46,6 +46,8 @@ pub const RIGHT_MARGIN: f32 = 14.0;
 pub const BUTTON_H: f32 = 44.0;
 pub const CANCEL_W: f32 = 120.0;
 pub const BUTTONS_GAP: f32 = 10.0;
+/// The narrowest Export gets beside Cancel at its full width; with less room the two share it.
+pub const EXPORT_LEAST_W: f32 = 100.0;
 pub const BUTTONS_BOTTOM: f32 = 24.0;
 /// Below this width the type is a row of the first card; at it and above, a list of tabs on the
 /// left (each `TAB_ROW` tall in a column `TABS_W` wide).
@@ -307,6 +309,8 @@ pub fn export_layout(width: f32, height: f32, aspect: f32, file_types: bool) -> 
     let picture_x = preview_x + PREVIEW_INSET + (room_w - pw) / 2.0;
     let picture_y = top + PREVIEW_TOP;
     let below = picture_y + ph;
+    let buttons = preview_w - BUTTONS_GAP;
+    let cancel_w = if buttons - CANCEL_W >= EXPORT_LEAST_W { CANCEL_W } else { buttons / 2.0 };
     ExportLayout {
         compact,
         types_x: TABS_W + TYPES_X,
@@ -326,9 +330,9 @@ pub fn export_layout(width: f32, height: f32, aspect: f32, file_types: bool) -> 
         frame_slider_y: below + PREVIEW_SLIDER,
         buttons_y,
         cancel_x: preview_x,
-        cancel_w: CANCEL_W,
-        export_x: preview_x + CANCEL_W + BUTTONS_GAP,
-        export_w: (preview_w - CANCEL_W - BUTTONS_GAP).max(40.0),
+        cancel_w,
+        export_x: preview_x + cancel_w + BUTTONS_GAP,
+        export_w: buttons - cancel_w,
     }
 }
 
@@ -2168,6 +2172,21 @@ mod tests {
         assert_eq!((l.preview_x, l.preview_x + l.preview_w), (647.0, 1119.0));
         let l = export_layout(1133.0, 744.0, 16.0 / 9.0, false);
         assert_eq!((l.types_w, l.column_x, l.preview_x), (0.0, 263.0, 560.0));
+    }
+
+    /// On an upright phone (500 units across) Export was 46 wide beside Cancel's 120: its label ran
+    /// out of it on both sides.
+    #[test]
+    fn cancel_and_export_share_the_room_of_a_narrow_page() {
+        let l = export_layout(500.0, 1111.0, 16.0 / 9.0, true);
+        assert_eq!((l.cancel_x, l.cancel_w, l.export_x, l.export_w), (310.0, 83.0, 403.0, 83.0));
+        for w in [444.0, 480.0, 500.0, 530.0, 572.0, 640.0, 744.0, 999.0] {
+            let l = export_layout(w, 900.0, 16.0 / 9.0, true);
+            assert!(l.cancel_w.min(l.export_w) >= if w < 500.0 { 45.0 } else { 80.0 }, "{w}: {l:?}");
+            assert!(l.cancel_x + l.cancel_w < l.export_x, "{w}: {l:?}");
+            assert_eq!(l.export_x + l.export_w, l.preview_x + l.preview_w, "{w}");
+        }
+        assert_eq!(export_layout(640.0, 900.0, 1.0, true).cancel_w, CANCEL_W);
     }
 
     fn folder(name: &str) -> PathBuf {

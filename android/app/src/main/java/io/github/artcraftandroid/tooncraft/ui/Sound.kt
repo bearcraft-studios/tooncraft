@@ -44,6 +44,7 @@ import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SoundAddItem
 import io.github.artcraftandroid.tooncraft.core.meterColour
 import io.github.artcraftandroid.tooncraft.core.recordingDeniedText
+import io.github.artcraftandroid.tooncraft.core.recordingSheetWidth
 import io.github.artcraftandroid.tooncraft.core.recordingSizes
 import io.github.artcraftandroid.tooncraft.core.recordingTitle
 import io.github.artcraftandroid.tooncraft.core.soundAddLabel
@@ -144,13 +145,14 @@ private fun RecordingSheet(s: Session, vm: CanvasViewModel, version: Int, w: Flo
         s.recordingClose()
         vm.changed()
     })
-    val left = (w - z.width) / 2f
+    val wide = recordingSheetWidth(w)
+    val left = (w - wide) / 2f
     val top = (h - z.height) / 2f
-    Box(Modifier.offset(left.dp, top.dp).size(z.width.dp, z.height.dp).clip(RoundedCornerShape(z.corner.dp)).background(rgb(t.background3)).blockTouches()) {
-        Box(Modifier.offset(z.titleInset.dp, z.titleTop.dp).size((z.width - 2 * z.titleInset).dp, z.titleHeight.dp), contentAlignment = Alignment.CenterStart) {
+    Box(Modifier.offset(left.dp, top.dp).size(wide.dp, z.height.dp).clip(RoundedCornerShape(z.corner.dp)).background(rgb(t.background3)).blockTouches()) {
+        Box(Modifier.offset(z.titleInset.dp, z.titleTop.dp).size((wide - 2 * z.titleInset).dp, z.titleHeight.dp), contentAlignment = Alignment.CenterStart) {
             Label(recordingTitle(), z.titleSize, rgb(t.foreground))
         }
-        val iw = z.width - 2 * z.stackSide
+        val iw = wide - 2 * z.stackSide
         val gap = ((z.height - z.stackTop - z.stackBottom - z.nameHeight - z.metersHeight - z.button) / 2f).coerceAtLeast(0f)
         val nameTop = z.stackTop
         Box(Modifier.offset(z.stackSide.dp, nameTop.dp).size(iw.dp, z.nameHeight.dp), contentAlignment = Alignment.Center) {
@@ -174,7 +176,7 @@ private fun RecordingSheet(s: Session, vm: CanvasViewModel, version: Int, w: Flo
         val buttonTop = metersTop + z.metersHeight + gap
         val red = Color(0xFFF46767).copy(alpha = if (view.buttonEnabled) 1f else 0.35f)
         Box(
-            Modifier.offset(((z.width - z.button) / 2f).dp, buttonTop.dp).size(z.button.dp).clip(CircleShape).background(red).clickable(enabled = view.buttonEnabled) {
+            Modifier.offset(((wide - z.button) / 2f).dp, buttonTop.dp).size(z.button.dp).clip(CircleShape).background(red).clickable(enabled = view.buttonEnabled) {
                 if (view.recording) s.recordingStop() else s.recordingStart()
                 vm.changed()
             },

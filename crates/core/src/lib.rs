@@ -131,10 +131,11 @@ pub use backup_api::BackupNotice;
 pub use blend_api::BlendPicker;
 pub use brush_api::{
     BrushAction, BrushEditorLayout, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView,
-    CollectionAction, CollectionView, Confirm, LibraryAdd, SharedFile, TextureImport, TextureInfo, brush_action_icon,
-    brush_action_label, brush_editor_layout, brush_list_reveal, brush_list_scroll, brush_sizes, collection_action_icon,
+    CollectionAction, CollectionView, Confirm, EDITOR_MEASURED_WIDTH, LibraryAdd, SharedFile, TextureGrid,
+    TextureImport, TextureInfo, brush_action_icon, brush_action_label, brush_editor_layout, brush_editor_rail_height,
+    brush_editor_rail_reveal, brush_list_reveal, brush_list_scroll, brush_sizes, collection_action_icon,
     collection_action_label, collection_list_reveal, collection_list_scroll, library_add_actions, library_add_icon,
-    library_add_label, texture_add_menu, texture_import_endings,
+    library_add_label, texture_add_menu, texture_grid, texture_import_endings,
 };
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
@@ -232,8 +233,8 @@ pub use shape_edit_api::{EditShapeButton, ShapeHandle, ShapeHandleLooks, shape_h
 pub use slider_preview::{SliderPreview, SliderPreviewLook, slider_preview_look, slider_preview_place};
 pub use sound::{RecordingStage, RecordingView, SoundOut, meter_colour};
 pub use sound_api::{
-    RecordingSizes, SoundAddItem, SoundSamples, SoundToDecode, recording_denied_text, recording_sizes, recording_title,
-    sound_add_label, sound_add_menu, sound_add_title, sound_silence_before,
+    RecordingSizes, SoundAddItem, SoundSamples, SoundToDecode, recording_denied_text, recording_sheet_width,
+    recording_sizes, recording_title, sound_add_label, sound_add_menu, sound_add_title, sound_silence_before,
 };
 pub use text_api::{TextLooks, text_looks, text_menu_icon, text_menu_label};
 pub use tool_api::{FillBlendMode, FillControl, FillOptions};

@@ -183,6 +183,13 @@ pub fn recording_sizes() -> RecordingSizes {
     }
 }
 
+/// The Audio Recording sheet's width on a screen `screen_width` wide: as measured, on a narrower
+/// one with 10 left at each side (its title, meters and button follow).
+#[uniffi::export]
+pub fn recording_sheet_width(screen_width: f32) -> f32 {
+    recording_sizes().width.min(screen_width - 20.0).max(0.0)
+}
+
 /// The alert when the microphone is refused: its title and message.
 #[uniffi::export]
 pub fn recording_denied_text() -> Vec<String> {
@@ -367,6 +374,14 @@ mod tests {
     fn tone() -> Vec<u8> {
         let samples = (0..48_000).map(|n| audio::to_i16(0.25 * (n as f32 * 0.05).sin())).collect();
         audio::wav::encode(&Pcm::new(48_000, 1, samples))
+    }
+
+    #[test]
+    fn the_recording_sheet_is_as_measured_and_never_wider_than_the_screen() {
+        assert_eq!(recording_sheet_width(1194.0), 612.0);
+        assert_eq!(recording_sheet_width(632.0), 612.0);
+        // a 360 dp phone upright: whole, the title's 330 or so inside it
+        assert_eq!(recording_sheet_width(500.0), 480.0);
     }
 
     #[test]

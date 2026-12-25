@@ -86,7 +86,8 @@ pub fn effect_menu_sizes() -> EffectMenuSizes {
 }
 
 /// The menu's card for `groups` groups of `rows` rows in all, its arrow's tip at `anchor_x`,
-/// `anchor_y` (see [`EFFECT_MENU_GAP`]), kept 10 inside the screen's `top` and `bottom`.
+/// `anchor_y` (see [`EFFECT_MENU_GAP`]), kept 10 inside the screen's `top` and `bottom` and its
+/// left edge: on a narrow screen it lies over the panel it belongs to.
 #[uniffi::export]
 pub fn effect_menu_card(
     anchor_x: f32,
@@ -100,7 +101,8 @@ pub fn effect_menu_card(
     let height =
         2.0 * MENU_PAD + rows as f32 * EFFECT_MENU_ROW + groups.saturating_sub(1) as f32 * (2.0 * MENU_GAP + 1.0);
     let y = (anchor_y - height / 2.0).min(bottom - height - 10.0).max(top + 10.0);
-    crate::alert::Bounds { x: anchor_x - EFFECT_MENU_GAP - EFFECT_MENU_WIDTH, y, width: EFFECT_MENU_WIDTH, height }
+    let x = (anchor_x - EFFECT_MENU_GAP - EFFECT_MENU_WIDTH).max(10.0);
+    crate::alert::Bounds { x, y, width: EFFECT_MENU_WIDTH, height }
 }
 
 impl Editor {

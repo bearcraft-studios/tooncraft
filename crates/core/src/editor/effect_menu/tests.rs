@@ -81,5 +81,8 @@ fn the_menu_opens_left_of_the_panel_centred_on_the_tapped_row() {
     assert_eq!((h.right(), h.y, h.height), (787.0, 139.0, 54.0));
     // kept on the screen
     assert_eq!(effect_menu_card(790.0, 60.0, 3, 6, 50.0, 744.0).y, 60.0);
+    // a 360 dp phone's panel starts at 156: the whole menu still on the screen, its width kept
+    let n = effect_menu_card(156.0, 205.0, 3, 5, 0.0, 889.0);
+    assert_eq!((n.x, n.width), (10.0, 230.0));
     assert_eq!(effect_action_icon(EffectAction::Delete), crate::icons::Icon::Trash);
 }
