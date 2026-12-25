@@ -71,6 +71,7 @@ private fun Fitted(text: String, size: Float, colour: Color, weight: FontWeight,
         val way = remember(text, style, room, density) {
             if (measurer.width(text, style) <= room) null else fitting(measurer, text, style, ways(), room, density)
         }
+        // (its box as wide as it is: aligned in it, a fraction of a pixel would move it)
         if (way == null) {
             Text(
                 text,
@@ -79,7 +80,6 @@ private fun Fitted(text: String, size: Float, colour: Color, weight: FontWeight,
                 fontSize = units(size),
                 fontFamily = Look.family,
                 fontWeight = weight,
-                textAlign = align,
                 maxLines = 1,
             )
         } else {

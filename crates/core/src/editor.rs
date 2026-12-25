@@ -6246,7 +6246,7 @@ impl Editor {
     }
 
     /// Drawing layer `id` as the canvas shows it at `frame`, under its effects and the rigs round it
-    /// (none when nothing changes it).
+    /// (its own pixels when nothing changes it).
     #[cfg(test)]
     pub(crate) fn layer_shown(&mut self, id: Id, frame: u32) -> Option<&Raster> {
         // (going to a frame, the same one too, ends a press)
@@ -6255,7 +6255,8 @@ impl Editor {
         }
         assert!(self.effects_shown(), "frame {frame}");
         self.render_frame();
-        self.effects.get(id)
+        let own = || self.project.drawing_layers().find(|l| l.id == id).map(|l| &l.pixels);
+        self.effects.get(id).or_else(own)
     }
 
     /// The memory the effects' pictures kept for frames out of sight hold, and their budget.
