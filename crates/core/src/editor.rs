@@ -1605,7 +1605,15 @@ impl Editor {
     /// Keeps `before` (how things were before the change just made) as an undo step: what its
     /// pictures cost beside the project now counted, and the oldest steps let go of while the
     /// history holds more than its budget (the newest always kept).
-    fn record_step(&mut self, name: Step, mut before: Snapshot) {
+    fn record_step(&mut self, name: Step, before: Snapshot) {
+        // whatever the step did (a row retimed by its grip, a drawing made by a stroke), the rows
+        // following others have their places as they are now, also once an undo comes back to them
+        self.settle_groups();
+        self.record_settled(name, before);
+    }
+
+    /// As [`Editor::record_step`], the groups settled already.
+    fn record_settled(&mut self, name: Step, mut before: Snapshot) {
         // a step of its own ends a slider's run of merged changes
         self.merging = None;
         if matches!(
@@ -1853,7 +1861,7 @@ impl Editor {
             // redone, the step brings back the rows and keys selected after it
             before.keys_other = Some(self.keys_now());
             let changed = self.symbols_changed(&before.project);
-            self.record_step(name, before);
+            self.record_settled(name, before);
             self.forget_changed_symbols(changed);
             self.merging = None;
             self.changed();
@@ -4714,6 +4722,7 @@ impl Editor {
         self.project = r.before.project.clone();
         if let Some(g) = r.group {
             self.retime_group_to(g, r.end, frames);
+            self.settle_groups();
             self.changed();
             return;
         }
@@ -4748,6 +4757,8 @@ impl Editor {
         if let (Some(start), 1) = (held_start, r.drawings.len()) {
             self.frame = start;
         }
+        // what follows these rows goes on doing so on the frames they have now
+        self.settle_groups();
         self.changed();
     }
 

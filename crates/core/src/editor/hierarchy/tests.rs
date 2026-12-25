@@ -642,3 +642,180 @@ fn a_group_of_layers_on_a_row_following_a_parent_is_boxed_where_it_shows() {
     drag(&mut e, (100.0, 50.0), (100.0, 70.0));
     assert_eq!(painted(&e), (400, [90, 60, 109, 79]));
 }
+
+/// What each row follows is as its rows are now: settled again, the scene is the same.
+fn assert_settled(e: &Editor, when: &str) {
+    let now = e.clip().unwrap();
+    let mut again = now.clone();
+    again.settle_groups();
+    for (a, b) in now.layers.iter().zip(&again.layers) {
+        assert_eq!(a.followed, b.followed, "{}, {when}", a.name);
+    }
+    assert!(*now == again, "{when}");
+}
+
+/// Where the middles of [`pair`]'s two squares show at the current frame, P's first.
+fn middles(e: &mut Editor) -> [Vec2; 2] {
+    [shown_at(e, 50, 50).unwrap(), shown_at(e, 110, 50).unwrap()]
+}
+
+#[test]
+fn rows_lengthened_by_their_grips_hold_the_pose_on_the_last_frame_and_a_drag_there_moves_one_part() {
+    let mut e = pair();
+    // P 20 right and turned: C swings round with it
+    let l = &mut e.clip_mut().unwrap().layers[1].drawings[0].layers[0];
+    l.transform.position.x += 20.0;
+    l.transform.rotation = 0.5;
+    e.clip_mut().unwrap().settle_groups();
+    e.go_to_frame(10);
+    let held = middles(&mut e);
+    assert!((held[1] - Vec2::new(110.0, 50.0)).length() > 25.0, "{held:?}");
+    // both drawings two frames longer, P's first
+    for row in [1, 0] {
+        e.select_layer(row);
+        e.go_to_frame(10);
+        assert!(e.retime_begin(true));
+        for by in [1, 2] {
+            e.retime_to(by);
+            assert_settled(&e, "while its end grip is dragged");
+        }
+        e.retime_end();
+        assert_settled(&e, "its end grip let go");
+    }
+    // the pose of frame 10 on the new frames too
+    for f in [11, 12] {
+        e.go_to_frame(f);
+        assert_eq!(middles(&mut e), held, "frame {f}");
+    }
+    // C dragged on the last frame, plain and in keyframe mode: C moves as far as the finger, P stays
+    e.select_layer(0);
+    e.tap_tool(Tool::Pointer);
+    e.set_transform_snapping(false);
+    for keyed in [false, true] {
+        e.set_keyframe_mode(keyed);
+        let [_, c] = held;
+        drag(&mut e, (c.x, c.y), (c.x + 10.0, c.y - 6.0));
+        let [p2, c2] = middles(&mut e);
+        assert_eq!(p2, held[0]);
+        assert!((c2 - c - Vec2::new(10.0, -6.0)).length() < 1e-3, "{c:?} → {c2:?}");
+        assert!(e.undo());
+        assert_eq!(middles(&mut e), held);
+        assert_settled(&e, "the drag undone");
+    }
+    // each step back and forth
+    for _ in 0..2 {
+        assert!(e.undo());
+        assert_settled(&e, "undone");
+    }
+    for _ in 0..2 {
+        assert!(e.redo());
+        assert_settled(&e, "redone");
+    }
+}
+
+#[test]
+fn a_parent_starting_later_by_its_grip_takes_its_child_along_on_the_same_frames() {
+    let mut e = pair();
+    e.set_keyframe_mode(true);
+    e.select_layer(1);
+    e.tap_tool(Tool::Pointer);
+    e.set_transform_snapping(false);
+    // P keyed 10 right on frame 1 and 50 right on frame 9
+    e.go_to_frame(1);
+    drag(&mut e, (50.0, 50.0), (60.0, 50.0));
+    e.go_to_frame(9);
+    drag(&mut e, (60.0, 50.0), (100.0, 50.0));
+    // its start two frames later: its keys come along, and C with them
+    e.go_to_frame(1);
+    assert!(e.retime_begin(false));
+    e.retime_to(2);
+    assert_settled(&e, "while its start grip is dragged");
+    e.retime_end();
+    assert_eq!(e.clip().unwrap().layers[1].drawings[0].start, 3);
+    for f in 3..=10 {
+        e.go_to_frame(f);
+        let [p, c] = middles(&mut e);
+        assert!((c - p - Vec2::new(60.0, 0.0)).length() < 1e-3, "frame {f}: P {p:?}, C {c:?}");
+    }
+    // the first frame, C dragged there: P stays, C goes with the finger
+    e.go_to_frame(3);
+    let [p, c] = middles(&mut e);
+    e.select_layer(0);
+    drag(&mut e, (c.x, c.y), (c.x, c.y + 12.0));
+    let [p2, c2] = middles(&mut e);
+    assert!(p2 == p && (c2 - c - Vec2::new(0.0, 12.0)).length() < 1e-3, "{c:?} → {c2:?}");
+}
+
+#[test]
+fn a_drawing_made_by_a_stroke_is_followed_as_the_others_are() {
+    let mut e = pair();
+    e.select_layer(1);
+    e.go_to_frame(14);
+    assert!(e.current_drawing().is_none());
+    e.tap_tool(Tool::Brush);
+    assert!(e.stroke_begin(Vec2::new(20.0, 20.0), 1.0));
+    e.stroke_to(Vec2::new(60.0, 20.0), 1.0);
+    e.stroke_end();
+    assert!(e.current_drawing().is_some());
+    assert_settled(&e, "painted on an empty frame");
+}
+
+#[test]
+fn a_group_of_rows_retimed_by_its_grips_takes_what_follows_a_row_in_it_along() {
+    use tooncraft_engine::groups::Group;
+    // G holding P; C, over it, follows P
+    let mut e = pair();
+    let mut g = e.project.new_row_group("G");
+    g.group = Some(Group { start: Some(1), end: Some(10), ..Group::default() });
+    let id = g.id;
+    let clip = e.clip_mut().unwrap();
+    clip.layers.insert(1, g);
+    clip.layers[2].depth = 1;
+    clip.settle_groups();
+    e.select_layer(1);
+    e.go_to_frame(2);
+    assert!(e.retime_drawing_begin(id, false));
+    e.retime_to(3);
+    assert_eq!(e.clip().unwrap().layers[2].drawings[0].start, 4);
+    assert_settled(&e, "while the group's start grip is dragged");
+    e.retime_end();
+    assert_settled(&e, "the group's start grip let go");
+}
+
+#[test]
+fn settling_a_large_rig_is_no_wait_when_a_stroke_lifts() {
+    use tooncraft_engine::easing::Easing;
+    use tooncraft_engine::keyframes::{FLOAT, KeyValue, ROTATION};
+    // 350 rows of two drawings, each of three layers with ten keys, each row following another (up
+    // to eight in a chain)
+    let mut p = Project::new("h", 200, 100, 24);
+    let rows: Vec<_> = (0..350)
+        .map(|k| {
+            let mut row = p.new_animation_layer(&format!("R{k}"));
+            row.drawings = [1, 11].map(|start| p.new_drawing(start, 10)).into();
+            for d in &mut row.drawings {
+                d.layers = (0..3).map(|_| p.new_drawing_layer("L")).collect();
+                for l in &mut d.layers {
+                    let turn = l.keyframes.channel_mut(ROTATION, FLOAT).unwrap();
+                    (0..10).for_each(|f| turn.set(f, KeyValue::Float(f as f32), &Easing::default()));
+                }
+            }
+            row
+        })
+        .collect();
+    let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
+    let clip = &mut p.scenes[0];
+    clip.layers = rows;
+    for (k, id) in ids.iter().enumerate() {
+        clip.hierarchy.add(*id, (k > 0).then(|| ids[(k - 1) / 2]), 0);
+    }
+    let took = (0..5).map(|_| {
+        let began = std::time::Instant::now();
+        clip.settle_groups();
+        began.elapsed()
+    });
+    let took = took.min().unwrap();
+    println!("350 rows settled in {:.1} ms", took.as_secs_f64() * 1e3);
+    assert_eq!(clip.layers[349].followed.as_ref().map(|f| f.links.len()), Some(8));
+    assert!(took < std::time::Duration::from_millis(60), "{took:?}");
+}
