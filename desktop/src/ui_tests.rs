@@ -1302,6 +1302,109 @@ fn a_pen_hovering_over_the_canvas_shows_the_brush_outline_until_it_touches_or_go
     assert!(session.brush_cursor().is_none());
 }
 
+/// A tablet's pen moving the mouse pointer (a Mac's, #121; WinTab's) hovers as one the system gives
+/// as a pen does: the brush outline follows it, until it touches or leaves its tablet.
+#[test]
+fn a_tablets_pen_moving_the_mouse_shows_the_brush_outline_until_it_touches_or_leaves() {
+    use crate::pen::mac::{Event, MacPen, Middle, Said, apply};
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    session.tap_tool(tooncraft_core::Tool::Brush);
+    session.settings_toggle(tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::HoverPreview }, true);
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    let mut pen = MacPen::NEW;
+    let mut says = |at: f64, said: Said| apply(pen.event(Event { at, middle: Middle::Other, said }, || false), None);
+    let point = |pressure| Said::Point { pressure, tilt: (0.0, 0.0), side: false };
+    let moved = |x: f32| egui::Event::PointerMoved(egui::pos2(x, 450.0));
+    says(1.0, point(0.0));
+    feed(&ctx, vec![moved(720.0)], |ui| ui::editor(ui, &session, &mut state));
+    let c = session.brush_cursor().expect("an outline while the pen hovers");
+    assert!((c.x - 720.0).abs() < 1.0 && (c.y - 450.0).abs() < 1.0, "{} {}", c.x, c.y);
+    // it leaves its tablet: gone at the next frame, though nothing moved
+    says(1.1, Said::Left);
+    frames(&ctx, (1440.0, 900.0), 1, |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_none());
+    // touching ends the hover, and lifted without moving it shows none
+    says(2.0, point(0.0));
+    feed(&ctx, vec![moved(730.0)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_some());
+    let button = |pressed| egui::Event::PointerButton {
+        pos: egui::pos2(730.0, 450.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    says(2.1, point(0.5));
+    feed(&ctx, vec![button(true)], |ui| ui::editor(ui, &session, &mut state));
+    says(2.2, point(0.0));
+    feed(&ctx, vec![button(false)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_none());
+    // the mouse moving is no pen
+    says(3.0, Said::Nothing);
+    feed(&ctx, vec![moved(740.0)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.brush_cursor().is_none());
+}
+
+/// The brush editor's scratch pad takes a pen's pressure (every stroke on it pressed fully): a light
+/// stroke lays less than a mouse's, a tablet's pen moving the mouse (a Mac's, #121) as well as one
+/// the system gives as a touch.
+#[test]
+fn the_brush_editors_scratch_pad_takes_a_pens_pressure() {
+    use crate::pen::mac::{Moves, apply};
+    let y = 500.0;
+    let ink = |pen: Option<f32>, touch: Option<f32>| {
+        let ctx = context();
+        let session = Session::new();
+        let mut state = UiState::default();
+        assert!(session.open_brush_editor());
+        frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+        apply(Moves::Mouse, None);
+        if let Some(pressure) = pen {
+            let pen = crate::pen::MousePen { pressure, eraser: false };
+            apply(Moves::Pen { pen, lean: None, flags: 0 }, None);
+        }
+        let button = |x: f32, pressed| egui::Event::PointerButton {
+            pos: egui::pos2(x, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut events = vec![egui::Event::PointerMoved(egui::pos2(900.0, y)), button(900.0, true)];
+        events.extend((1..20).map(|k| egui::Event::PointerMoved(egui::pos2(900.0 + 15.0 * k as f32, y))));
+        events.push(button(1185.0, false));
+        for e in events {
+            // a touch's events come before the pointer's egui makes of them, in the same frame
+            let touched = touch.map(|force| egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(9),
+                phase: egui::TouchPhase::Move,
+                pos: egui::pos2(900.0, y),
+                force: Some(force),
+            });
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0))),
+                time: Some(tick()),
+                events: touched.into_iter().chain([e]).collect(),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| ui::editor(ui, &session, &mut state)).textures_delta.clear();
+        }
+        apply(Moves::Mouse, None);
+        let picture = session.scratch_picture().expect("the pad's picture");
+        picture.pixels.as_chunks::<4>().0.iter().map(|p| u64::from(p[3])).sum::<u64>()
+    };
+    let mouse = ink(None, None);
+    assert!(mouse > 0, "the mouse drew");
+    for (name, light, full) in [
+        ("moving the mouse", ink(Some(0.2), None), ink(Some(1.0), None)),
+        ("as a touch", ink(None, Some(0.2)), ink(None, Some(1.0))),
+    ] {
+        assert_eq!(full, mouse, "{name}: pressing fully");
+        assert!(light > 0 && light * 10 < mouse * 8, "{name}: {light} of {mouse}");
+    }
+}
+
 #[test]
 fn remove_partial_vector_overlaps_asks_then_works_under_its_sheet_and_tells_when_done() {
     let ctx = context();

@@ -6,6 +6,10 @@
 //! hovers), with its lean beside them. Under X11 (XWayland too) winit gives a tablet's pen as the
 //! mouse, without pressure or lean.
 //!
+//! On a Mac winit gives a tablet's pen as the mouse too: its pressure, lean, eraser end and side
+//! buttons are read from the system's tablet events just before winit takes them (`mac`), for the
+//! mouse's samples to carry (see [`mouse_pen_at`]).
+//!
 //! On Windows the system's pointer messages are read as they reach the window (`system`): which
 //! pointers are pens, their pressure, lean and lifts. A tablet whose driver has Windows Ink off
 //! moves the mouse pointer instead: its pressure, eraser end, lean and buttons are read from the
@@ -20,7 +24,7 @@ use std::hash::Hash;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A tablet's pen moving the mouse pointer (WinTab, Windows Ink off): its pressure (0..1) and
+/// A tablet's pen moving the mouse pointer (WinTab, Windows Ink off; a Mac): its pressure (0..1) and
 /// whether its eraser end is the one on the tablet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MousePen {
@@ -30,16 +34,41 @@ pub struct MousePen {
     pub eraser: bool,
 }
 
-/// The pen moving the mouse pointer now, while a tablet's pen is what moves it, and its lean and
-/// barrel turn.
-static MOUSE_PEN: Mutex<Option<MousePen>> = Mutex::new(None);
-static MOUSE_LEAN: Mutex<Option<(f32, f32)>> = Mutex::new(None);
+/// The tablet's pen moving the mouse pointer.
+struct MouseReadings {
+    /// The pen as last read, while it is what moves the pointer.
+    pen: Option<MousePen>,
+    /// Its lean, if its tablet gives one.
+    lean: Option<(f32, f32)>,
+    /// Its latest readings, newest last: the mouse's moves come apart from them, and each takes the
+    /// reading made where it is, not the latest, which may be ahead of it or behind. They stay once
+    /// the pen left the tablet (see [`mouse_pen_left`]), until something else moves the pointer.
+    trail: VecDeque<Reading>,
+}
+
+impl MouseReadings {
+    const NONE: Self = MouseReadings { pen: None, lean: None, trail: VecDeque::new() };
+}
+
+#[cfg(not(test))]
+static MOUSE_READINGS: Mutex<MouseReadings> = Mutex::new(MouseReadings::NONE);
+#[cfg(test)]
+thread_local! {
+    /// (a test's own: the pen of one test made the mouse of the tests beside it a pen's)
+    static MOUSE_READINGS: Mutex<MouseReadings> = const { Mutex::new(MouseReadings::NONE) };
+}
+
+/// Does `what` with the readings of the pen moving the mouse pointer.
+fn with_mouse<R>(what: impl FnOnce(&mut MouseReadings) -> R) -> Option<R> {
+    #[cfg(not(test))]
+    return MOUSE_READINGS.lock().ok().map(|mut m| what(&mut m));
+    #[cfg(test)]
+    MOUSE_READINGS.with(|m| m.lock().ok().map(|mut m| what(&mut m)))
+}
+
+/// The barrel turn of the pen moving the mouse pointer.
 #[cfg_attr(not(windows), allow(dead_code))]
 static MOUSE_ROLL: Mutex<Option<f32>> = Mutex::new(None);
-
-/// The pen's latest readings, newest last: the mouse's moves come apart from them, and each takes
-/// the reading made where it is, not the latest, which may be ahead of it or behind.
-static MOUSE_PEN_TRAIL: Mutex<VecDeque<Reading>> = Mutex::new(VecDeque::new());
 
 /// A reading of the pen moving the mouse pointer: where it put the pointer (window pixels), and
 /// where the pen itself was, finer than the pointer's whole pixels, if its tablet says.
@@ -51,95 +80,101 @@ struct Reading {
 }
 
 /// How many readings the trail keeps: more than come in while a slow frame is drawn.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const TRAIL: usize = 64;
 
 /// The mouse pointer's id among the pointers whose flags are kept.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub const MOUSE: u64 = u64::MAX;
 
 /// A pen's flags: its barrel button held; its second barrel button (a flag of our own: Windows's
 /// pen flags have one barrel button).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const FLAG_BARREL: u32 = 0x1;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const FLAG_SECOND_BARREL: u32 = 0x100;
 
 /// Each pointer's last flags, and how many times a barrel button went down since the app last
 /// asked.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 static FLAGS: Mutex<Option<HashMap<u64, u32>>> = Mutex::new(None);
 static PRESSES: AtomicUsize = AtomicUsize::new(0);
 
 /// The tablet pen moving the mouse pointer, if one is (none: a mouse, or a system that gives the
 /// pen as a pen).
 pub fn mouse_pen() -> Option<MousePen> {
-    MOUSE_PEN.lock().ok().and_then(|p| *p)
+    with_mouse(|m| m.pen).flatten()
 }
 
 /// The tablet pen moving the mouse pointer, as it was read with the pointer at `at` (window
-/// pixels) if it was lately, else as last read; none while it isn't a pen that moves it.
+/// pixels) if it was lately, else as last read; none while it isn't a pen that moves it. A pen just
+/// gone from its tablet still made the moves and the lift that wait for the frame: they are its own,
+/// not a mouse's pressing fully (a blot at the stroke's end).
 pub fn mouse_pen_at(at: (f32, f32)) -> Option<MousePen> {
-    let latest = mouse_pen()?;
-    Some(reading_at(at).map_or(latest, |r| r.pen))
+    with_mouse(|m| {
+        let latest = m.pen.or_else(|| m.trail.back().map(|r| r.pen))?;
+        Some(reading_at(&m.trail, at).map_or(latest, |r| r.pen))
+    })
+    .flatten()
 }
 
 /// Where the tablet pen moving the mouse pointer was (window pixels, finer than the pointer's
 /// whole ones), as read with the pointer at `at` lately; none if it wasn't, or its tablet doesn't
 /// say.
 pub fn mouse_pen_fine_at(at: (f32, f32)) -> Option<(f32, f32)> {
-    mouse_pen()?;
-    reading_at(at)?.fine
+    with_mouse(|m| reading_at(&m.trail, at)?.fine).flatten()
 }
 
 /// The lean of the tablet pen moving the mouse pointer, if its tablet gives one.
 pub fn mouse_lean() -> Option<(f32, f32)> {
-    mouse_pen()?;
-    MOUSE_LEAN.lock().ok().and_then(|l| *l)
+    with_mouse(|m| m.lean).flatten()
 }
 
-/// The latest reading of the pen moving the mouse pointer made with the pointer at `at`.
-fn reading_at(at: (f32, f32)) -> Option<Reading> {
+/// The latest reading in `trail` made with the pointer at `at`.
+fn reading_at(trail: &VecDeque<Reading>, at: (f32, f32)) -> Option<Reading> {
     let near = |p: (f32, f32)| (p.0 - at.0).abs() < 1e-3 && (p.1 - at.1).abs() < 1e-3;
-    MOUSE_PEN_TRAIL.lock().ok()?.iter().rev().find(|r| near(r.pointer)).copied()
+    trail.iter().rev().find(|r| near(r.pointer)).copied()
 }
 
 /// The pen moving the mouse pointer was read with the pointer at `at`, itself at `fine` (window
 /// pixels, finer than whole ones) if its tablet says.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn keep_fine_mouse_pen_at(at: (f32, f32), pen: MousePen, fine: Option<(f32, f32)>) {
-    if let Ok(mut trail) = MOUSE_PEN_TRAIL.lock() {
-        if trail.len() >= TRAIL {
-            trail.pop_front();
+    with_mouse(|m| {
+        if m.trail.len() >= TRAIL {
+            m.trail.pop_front();
         }
-        trail.push_back(Reading { pointer: at, pen, fine });
-    }
+        m.trail.push_back(Reading { pointer: at, pen, fine });
+    });
 }
 
 /// What moves the mouse pointer now: a tablet's pen with its lean (none: its tablet doesn't say),
 /// or (none) something else.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn set_mouse_pen(pen: Option<(MousePen, Option<(f32, f32)>)>) {
-    if let Ok(mut p) = MOUSE_PEN.lock() {
-        *p = pen.map(|(p, _)| p);
-    }
-    // another pointer moving it: the pen's readings are past
-    if pen.is_none()
-        && let Ok(mut trail) = MOUSE_PEN_TRAIL.lock()
-    {
-        trail.clear();
-    }
-    if let Ok(mut lean) = MOUSE_LEAN.lock() {
-        *lean = pen.and_then(|(_, l)| l);
-    }
+    with_mouse(|m| {
+        m.pen = pen.map(|(p, _)| p);
+        m.lean = pen.and_then(|(_, l)| l);
+        // another pointer moving it: the pen's readings are past
+        if pen.is_none() {
+            m.trail.clear();
+        }
+    });
     if pen.is_none() {
         set_mouse_pen_roll(None);
     }
 }
 
+/// The tablet pen moving the mouse pointer left its tablet, and nothing else has moved the pointer
+/// yet: its last readings stay for its events not taken yet (see [`mouse_pen_at`]).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mouse_pen_left() {
+    with_mouse(|m| m.pen = None);
+}
+
 /// The barrel turn (radians clockwise) of the tablet pen moving the mouse pointer, if its tablet
 /// gives one.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn set_mouse_pen_roll(roll: Option<f32>) {
     if let Ok(mut r) = MOUSE_ROLL.lock() {
         *r = roll.filter(|_| mouse_pen().is_some());
@@ -147,7 +182,7 @@ fn set_mouse_pen_roll(roll: Option<f32>) {
 }
 
 /// Pointer `id`'s pen flags as they now are: a press of either barrel button counted.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn pen_flags(id: u64, flags: u32) {
     let Ok(mut all) = FLAGS.lock() else { return };
     let before = all.get_or_insert_with(Default::default).insert(id, flags).unwrap_or(0);
@@ -157,7 +192,8 @@ fn pen_flags(id: u64, flags: u32) {
     }
 }
 
-/// How many times a tablet pen's barrel buttons were pressed since the last call (WinTab's).
+/// How many times a tablet pen's barrel buttons were pressed since the last call (WinTab's, a
+/// Mac's).
 pub fn take_button_presses() -> usize {
     PRESSES.swap(0, Ordering::Relaxed)
 }
@@ -454,14 +490,20 @@ pub fn window_event(sample: &PenSample, scale: f64) -> Option<winit::event::Wind
 }
 
 /// Starts reading the pens on Wayland, and on Windows the system's pointer messages (which
-/// pointers are pens, their pressure, lean and lifts), `wake` waking the app for what they do (see
-/// [`take_samples`], [`take_lifted`]).
+/// pointers are pens, their pressure, lean and lifts), on a Mac its tablet events, `wake` waking
+/// the app for what they do (see [`take_samples`], [`take_lifted`]).
 pub fn watch(window: &winit::window::Window, wake: winit::event_loop::EventLoopProxy<()>) {
     #[cfg(target_os = "linux")]
     wayland::watch(window, wake);
     #[cfg(windows)]
     system::watch(window, wake);
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        // (the app's events, not one window's)
+        let _ = window;
+        mac::events::watch(wake);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let _ = (window, wake);
 }
 
@@ -573,6 +615,7 @@ pub fn set_cursor(icon: egui::CursorIcon) {
 }
 
 pub mod guard;
+pub(crate) mod mac;
 #[cfg(windows)]
 mod system;
 #[cfg(target_os = "linux")]
@@ -582,7 +625,7 @@ mod wayland;
 mod wintab;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The tests of what moves the mouse pointer, one at a time: it is the app's, not a test's.
@@ -613,6 +656,12 @@ mod tests {
         pen_flags(MOUSE, 0);
         pen_flags(MOUSE, FLAG_SECOND_BARREL);
         assert_eq!(take_button_presses(), 2);
+        // gone from its tablet: its moves and its lift still waiting for the frame are its own
+        mouse_pen_left();
+        assert_eq!(mouse_pen(), None);
+        assert_eq!(mouse_pen_at((10.0, 10.0)), Some(pen(0.2)));
+        assert_eq!(mouse_pen_at((50.0, 50.0)), Some(pen(0.6)), "as last read, not pressing fully");
+        assert_eq!(mouse_lean(), Some((0.3, 1.0)));
         // the mouse again: nothing of the pen
         set_mouse_pen(None);
         pen_flags(MOUSE, 0);

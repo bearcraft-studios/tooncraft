@@ -751,7 +751,8 @@ impl ApplicationHandler for App {
         // the computer, at the top of the log (the screen the window is on)
         tooncraft_core::applog::log_device(logfile::device_facts(&window));
         // a pen winit doesn't read (on Wayland), read by the app itself; on Windows the system's
-        // pointer messages and a tablet driver's WinTab (its record kept beside the projects)
+        // pointer messages and a tablet driver's WinTab (its record kept beside the projects), on a
+        // Mac its tablet events
         pen::set_record_folder(app_folder());
         pen::watch(&window, self.wake.clone());
         let library = ProjectLibrary::new(projects_folder().to_string_lossy().into_owned());
@@ -844,7 +845,8 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.left(event_loop);
-        // a tablet pen's barrel button pressed (read through WinTab): the Pen Button setting
+        // a tablet pen's barrel button pressed (read through WinTab, or a Mac's events): the Pen
+        // Button setting
         for _ in 0..pen::take_button_presses() {
             self.pen_button();
         }

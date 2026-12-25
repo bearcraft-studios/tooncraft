@@ -66,6 +66,20 @@ wgpu = { workspace = true, features = ["gles"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }
+# a tablet's pen, which winit gives as the mouse: its pressure, lean, eraser end and side buttons
+# from the system's tablet events (AppKit's, the releases rfd and wgpu already bring in)
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSEvent",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 
 [build-dependencies]
 winresource = "0.1"

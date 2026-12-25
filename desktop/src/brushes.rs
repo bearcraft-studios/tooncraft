@@ -27,6 +27,8 @@ pub struct BrushUi {
     pictures: HashMap<(String, u32), TextureHandle>,
     scratch: Option<(u64, TextureHandle)>,
     scratch_down: bool,
+    /// The scratch pad's stroke's pressure as its pen last gave it (none: a mouse's or a finger's).
+    scratch_pressure: Option<f32>,
     /// The library's brush column's scroll, and the collection and brush it was opened on (a new
     /// one scrolls to show the brush the tool holds).
     list_scroll: f32,
@@ -1159,17 +1161,23 @@ fn control_key(c: Control) -> u32 {
 /// The scratch pad: strokes with the brush as edited, in white.
 fn scratch_pad(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorView, pad: Rect, ppp: f32) {
     // the pad's picture stays within the largest texture side
+    let screen_ppp = ppp;
     let ppp = ppp.min(2048.0 / pad.width().max(pad.height()).max(1.0));
     let (w, h) = ((pad.width() * ppp).round().max(1.0) as u32, (pad.height() * ppp).round().max(1.0) as u32);
     session.scratch_resize(w, h);
     let response = ui.interact(pad, ui.scope_id().with("scratch pad"), Sense::click_and_drag());
     let local = |at: Pos2| ((at.x - pad.left()) * ppp, (at.y - pad.top()) * ppp);
     if view.textures.is_none() {
+        let pressed = pen_pressure(ui, screen_ppp);
+        if pressed.is_some() || !st.scratch_down {
+            st.scratch_pressure = pressed;
+        }
+        let pressure = st.scratch_pressure.unwrap_or(1.0);
         if (response.drag_started() || (response.clicked() && !st.scratch_down))
             && let Some(at) = response.interact_pointer_pos()
         {
             let (x, y) = local(at);
-            session.scratch_pointer(Phase::Down, x, y, 1.0);
+            session.scratch_pointer(Phase::Down, x, y, pressure);
             st.scratch_down = true;
         }
         if st.scratch_down
@@ -1177,12 +1185,12 @@ fn scratch_pad(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEdi
             && let Some(at) = response.interact_pointer_pos()
         {
             let (x, y) = local(at);
-            session.scratch_pointer(Phase::Move, x, y, 1.0);
+            session.scratch_pointer(Phase::Move, x, y, pressure);
         }
         if st.scratch_down && !ui.input(|i| i.pointer.primary_down()) {
             let at = ui.input(|i| i.pointer.latest_pos()).unwrap_or(pad.center());
             let (x, y) = local(at);
-            session.scratch_pointer(Phase::Up, x, y, 1.0);
+            session.scratch_pointer(Phase::Up, x, y, pressure);
             st.scratch_down = false;
         }
     }
@@ -1195,6 +1203,23 @@ fn scratch_pad(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEdi
     if let Some((_, t)) = &st.scratch {
         ui.painter().image(t.id(), pad, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
+}
+
+/// How hard a pen presses now (the least while it presses none): the one moving the mouse pointer,
+/// else the last touch of a pen's this frame; none for a mouse or a finger.
+fn pen_pressure(ui: &Ui, ppp: f32) -> Option<f32> {
+    let least = |p: f32| p.max(1.0 / 1024.0);
+    let mouse = ui.input(|i| i.pointer.latest_pos()).and_then(|at| crate::pen::mouse_pen_at((at.x * ppp, at.y * ppp)));
+    mouse.map(|m| least(m.pressure)).or_else(|| {
+        ui.input(|i| {
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::Touch { id, force: Some(f), .. } if crate::pen::touch_is_pen(id.0, true) => {
+                    Some(least(*f))
+                }
+                _ => None,
+            })
+        })
+    })
 }
 
 /// The textures sheet from the bottom: Shape | Grain, search, and a grid of pictures.

@@ -188,6 +188,8 @@ pub struct UiState {
     /// A pen hovering over the canvas: when it last moved there (egui's clock). The system says
     /// nothing when it leaves the hover range, so a hover not heard of for [`HOVER_LOST`] ends.
     hovered: Option<f64>,
+    /// That pen moves the mouse pointer (a tablet's: see `pen::mouse_pen`).
+    mouse_hovers: bool,
     /// A pen's lean by touch, where the system gives it: its tilt from upright and the way its top
     /// leans, clockwise from up (radians; 0 where only the tilt is known).
     pub pen_lean: std::collections::HashMap<u64, (f32, f32)>,
@@ -2101,6 +2103,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     let (tilt, towards) = state.pen_lean.get(&id.0).copied().unwrap_or_default();
                     session.pen_hover(x, y, 0.0, tilt, towards);
                     state.hovered = Some(frame_time);
+                    state.mouse_hovers = false;
                 } else if state.hovered.take().is_some() {
                     session.pen_hover_end();
                 }
@@ -2184,6 +2187,10 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     }
                     state.mouse_down = true;
                     state.mouse_at = (x, y);
+                    // (a tablet's pen touching ends its hover)
+                    if state.hovered.take().is_some() {
+                        session.pen_hover_end();
+                    }
                     session.pointer(mouse_event(Phase::Down, (x, y), now));
                 } else if !pressed && !state.space.lift(MOUSE_POINTER) && std::mem::take(&mut state.mouse_down) {
                     let (x, y) = px(pos);
@@ -2201,6 +2208,21 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                 state.mouse_at = (x, y);
                 if !skip {
                     session.pointer(mouse_event(Phase::Move, (x, y), now));
+                }
+            }
+            // a tablet's pen moving the mouse pointer over the canvas, its tip up: it hovers, as a pen
+            // the system gives as one does
+            egui::Event::PointerMoved(pos)
+                if !state.mouse_down && state.touches.is_empty() && crate::pen::mouse_pen().is_some() =>
+            {
+                if free(pos) && !popover_open {
+                    let (x, y) = px(pos);
+                    let (tilt, towards) = crate::pen::mouse_lean().unwrap_or(NO_LEAN);
+                    session.pen_hover(x, y, 0.0, tilt, towards);
+                    state.hovered = Some(frame_time);
+                    state.mouse_hovers = true;
+                } else if state.hovered.take().is_some() {
+                    session.pen_hover_end();
                 }
             }
             // the wheel over the canvas itself: not over a panel or menu on it (whose lists it scrolls)
@@ -2226,7 +2248,9 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     if std::mem::take(&mut state.mouse_releases) > seen_releases {
         lift(state);
     }
-    if state.hovered.is_some_and(|t| frame_time - t > HOVER_LOST) {
+    // (a tablet's pen moving the mouse pointer: over as it leaves its tablet)
+    let left = state.mouse_hovers && crate::pen::mouse_pen().is_none();
+    if state.hovered.is_some_and(|t| left || frame_time - t > HOVER_LOST) {
         state.hovered = None;
         session.pen_hover_end();
     }
@@ -2244,14 +2268,17 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     }
 }
 
+/// The lean of a tablet's pen moving the mouse whose tablet doesn't say it, as the core takes it.
+const NO_LEAN: (f32, f32) = (0.0, tooncraft_core::editor::NO_LEAN);
+
 /// The mouse's sample at window pixel `at` (`phase`, at `time`): a tablet's pen moving the mouse
-/// (read through WinTab, its driver's Windows Ink off) as a pen, with its pressure (the least while
+/// (read through WinTab, its driver's Windows Ink off, or from a Mac's tablet events) as a pen, with its pressure (the least while
 /// it presses none), lean and finer place; else the mouse.
-fn mouse_event(phase: Phase, at: (f32, f32), time: f64) -> PointerEvent {
+pub(crate) fn mouse_event(phase: Phase, at: (f32, f32), time: f64) -> PointerEvent {
     match crate::pen::mouse_pen_at(at) {
         Some(pen) => {
             let (x, y) = crate::pen::mouse_pen_fine_at(at).unwrap_or(at);
-            let (tilt, orientation) = crate::pen::mouse_lean().unwrap_or_default();
+            let (tilt, orientation) = crate::pen::mouse_lean().unwrap_or(NO_LEAN);
             let pressure = pen.pressure.max(1.0 / 1024.0);
             PointerEvent { id: 0, phase, kind: PointerKind::Pen, x, y, pressure, radius: 0.0, tilt, orientation, time }
         }
