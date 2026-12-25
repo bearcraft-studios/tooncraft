@@ -9,6 +9,7 @@ use crate::ui::theme;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2,
 };
+use tooncraft_core::pictures::{PanelPictures, PictureKey};
 use tooncraft_core::{
     BrushAction, BrushEditorView, CollectionAction, Control, EditorCard, EditorRow, EditorTab, LibraryAdd, Phase,
     RowKind, Session, TextureKind, Thumbnail,
@@ -22,7 +23,7 @@ use crate::ui::{bold, c, medium, semibold};
 /// pointers held.
 #[derive(Default)]
 pub struct BrushUi {
-    previews: HashMap<(u32, u32), (u64, TextureHandle)>,
+    pub(crate) previews: crate::panel_thumbs::PanelThumbs,
     pictures: HashMap<(String, u32), TextureHandle>,
     scratch: Option<(u64, TextureHandle)>,
     scratch_down: bool,
@@ -366,6 +367,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
     let most = tooncraft_core::brush_list_scroll(count, visible, f32::MAX);
     st.list_scroll = crate::scroll::list(ScrollList::Brushes, cells_clip, most, st.over_column(ui, cells_clip))
         .show(ui, st.list_scroll);
+    st.previews.take(ui, session, PanelPictures::Brushes);
     for (i, b) in view.brushes.iter().enumerate() {
         let cell = Rect::from_min_size(
             pos2(left + s.brush_cell_x, list_top + i as f32 * s.brush_cell_height - st.list_scroll),
@@ -378,17 +380,10 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
         if on {
             pc.rect_filled(cell.shrink2(vec2(0.0, 0.25)), 8, c(theme().chosen));
         }
-        let key = (view.shown, i as u32);
-        let fresh = st.previews.get(&key).is_some_and(|(v, _)| *v == b.version);
-        if !fresh {
-            let ppp = ui.ctx().pixels_per_point();
-            let (w, h) = ((cell.width() * ppp).round() as u32, (cell.height() * ppp).round() as u32);
-            if let Some(t) = session.brush_preview(view.shown, i as u32, w, h) {
-                let handle = texture(ui, &format!("brush preview {key:?}"), &t);
-                st.previews.insert(key, (b.version, handle));
-            }
-        }
-        if let Some((_, t)) = st.previews.get(&key) {
+        let ppp = ui.ctx().pixels_per_point();
+        let (width, height) = ((s.brush_cell_width * ppp).round() as u32, (s.brush_cell_height * ppp).round() as u32);
+        let key = PictureKey::Brush { collection: view.shown, index: i as u32, width, height };
+        if let Some(t) = st.previews.picture(b.version, key, b.version) {
             pc.image(t.id(), cell, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), c(theme().ink));
         }
         let name_font = medium(s.brush_name_size);
@@ -444,6 +439,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             }
         }
     }
+    st.previews.ask(ui, session, PanelPictures::Brushes);
     p.rect_filled(edit, 8, c(theme().row_selected));
     text(&p, edit.center(), Align2::CENTER_CENTER, "Edit Brush", regular(s.edit_button_size), theme().chosen_text);
     let mut open = area(edit, "edit brush").clicked() && session.open_brush_editor();

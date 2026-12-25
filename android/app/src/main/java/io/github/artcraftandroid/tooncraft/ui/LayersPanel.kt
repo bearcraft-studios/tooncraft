@@ -1,6 +1,5 @@
 package io.github.artcraftandroid.tooncraft.ui
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,10 +34,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.IntOffset
@@ -53,6 +50,8 @@ import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.LayerAction
 import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.PanelMenuKind
+import io.github.artcraftandroid.tooncraft.core.PanelPictures
+import io.github.artcraftandroid.tooncraft.core.PictureKey
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.badgeColours
 import io.github.artcraftandroid.tooncraft.core.editorSides
@@ -61,20 +60,6 @@ import io.github.artcraftandroid.tooncraft.core.layerActionLabel
 import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.panelMenu
 import io.github.artcraftandroid.tooncraft.core.rowMarkers
-import java.nio.ByteBuffer
-
-/** The layers' thumbnails as bitmaps, made again only when a layer changes. */
-private class LayerThumbs {
-    private val kept = HashMap<ULong, Pair<ULong, ImageBitmap>>()
-
-    fun get(s: Session, index: Int, layer: DrawingLayerInfo, side: Int): ImageBitmap? {
-        kept[layer.id]?.let { (version, image) -> if (version == layer.version) return image }
-        val t = s.drawingLayerThumbnail(index.toUInt(), side.toUInt(), side.toUInt()) ?: return null
-        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
-        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
-        return bitmap.asImageBitmap().also { kept[layer.id] = layer.version to it }
-    }
-}
 
 /**
  * The Layers panel: the current drawing's layers, docked beside the right bar from [top] to
@@ -88,7 +73,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
     val layers = remember(vm.version) { s.drawingLayers() }
     val deepest = layers.maxOfOrNull { it.depth } ?: 0u
     val indentOf = { layer: DrawingLayerInfo -> listIndent(layer.depth, deepest, z.panelWidth) }
-    val thumbs = remember { LayerThumbs() }
+    val thumbs = rememberLayerThumbs(s, PanelPictures.LAYERS)
     var addMenu by remember { mutableStateOf<Float?>(null) }
     // a layer's menu and the layer being renamed, by its id: another drawing's come to its place as it
     // plays is neither
@@ -251,7 +236,7 @@ private fun LayerRow(
     vm: CanvasViewModel,
     layer: DrawingLayerInfo,
     indent: Float,
-    thumbs: LayerThumbs,
+    thumbs: PanelThumbs,
     live: Boolean,
     renaming: Pair<ULong, String>?,
     onRenamed: () -> Unit,
@@ -281,7 +266,8 @@ private fun LayerRow(
     At(z.layerThumbX + shift, z.layerThumbY, z.layerThumb, z.layerThumb) {
         Canvas(Modifier.fillMaxSize().clip(RoundedCornerShape(z.thumbRadius.dp))) {
             checkerIn(0f, 0f, size.width, size.height)
-            thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
+            val side = size.width.toInt().coerceAtLeast(1).toUInt()
+            thumbs.picture(layer.id, PictureKey.Layer(layer.id, side, side), layer.version, side)?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
         }
     }
     // the type badge: its kind's glyph (the core's) on a disc tinted over the row; none on a layer

@@ -163,8 +163,8 @@ pub struct UiState {
     pub renaming: Option<(usize, String)>,
     /// How far the Layers panel's rows are scrolled (once they don't all fit).
     pub layers_scroll: f32,
-    /// The layers' thumbnails: by layer, the version made, and the texture.
-    pub layer_thumbs: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
+    /// The layers' thumbnails (the Layers panel's and the Bone Bindings page's), by layer.
+    pub layer_thumbs: crate::panel_thumbs::PanelThumbs,
     /// The pictures along drawings' and groups of rows' cells, made away from this thread (see
     /// [`crate::timeline::Pictures`]).
     pub thumbs: crate::timeline::Pictures,

@@ -5176,7 +5176,8 @@ impl Editor {
         vec![kind, "Animation Layer".to_owned()]
     }
 
-    /// Changes whenever layer `i`'s thumbnail would: a group's whenever any layer in it changes.
+    /// Changes whenever layer `i`'s thumbnail would: a group's whenever any layer in it changes,
+    /// another's with its own picture alone (moving it makes none again).
     fn layer_thumbnail_version(&self, d: &Drawing, i: usize) -> u64 {
         match d.layers.get(i) {
             Some(l) if l.is_group() => {
@@ -5184,7 +5185,7 @@ impl Editor {
                 let inside = Drawing { layers: d.layers.get(i..end).unwrap_or_default().to_vec(), ..d.clone() };
                 tooncraft_engine::thumbnail::version(&inside)
             }
-            Some(l) => tooncraft_engine::thumbnail::layer_version(l),
+            Some(l) => tooncraft_engine::thumbnail::picture_version(l),
             None => 0,
         }
     }
@@ -5193,6 +5194,14 @@ impl Editor {
     /// together.
     pub fn drawing_layer_thumbnail(&self, index: usize, width: u32, height: u32) -> Option<Vec<u8>> {
         layer_thumbnail(self.current_drawing()?, index, width, height)
+    }
+
+    /// What layer `i` of `d`'s thumbnail is made from (the layer with what it holds, alone in its
+    /// drawing: the first of them), and its version now.
+    pub(crate) fn layer_thumbnail_source(&self, d: &Drawing, i: usize) -> Option<(Drawing, u64)> {
+        let end = if d.layers.get(i)?.is_group() { tooncraft_engine::groups::block_end(&d.layers, i) } else { i + 1 };
+        let layers = d.layers.get(i..end)?.to_vec();
+        Some((Drawing { layers, ..d.clone() }, self.layer_thumbnail_version(d, i)))
     }
 }
 

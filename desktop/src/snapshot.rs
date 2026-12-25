@@ -588,6 +588,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         textures.append(ctx.run_ui(f, &mut frame).textures_delta);
     }
     textures.append(ctx.run_ui(input(), &mut frame).textures_delta);
+    // (the layers' thumbnails and the brushes' previews are made on a thread of the core's)
+    let coming = || {
+        use tooncraft_core::pictures::PanelPictures as P;
+        [P::Layers, P::BoundLayers, P::Brushes].into_iter().any(|p| session.panel_pictures_pending(p))
+    };
+    let started = std::time::Instant::now();
+    while coming() && started.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        textures.append(ctx.run_ui(input(), &mut frame).textures_delta);
+    }
     let mut output = ctx.run_ui(input(), &mut frame);
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)

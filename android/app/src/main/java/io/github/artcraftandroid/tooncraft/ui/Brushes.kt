@@ -65,6 +65,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +92,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
@@ -102,7 +104,9 @@ import io.github.artcraftandroid.tooncraft.core.EditorTab
 import io.github.artcraftandroid.tooncraft.core.BrushEditorLayout
 import io.github.artcraftandroid.tooncraft.core.brushEditorLayout
 import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.PanelPictures
 import io.github.artcraftandroid.tooncraft.core.Phase
+import io.github.artcraftandroid.tooncraft.core.PictureKey
 import io.github.artcraftandroid.tooncraft.core.RowKind
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.TextureKind
@@ -112,6 +116,7 @@ import io.github.artcraftandroid.tooncraft.core.editorTabIcon
 import io.github.artcraftandroid.tooncraft.core.editorTabLabel
 import java.io.File
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 /** The brush library's and the brush editor's colours, the theme's. */
 private object BrushColours {
@@ -148,7 +153,8 @@ private fun Thumbnail.image(): ImageBitmap {
 
 /** Pictures made from the core's, kept until what they show changes. */
 private object BrushPictures {
-    val previews = HashMap<Pair<UInt, UInt>, Pair<ULong, ImageBitmap>>()
+    /** The library's previews (some half a megabyte each on a sharp screen), kept while the app runs. */
+    val previews = PanelThumbs(PanelPictures.BRUSHES, most = 96)
     val textures = HashMap<Pair<String, Int>, ImageBitmap>()
 
     fun texture(s: Session, id: String, px: Int): ImageBitmap? =
@@ -284,6 +290,8 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
             }
         }
     }
+    // the previews the core makes away from this thread, as the cells ask for them
+    LaunchedEffect(s) { BrushPictures.previews.run(s) }
     // the brush column scrolls when the collection is longer than it; a collection shown anew opens
     // on the brush the tool holds
     val listScroll = rememberScrollState()
@@ -304,10 +312,13 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
                 val y = i * Z.brushCellHeight
                 val x = 0f
                 val on = view.selected == i.toUInt()
-                val key = view.shown to i.toUInt()
-                val kept = BrushPictures.previews[key]?.takeIf { it.first == b.version }?.second
-                val preview = kept ?: s.brushPreview(view.shown, i.toUInt(), (Z.brushCellWidth * density).toInt().toUInt(), (Z.brushCellHeight * density).toInt().toUInt())
-                    ?.image()?.also { BrushPictures.previews[key] = b.version to it }
+                // whether any of it is in sight: only those cells' previews are asked for
+                val inSight by remember(i, columnHeight, density) {
+                    derivedStateOf {
+                        val from = y * density - listScroll.value
+                        from < columnHeight * density && from + Z.brushCellHeight * density > 0f
+                    }
+                }
                 Box(
                     Modifier.offset(x.dp, y.dp).size(Z.brushCellWidth.dp, Z.brushCellHeight.dp)
                         .background(if (on) BrushColours.selectedCell else Color.Transparent, RoundedCornerShape(8.dp))
@@ -325,8 +336,17 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
                         },
                 ) {
                     // drawn in white; in the theme's ink
-                    if (preview != null) {
-                        Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = ColorFilter.tint(rgb(t.ink), androidx.compose.ui.graphics.BlendMode.Modulate))
+                    Canvas(Modifier.fillMaxSize()) {
+                        if (!inSight) return@Canvas
+                        val (pw, ph) = (Z.brushCellWidth * density).toInt().toUInt() to (Z.brushCellHeight * density).toInt().toUInt()
+                        val key = PictureKey.Brush(view.shown, i.toUInt(), pw, ph)
+                        BrushPictures.previews.picture(b.version, key, b.version, pw)?.let {
+                            drawImage(
+                                it,
+                                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                                colorFilter = ColorFilter.tint(rgb(t.ink), androidx.compose.ui.graphics.BlendMode.Modulate),
+                            )
+                        }
                     }
                 }
                 val renaming = renamingBrush?.takeIf { it.first == view.shown && it.second == i.toUInt() }

@@ -41,6 +41,7 @@ mod markers;
 mod media;
 mod menu_guard;
 mod mesh;
+mod panel_thumbs;
 mod paths;
 mod pen;
 #[cfg(test)]

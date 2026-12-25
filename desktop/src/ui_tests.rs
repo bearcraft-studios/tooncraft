@@ -2087,6 +2087,63 @@ fn the_wheel_over_a_brush_cell_scrolls_the_brushes_column() {
     assert!(place(&mut state, &names[names.len() - 1]).is_some(), "scrolled to the last");
 }
 
+/// The brush library and the Layers panel open with their pictures' places empty and draw again as
+/// the core makes them: no frame waits for one (opening the library drew every preview in sight
+/// first), and a layer painted on shows the picture it had until its new one is there.
+#[test]
+fn the_brush_library_and_the_layers_panel_open_before_their_pictures_are_made() {
+    use tooncraft_core::pictures::{PanelPictures, PictureKey};
+    let screen = (1440.0, 900.0);
+    let ctx = context();
+    ctx.set_pixels_per_point(2.5);
+    let session = Session::new();
+    let mut state = UiState::default();
+    session.open_brush_library();
+    frames(&ctx, screen, 4, |ui| ui::editor(ui, &session, &mut state));
+    let view = session.brush_library();
+    let sizes = tooncraft_core::brush_sizes();
+    let (w, h) = ((sizes.brush_cell_width * 2.5).round() as u32, (sizes.brush_cell_height * 2.5).round() as u32);
+    // (each drawn once first, so that neither way reads their shapes from the app's files)
+    for _ in 0..2 {
+        (0..view.brushes.len()).for_each(|i| drop(session.brush_preview(view.shown, i as u32, w, h)));
+    }
+    let pending = |panel| session.panel_pictures_pending(panel);
+    state.popover = Some(Popover::Brushes);
+    state.popover_anchor = egui::pos2(25.0, 200.0);
+    let started = std::time::Instant::now();
+    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    let opened = started.elapsed();
+    assert_eq!(state.brushes.previews.len(), 0, "their places empty");
+    let started = std::time::Instant::now();
+    while pending(PanelPictures::Brushes) && started.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    }
+    let shown = state.brushes.previews.len();
+    assert!(shown > 3 && shown <= view.brushes.len(), "{shown} of {} previews came", view.brushes.len());
+    let started = std::time::Instant::now();
+    (0..shown).for_each(|i| drop(session.brush_preview(view.shown, i as u32, w, h)));
+    let drawn = started.elapsed();
+    println!("the library's first frame took {opened:?}; its {shown} previews in sight take {drawn:?} to draw");
+    assert!(opened < drawn, "{opened:?} {drawn:?}");
+    // the Layers panel: three layers, then one painted on
+    state.popover = None;
+    session.add_drawing_layer();
+    session.add_drawing_layer();
+    state.layers_open = true;
+    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.layer_thumbs.len(), 0);
+    let started = std::time::Instant::now();
+    while pending(PanelPictures::Layers) && started.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    }
+    let layers = session.drawing_layers();
+    assert_eq!(state.layer_thumbs.len(), layers.len());
+    let key = PictureKey::Layer { layer: layers[0].id, width: 100, height: 100 };
+    assert!(state.layer_thumbs.picture(layers[0].id, key, layers[0].version + 1).is_some(), "the one it had");
+}
+
 /// More brush collections than fit the Brushes popover (#105): they ran on past its bottom, behind
 /// Edit Brush and over the timeline below. They keep between its header and Edit Brush in every
 /// window, the one shown in sight, and the wheel or a drag takes them from end to end, each taking

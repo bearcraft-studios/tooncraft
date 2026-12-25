@@ -9,7 +9,9 @@ use std::hash::{Hash, Hasher};
 use crate::geom::Affine;
 use crate::groups;
 use crate::layered::{Layered, colour_over, drawing_items};
+use crate::nested::Nested;
 use crate::project::{Clip, Drawing, DrawingLayer, Id, Project};
+use crate::raster::Raster;
 use crate::transform::back_map;
 
 /// Where a layer shows on its drawing's first frame.
@@ -49,6 +51,35 @@ pub fn layer_version(layer: &DrawingLayer) -> u64 {
     h.finish()
 }
 
+/// Changes whenever layer `layer`'s own picture (see [`render_layer`]) does: with its pixels and the
+/// frame its symbol shows, and with nothing that only places it or lays it over the others (its
+/// transform, opacity, eye, masking and keys), so moving a layer makes no thumbnail again.
+pub fn picture_version(layer: &DrawingLayer) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let p = &layer.pixels;
+    (layer.id, layer.is_group(), p.width(), p.height(), p.stamp(), p.is_undrawn()).hash(&mut h);
+    crate::nested::of(layer).map(|n| n.key).hash(&mut h);
+    layer.symbol.as_ref().and_then(|u| u.framed).hash(&mut h);
+    h.finish()
+}
+
+/// A layer ready to look many points up in: the pictures it reads with their tiles taken once (a
+/// symbol's frame of many packed pictures otherwise finds them again at each point).
+struct Look {
+    pixels: Raster,
+    nested: Option<Nested>,
+    back: Option<Affine>,
+    opacity: f32,
+    mode: crate::brush::BlendMode,
+}
+
+impl Look {
+    fn of(l: &DrawingLayer, back: Option<Affine>, opacity: f32) -> Look {
+        let (pixels, nested) = crate::nested::for_lookups(&l.pixels, crate::nested::of(l));
+        Look { pixels, nested, back, opacity, mode: l.blend.mode() }
+    }
+}
+
 /// What the drawing's layers show laid together (a group's thumbnail: what it holds, as if alone),
 /// each where it lies on its first frame: the box round it cropped and fitted whole into `width` ×
 /// `height` pixels (at least one each way), centred, clear round it; masks and blend modes laid as
@@ -59,32 +90,30 @@ pub fn render(drawing: &Drawing, width: u32, height: u32) -> Vec<u8> {
     });
     let mut bounds = None;
     take_in_layers(&mut bounds, drawing, 0, first_frame_map);
-    render_items(&items, bounds, width, height)
+    let looks: Vec<Layered<Look>> = items
+        .iter()
+        .map(|i| i.map(&mut |&(l, back): &(&DrawingLayer, Option<Affine>)| Look::of(l, back, l.opacity)))
+        .collect();
+    render_items(&looks, bounds, width, height)
 }
 
 /// One layer's picture, whether it shows or not, unmasked, in its own space (its transform left
 /// out): the box round what it holds cropped and fitted whole into `width` × `height`, centred,
 /// clear round it, wherever it lies on the canvas (the Layers panel's thumbnail).
 pub fn render_layer(layer: &DrawingLayer, width: u32, height: u32) -> Vec<u8> {
-    let whole = DrawingLayer { opacity: 1.0, ..layer.clone() };
-    let b = crate::nested::shown_bounds(&whole);
+    let b = crate::nested::shown_bounds(layer);
     let bounds = (!b.is_empty()).then_some([b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32]);
-    render_items(&[Layered::One((&whole, None))], bounds, width, height)
+    render_items(&[Layered::One(Look::of(layer, None, 1.0))], bounds, width, height)
 }
 
-/// `items` (layers and where they show, bottom first) composited, the box `bounds` (canvas units)
-/// fitted whole into `width` × `height` pixels; clear without one.
-fn render_items(
-    items: &[Layered<(&DrawingLayer, Option<Affine>)>],
-    bounds: Option<[f32; 4]>,
-    width: u32,
-    height: u32,
-) -> Vec<u8> {
+/// `items` (bottom first) composited, the box `bounds` (canvas units) fitted whole into `width` ×
+/// `height` pixels; clear without one.
+fn render_items(items: &[Layered<Look>], bounds: Option<[f32; 4]>, width: u32, height: u32) -> Vec<u8> {
     let bounds = bounds.filter(|[x0, y0, x1, y1]| !items.is_empty() && x1 > x0 && y1 > y0);
     covering(bounds.map(|b| fitting(b, width, height)), width, height, |cx, cy| {
-        colour_over([0.0; 4], items, &|&(l, back): &(&DrawingLayer, Option<Affine>)| {
-            let c = crate::nested::colour_under(&l.pixels, crate::nested::of(l), back, cx, cy);
-            (c.map(|v| v * l.opacity), l.blend.mode())
+        colour_over([0.0; 4], items, &|l: &Look| {
+            let c = crate::nested::colour_under(&l.pixels, l.nested.as_ref(), l.back, cx, cy);
+            (c.map(|v| v * l.opacity), l.mode)
         })
     })
 }
@@ -405,6 +434,70 @@ mod tests {
         turn.set(24, KeyValue::Float(30.0), &Easing::default());
         assert_eq!(held_from(&d), 24);
         assert_ne!(drawing_picture(&d, 12), drawing_picture(&d, 0));
+    }
+
+    /// A symbol layer whose frame lays many packed pictures (a rig's parts, as a project's file holds
+    /// them) has the thumbnail it had when each point found every picture's tiles again, sooner.
+    #[test]
+    fn a_rigs_thumbnail_is_the_same_looked_up_through_pictures_taken_once() {
+        use crate::raster::PackedSource;
+        use crate::texture::{Texture, encode};
+        use std::sync::Arc;
+        let mut p = Project::new("t", 1920, 1080, 24);
+        let mut inner = p.new_animation_layer("Parts");
+        let mut d = p.new_drawing(1, 1);
+        d.layers = (0..24u32)
+            .map(|k| {
+                let mut l = p.new_drawing_layer(&format!("part {k}"));
+                let (w, h) = (400u32, 300u32);
+                let pixels =
+                    (0..w * h).flat_map(|i| [(i % 200) as u8, (k * 9) as u8, 40, 200 + (k % 50) as u8]).collect();
+                let bytes = encode(&Texture { width: w as u16, height: h as u16, pixels }).unwrap();
+                let source = PackedSource { bytes: Arc::new(bytes), at: (60 * k as i32, 30 * k as i32), area: (w, h) };
+                l.pixels = Raster::packed(1920, 1080, source);
+                l
+            })
+            .collect();
+        inner.drawings = vec![d];
+        let clip = p.new_symbol("Rig", (1920, 1080), 24, vec![inner]);
+        let l = p.new_symbol_layer("Rig", clip, crate::geom::Vec2::new(960.0, 540.0));
+        p.scenes[0].layers[0].drawings[0].layers = vec![l];
+        p.show_symbols(0, None, 1, &mut crate::symbol::SymbolPictures::default().with_gpu(true));
+        let l = p.scenes[0].layers[0].drawings[0].layers[0].clone();
+        assert!(l.pixels.is_undrawn() && crate::nested::of(&l).is_some(), "laid out, not drawn");
+        let started = std::time::Instant::now();
+        let now = render_layer(&l, 100, 100);
+        let took = started.elapsed();
+        // as it was: each point looked up in the layer's own pictures
+        let started = std::time::Instant::now();
+        let b = crate::nested::shown_bounds(&l);
+        let b = fitting([b.x0, b.y0, b.x1, b.y1].map(|v| v as f32), 100, 100);
+        let before = covering(Some(b), 100, 100, |x, y| {
+            colour_over([0.0; 4], &[Layered::One(&l)], &|l: &&DrawingLayer| {
+                (crate::nested::colour_under(&l.pixels, crate::nested::of(l), None, x, y), l.blend.mode())
+            })
+        });
+        println!("a rig of 24 packed parts at 100 px: {took:?}, each point finding its tiles {:?}", started.elapsed());
+        assert!(now.iter().any(|v| *v > 0));
+        assert!(now == before, "the same picture");
+    }
+
+    /// A layer's own picture changes with its pixels, not with where or how it is laid.
+    #[test]
+    fn a_layers_picture_version_follows_its_pixels_alone() {
+        let mut p = Project::new("t", 200, 100, 24);
+        let mut l = p.new_drawing(1, 1).layers[0].clone();
+        l.pixels.paste(20, 20, 40, 30, &[9, 9, 9, 255].repeat(40 * 30));
+        let (was, laid, shown) = (picture_version(&l), layer_version(&l), render_layer(&l, 40, 40));
+        l.visible = false;
+        l.opacity = 0.4;
+        l.masking.clipped = true;
+        l.transform.position = crate::geom::Vec2::new(31.0, -8.0);
+        assert_ne!(layer_version(&l), laid);
+        assert_eq!((picture_version(&l), render_layer(&l, 40, 40)), (was, shown.clone()));
+        l.pixels.paste(20, 20, 20, 30, &[200, 9, 9, 255].repeat(20 * 30));
+        assert_ne!(picture_version(&l), was);
+        assert_ne!(render_layer(&l, 40, 40), shown);
     }
 
     #[test]

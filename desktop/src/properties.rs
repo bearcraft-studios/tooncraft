@@ -6,6 +6,7 @@ use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::chrome;
 use tooncraft_core::chrome::cards as k;
+use tooncraft_core::pictures::{PanelPictures, PictureKey};
 use tooncraft_core::{RowAction, Session};
 
 use crate::scroll::ScrollList;
@@ -586,6 +587,8 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
     let p = p.with_clip_rect(list.intersect(p.clip_rect()));
     let mut y = list.top() - state.bone_bindings_scroll;
     let deepest = page.rows.iter().map(|r| r.depth).max().unwrap_or(0);
+    let side = (chrome::LAYER_THUMB * ui.ctx().pixels_per_point()).round() as u32;
+    state.layer_thumbs.take(ui, session, PanelPictures::BoundLayers);
     for r in &page.rows {
         let row = Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), chrome::PANEL_ROW));
         y += chrome::PANEL_ROW;
@@ -617,7 +620,8 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
                     vec2(chrome::LAYER_THUMB, chrome::LAYER_THUMB),
                 );
                 crate::timeline::checker(ui, state, &p, thumb, chrome::THUMB_RADIUS);
-                if let Some(t) = binding_thumbnail(ui, session, state, r.id, version) {
+                let key = PictureKey::BoundLayer { layer: r.id, width: side, height: side };
+                if let Some(t) = state.layer_thumbs.picture(r.id, key, version) {
                     crate::timeline::rounded_picture(&p, thumb, &t, chrome::THUMB_RADIUS);
                 }
                 inner.left() + chrome::LAYER_NAME_X + shift
@@ -643,27 +647,7 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
             }
         }
     }
-}
-
-/// A Bone Bindings page layer's thumbnail as a texture, made again only when the layer changed.
-fn binding_thumbnail(
-    ui: &Ui,
-    session: &Session,
-    state: &mut UiState,
-    id: u64,
-    version: u64,
-) -> Option<egui::TextureHandle> {
-    if let Some((v, texture)) = state.layer_thumbs.get(&id)
-        && *v == version
-    {
-        return Some(texture.clone());
-    }
-    let side = (chrome::LAYER_THUMB * ui.ctx().pixels_per_point()).round() as u32;
-    let t = session.bone_binding_thumbnail(id, side, side)?;
-    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
-    let texture = ui.ctx().load_texture(format!("layer {id}"), image, egui::TextureOptions::LINEAR);
-    state.layer_thumbs.insert(id, (version, texture.clone()));
-    Some(texture)
+    state.layer_thumbs.ask(ui, session, PanelPictures::BoundLayers);
 }
 
 /// A row of the Bone Hierarchy page in `row`, its ground starting `indent` in.

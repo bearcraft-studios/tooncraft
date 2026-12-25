@@ -698,7 +698,7 @@ fn column_reveal(count: u32, row: f32, visible: f32, scroll: f32, index: u32) ->
 }
 
 /// A brush's version: a hash of its file, so a changed brush draws its preview again.
-fn version(b: &tooncraft_engine::brush::BrushSettings) -> u64 {
+pub(crate) fn version(b: &tooncraft_engine::brush::BrushSettings) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     tooncraft_engine::brush::file::write(b).to_string().hash(&mut h);
@@ -844,6 +844,19 @@ fn thumbnail(width: u32, height: u32, pixels: Vec<u8>) -> Thumbnail {
     Thumbnail { width, height, pixels }
 }
 
+/// `brush` drawn across a `width` × `height` picture (see [`Session::brush_preview`]): one a
+/// plugin's engine made is drawn by it while it is on.
+pub(crate) fn preview_picture(
+    brush: &tooncraft_engine::brush::BrushSettings,
+    plugins: Option<&crate::plugins::Plugins>,
+    width: u32,
+    height: u32,
+) -> Thumbnail {
+    let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
+    let engines = plugins.map(|p| &*p.engines as &dyn crate::editor::outside::StrokeEngines);
+    thumbnail(w, h, crate::brushes::preview_by(brush, w, h, engines))
+}
+
 #[uniffi::export]
 impl Session {
     /// Reads the brush library kept in `path` (a folder, made when first kept) and keeps it
@@ -938,11 +951,7 @@ impl Session {
     pub fn brush_preview(&self, collection: u32, index: u32, width: u32, height: u32) -> Option<Thumbnail> {
         let (brush, plugins) =
             self.with(|st| (st.editor.library().get(collection as usize, index as usize).cloned(), st.plugins.clone()));
-        let brush = brush?;
-        let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
-        // a brush a plugin's engine made, drawn by it while it is on
-        let engines = plugins.as_ref().map(|p| &*p.engines as &dyn crate::editor::outside::StrokeEngines);
-        Some(thumbnail(w, h, crate::brushes::preview_by(&brush, w, h, engines)))
+        Some(preview_picture(&brush?, plugins.as_deref(), width, height))
     }
 
     // ---- the library's menus ----

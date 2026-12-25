@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use tooncraft_engine::bones::bind::{self, InScene};
 use tooncraft_engine::geom::{Affine, IRect, Vec2};
 use tooncraft_engine::groups;
-use tooncraft_engine::project::{Clip, DrawingLayer, Id};
+use tooncraft_engine::project::{Clip, Drawing, DrawingLayer, Id};
 use tooncraft_engine::projfile::Kind;
 
 use super::bone_tool::{LINE_WIDTH, RigHost};
@@ -280,11 +280,16 @@ impl Editor {
     /// The thumbnail of the page's drawing layer `id` (in the drawing its row shows), `width` x
     /// `height` pixels.
     pub fn bone_binding_thumbnail(&self, id: Id, width: u32, height: u32) -> Option<Vec<u8>> {
+        let (d, i) = self.binding_layer(id)?;
+        super::layer_thumbnail(d, i, width, height)
+    }
+
+    /// The drawing holding the page's drawing layer `id` (the one its row shows), and its place there.
+    pub(crate) fn binding_layer(&self, id: Id) -> Option<(&Drawing, usize)> {
         let clip = self.clip()?;
         (0..clip.layers.len()).find_map(|r| {
             let d = self.drawing_shown(clip, r)?;
-            let i = d.layers.iter().position(|l| l.id == id)?;
-            super::layer_thumbnail(d, i, width, height)
+            Some((d, d.layers.iter().position(|l| l.id == id)?))
         })
     }
 

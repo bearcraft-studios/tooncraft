@@ -58,6 +58,8 @@ import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.RowAction
+import io.github.artcraftandroid.tooncraft.core.PanelPictures
+import io.github.artcraftandroid.tooncraft.core.PictureKey
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.brushSizes
 import io.github.artcraftandroid.tooncraft.core.nextCardTop
@@ -637,6 +639,7 @@ private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: 
     }
     val listTop = titleBottom + 12f + 24f + 16f
     val deepest = page.rows.maxOfOrNull { it.depth } ?: 0u
+    val thumbs = rememberLayerThumbs(s, PanelPictures.BOUND_LAYERS)
     // the layers scroll up and down (with a glide) once they don't fit
     val visible = (top + height - listTop).coerceAtLeast(0f)
     val content = page.rows.size * z.panelRow
@@ -649,7 +652,7 @@ private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: 
             val y = listTop + i * z.panelRow - shown
             if (y >= listTop + visible || y + z.panelRow <= listTop) return@forEachIndexed
             key(r.id) {
-                At(left, y, width, z.panelRow) { BindingRow(s, vm, r, listIndent(r.depth, deepest, width), width) }
+                At(left, y, width, z.panelRow) { BindingRow(s, vm, r, thumbs, listIndent(r.depth, deepest, width), width) }
             }
         }
     }
@@ -661,7 +664,7 @@ private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: 
  * would put each in its middle, the thumbnail over the name.
  */
 @Composable
-private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, indent: Float, width: Float) = Box(Modifier.fillMaxSize()) {
+private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, thumbs: PanelThumbs, indent: Float, width: Float) = Box(Modifier.fillMaxSize()) {
     val t = Look.theme
     val z = Look.sizes
     val ground = when (r.state) {
@@ -692,15 +695,8 @@ private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, inden
         At(indent + z.layerThumbX + shift, z.layerThumbY, z.layerThumb, z.layerThumb) {
             Canvas(Modifier.fillMaxSize().clip(RoundedCornerShape(z.thumbRadius.dp))) {
                 checkerIn(0f, 0f, size.width, size.height)
-                val side = size.width.toInt()
-                val image = bindingThumbs.getOrPut(r.id to version) {
-                    s.boneBindingThumbnail(r.id, side.toUInt(), side.toUInt())?.let { t ->
-                        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
-                        bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(t.pixels))
-                        bitmap.asImageBitmap()
-                    }
-                }
-                image?.let {
+                val side = size.width.toInt().coerceAtLeast(1).toUInt()
+                thumbs.picture(r.id, PictureKey.BoundLayer(r.id, side, side), version, side)?.let {
                     drawImage(
                         it,
                         dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
@@ -718,11 +714,6 @@ private fun BindingRow(s: Session, vm: CanvasViewModel, r: BoneBindingRow, inden
 
 /** How far before a page's right edge its rows' names end. */
 private const val ROW_END = 8f
-
-/** The Bone Bindings page's thumbnails, by layer and version (kept small: the last page's). */
-private val bindingThumbs = object : LinkedHashMap<Pair<ULong, ULong>, ImageBitmap?>(16, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<ULong, ULong>, ImageBitmap?>?) = size > 64
-}
 
 /** A row of the Bone Hierarchy page, [width] wide, inside a box the row's size, its ground starting [indent] in. */
 @Composable

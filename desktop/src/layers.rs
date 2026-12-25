@@ -4,6 +4,7 @@
 use crate::ui::theme;
 use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::chrome;
+use tooncraft_core::pictures::{PanelPictures, PictureKey};
 use tooncraft_core::{DrawingLayerInfo, LayerAction, LayerList, Session, layer_action_label};
 
 use crate::icons::Icon;
@@ -117,6 +118,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     let riding = |i: usize| view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32)));
     let swipe = crate::reorder::swipe_views(ui, session);
+    state.layer_thumbs.take(ui, session, PanelPictures::Layers);
     for (i, layer) in layers.iter().enumerate() {
         let Some(row) = rows.get(i).copied().flatten().map(|_| row_at(i)) else { continue };
         if riding(i) {
@@ -156,6 +158,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         layer_row(ui, &painter, session, state, layer, rect, indent_of(layer, deepest), false);
         crate::reorder::count_badge(&painter, rect, v.count);
     }
+    state.layer_thumbs.ask(ui, session, PanelPictures::Layers);
     if state.add_menu.is_some() {
         add_menu(ui, session, state, panel);
     }
@@ -245,7 +248,8 @@ fn layer_row(
     crate::timeline::checker(ui, state, p, thumb, chrome::THUMB_RADIUS);
     let ppp = ui.ctx().pixels_per_point();
     let side = (chrome::LAYER_THUMB * ppp).round() as u32;
-    if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
+    let key = PictureKey::Layer { layer: layer.id, width: side, height: side };
+    if let Some(t) = state.layer_thumbs.picture(layer.id, key, layer.version) {
         crate::timeline::rounded_picture(p, thumb, &t, chrome::THUMB_RADIUS);
     }
     // the type badge: its kind's glyph (the core's) on a disc tinted over the row; none on a layer
@@ -313,27 +317,6 @@ pub fn clip_arrow(p: &egui::Painter, row: Rect) {
     let icon = Rect::from_center_size(column.center(), vec2(chrome::CLIP_ARROW_HEIGHT, chrome::CLIP_ARROW_HEIGHT));
     let colour = c(theme().foreground).gamma_multiply(chrome::CLIP_ARROW_ALPHA);
     crate::icons::draw_on(&p.with_clip_rect(column), icon, Icon::ClippingMask, colour, colour);
-}
-
-/// A layer's thumbnail as a texture, made again only when the layer changed.
-fn layer_thumbnail(
-    ui: &Ui,
-    session: &Session,
-    state: &mut UiState,
-    index: usize,
-    layer: &DrawingLayerInfo,
-    side: u32,
-) -> Option<egui::TextureHandle> {
-    if let Some((version, texture)) = state.layer_thumbs.get(&layer.id)
-        && *version == layer.version
-    {
-        return Some(texture.clone());
-    }
-    let t = session.drawing_layer_thumbnail(index as u32, side, side)?;
-    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
-    let texture = ui.ctx().load_texture(format!("layer {}", layer.id), image, egui::TextureOptions::LINEAR);
-    state.layer_thumbs.insert(layer.id, (layer.version, texture.clone()));
-    Some(texture)
 }
 
 /// A menu card of `kind`, `height` tall, from `source` (the "+" button, the layer's row, the point
