@@ -414,6 +414,41 @@ fn a_perspective_and_a_warp_on_the_gpu_are_the_processors_but_along_their_rims()
     assert_eq!(composite(&gpu, &p, true).1, 0);
 }
 
+/// A perspective or a warp on a symbol whose picture is turned in its clip works over the turned
+/// picture's own box, not the smaller one round its ink: the GPU takes the box the processor takes
+/// (told, not found), within the working size and past it. The frame's composite is the processor's
+/// within a level, which mixing it again may widen: nearly every channel within eight.
+#[test]
+fn a_bend_over_a_turned_picture_takes_the_processors_box_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    type Chain = fn(&mut Project) -> Vec<Effect>;
+    const SPREAD: [(f32, f32); 4] = [(-0.1, -0.08), (0.12, 0.05), (-0.05, 0.1), (0.07, 0.09)];
+    let chains: [(&str, Chain); 3] = [
+        ("perspective", |p| vec![perspective(p, SPREAD)]),
+        ("warp", |p| vec![warp(p, 0.08, false)]),
+        ("pixelate then warp", |p| vec![pixelate(p, 9, (0.5, 0.5)), warp(p, 0.08, false)]),
+    ];
+    for cap in [render::cap(render::DEFAULT_QUALITY), 160] {
+        for (name, chain) in chains {
+            let mut p = one_picture_under(chain);
+            p.symbols[0].clip.layers[0].drawings[0].layers[0].transform =
+                Transform { rotation: 0.5, ..Transform::still_at(Vec2::new(150.0, 110.0)) };
+            // (both boxes, as a pass on the processor gives them)
+            let mut q = p.clone();
+            q.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file));
+            let l = &q.scenes[0].layers[0].drawings[0].layers[0];
+            let (over, ink) = (l.bent_over(), l.pixels.content_bounds());
+            assert!(over.width() > ink.width() + 20, "{name}: {over:?}, the ink {ink:?}");
+            let (want, none) = composite_at(&gpu, &p, false, cap);
+            let (got, carried) = composite_at(&gpu, &p, true, cap);
+            assert_eq!((none, carried), (0, 1), "{name}");
+            let off = got.iter().zip(&want).filter(|(x, y)| x.abs_diff(**y) > 8).count();
+            eprintln!("{name} within {cap}: {off} of {} channels differ by more than eight", want.len());
+            assert!(off * 200 <= want.len(), "{name} within {cap}: {off} channels");
+        }
+    }
+}
+
 /// Effects on a symbol inside another symbol, and on a symbol moved between pixels and turned:
 /// carried with the frames laid out inside the outer frame too. The frames' composites are the
 /// processor's within a level, which the effects' sums can widen (a contrast doubles it): within

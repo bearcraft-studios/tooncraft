@@ -23,9 +23,10 @@ use std::time::{Duration, Instant};
 
 use crate::colour::Rgba;
 use crate::easing::EaseKind;
-use crate::effects::EffectCache;
+use crate::effects::{Effect, EffectCache, EffectKind};
 use crate::export::render;
 use crate::geom::{Affine, IRect, Vec2};
+use crate::group_loop::RowTime;
 use crate::keyframes::{KeyValue, Keyframes};
 use crate::nested::Nested;
 use crate::playback::LoopMode;
@@ -111,6 +112,10 @@ pub struct SymbolUse {
     /// The size of the camera its clip is drawn through, when the clip has one (set with its
     /// picture; not kept in files): its box is then the camera's rectangle.
     pub framed: Option<(u32, u32)>,
+    /// The box round its clip's layers' boxes there (see [`held_box`]), which a perspective or a
+    /// warp works over: set with its picture where one is on it, on a group round it or on its row
+    /// (none where only its frame drawn tells; not kept in files).
+    pub holds: Option<IRect>,
     /// Its clip's paper when it fills everything round the symbol (shown, included in symbols,
     /// infinite, no camera): a small picture of its colour laid by [`FILL_EVERYWHERE`] under the
     /// symbol's own (set with its picture; not kept in files).
@@ -201,6 +206,7 @@ impl SymbolUse {
             mode: LoopMode::Normal,
             loop_bounds: (None, None),
             framed: None,
+            holds: None,
             fills: None,
             nested: None,
         }
@@ -435,7 +441,15 @@ pub struct SymbolPictures {
     effect_cap: Option<u32>,
     /// The moved vector layers of the frames laid out last, drawn again in place.
     redrawn: render::Redrawn,
+    /// The row whose drawing is given its pictures is under a perspective or a warp, its own or one
+    /// of a group of rows round it.
+    row_bent: bool,
+    /// The boxes round pictures' ink, by the pictures' stamps, for [`held_box`].
+    inks: HashMap<u64, IRect>,
 }
+
+/// The most boxes round pictures' ink kept.
+const INKS_MOST: usize = 8192;
 
 /// A clip's frame laid out for a holder's canvas: the clip's id, the frame and the canvas.
 type LayoutKey = (Id, u32, (u32, u32));
@@ -465,13 +479,14 @@ struct Sources {
 }
 
 /// A symbol layer's picture made away from the project: the clip, frame and canvas it shows, the
-/// picture, its camera's size, the paper filling everything round it, and whether a video's picture
-/// in it was still coming.
+/// picture, its camera's size, the box round what its clip holds, the paper filling everything round
+/// it, and whether a video's picture in it was still coming.
 #[derive(Clone, Debug)]
 struct Made {
     want: (Id, u32, (u32, u32)),
     pixels: Raster,
     framed: Option<(u32, u32)>,
+    holds: Option<IRect>,
     fills: Option<Raster>,
     nested: Option<Arc<Nested>>,
     pending: bool,
@@ -1304,6 +1319,7 @@ fn show_in(
     }
     let times = clip.row_times(frame);
     let rate = clip.rate();
+    let by_a_group = clip.layers.iter().any(|r| r.is_group() && bends(&r.effects));
     for (row, time) in clip.layers.iter_mut().zip(times) {
         let Some(time) = time else { continue };
         if let Some(video) = row.video {
@@ -1312,8 +1328,149 @@ fn show_in(
         }
         let Some(d) = row.drawings.iter_mut().find(|d| d.covers(time.frame)) else { continue };
         let local = i64::from(time.frame) - i64::from(d.start);
+        pictures.row_bent = by_a_group || bends(&row.effects);
         show_drawing(symbols, rate, canvas, d, local, pictures, chain);
     }
+}
+
+/// Whether a perspective or a warp is among `effects` (shown or not).
+fn bends(effects: &[Effect]) -> bool {
+    effects.iter().any(|e| matches!(e.kind, EffectKind::Perspective(_) | EffectKind::Warp(_)))
+}
+
+/// Whether `effects` may show what they are on anywhere but where it lies: spread, bent or carried
+/// (the others change its colours, or where it lies as its transform does).
+fn spreads(effects: &[Effect]) -> bool {
+    effects.iter().any(|e| {
+        e.visible
+            && matches!(
+                e.kind,
+                EffectKind::GaussianBlur { .. }
+                    | EffectKind::DropShadow { .. }
+                    | EffectKind::Stroke { .. }
+                    | EffectKind::TurbulentDisplace(_)
+                    | EffectKind::Bones(_)
+                    | EffectKind::Warp(_)
+                    | EffectKind::Mesh(_)
+                    | EffectKind::Perspective(_)
+            )
+    })
+}
+
+/// Whether clip `clip` holds a rig of bones on any row, group or layer: it may bend what any other
+/// row shows.
+fn has_rig(clip: &Clip) -> bool {
+    let rig = |list: &[Effect]| list.iter().any(|e| e.visible && matches!(e.kind, EffectKind::Bones(_)));
+    clip.layers.iter().any(|r| rig(&r.effects) || r.drawings.iter().any(|d| d.layers.iter().any(|l| rig(&l.effects))))
+}
+
+/// The box round what symbol `s`'s clip holds at its frame `frame`, in the clip's pixels, which a
+/// perspective's corners and a warp's points on a symbol layer showing it are fractions of: round
+/// the box of each layer in the drawings its shown rows have there (hidden layers' too), turned
+/// and scaled as the layer is and grown by what the layer's own effects spread it. Empty where it
+/// holds nothing (a clip in `chain`, shown inside itself, holds nothing); none where only the frame
+/// drawn tells: over its paper, with a video in it, bones, or effects on a group or a row that
+/// carry what is in it elsewhere. `inks` keeps the boxes round pictures' ink.
+fn held_box(
+    symbols: &[Symbol],
+    s: &Symbol,
+    frame: u32,
+    inks: &mut HashMap<u64, IRect>,
+    chain: &mut Vec<Id>,
+) -> Option<IRect> {
+    let clip = &*s.clip;
+    if paper_in_symbol(clip, frame).0 || has_rig(clip) {
+        return None;
+    }
+    let (times, rate) = (clip.row_times(frame), clip.rate());
+    let mut held = None;
+    let mut r = 0;
+    while let (Some(row), Some(time)) = (clip.layers.get(r), times.get(r)) {
+        let shows = |t: &&RowTime| row.visible && !row.masking.guide && row.shows_on(t.frame);
+        let Some(time) = time.as_ref().filter(shows) else {
+            // (with what is in it, for a group)
+            r = crate::groups::block_end(&clip.layers, r);
+            continue;
+        };
+        r += 1;
+        if row.video.is_some() || spreads(&row.effects) {
+            return None;
+        }
+        let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
+        let local = i64::from(time.frame) - i64::from(d.start);
+        for l in &d.layers {
+            if l.is_group() {
+                if spreads(&l.effects) {
+                    return None;
+                }
+                continue;
+            }
+            let own = held_layer_box(symbols, l, (local, rate), inks, chain)?;
+            if own.is_empty() {
+                continue;
+            }
+            let m = row.world_at(l, time, local, clip.fps, true);
+            let effects = crate::effects::drawn_at(&l.effects, local);
+            take_in(&mut held, m, crate::effects::render::spread(own, &effects, [m.a, m.b, m.c, m.d]));
+        }
+    }
+    let whole = |v: f32| v.clamp(-1.0e7, 1.0e7) as i32;
+    Some(held.map_or(IRect::EMPTY, |[x0, y0, x1, y1]| {
+        IRect::new(whole(x0.floor()), whole(y0.floor()), whole(x1.ceil()), whole(y1.ceil()))
+    }))
+}
+
+/// The box of layer `l`, `local` frames into its drawing in a clip at `rate`, in its own pixels, as
+/// [`held_box`] takes it in: a symbol's by its clip there; none where only its picture tells.
+fn held_layer_box(
+    symbols: &[Symbol],
+    l: &DrawingLayer,
+    (local, rate): (i64, f64),
+    inks: &mut HashMap<u64, IRect>,
+    chain: &mut Vec<Id>,
+) -> Option<IRect> {
+    if let Some(u) = l.symbol.as_ref() {
+        let found = symbols.iter().find(|s| s.clip.id == u.clip && !chain.contains(&u.clip));
+        let Some(s) = found else { return Some(IRect::EMPTY) };
+        let at = u.frame_at(&l.keyframes, local, rate, s.clip.rate(), s.clip.length());
+        if let Some((w, h)) = framing(&s.clip, at) {
+            return Some(IRect::from_size(w, h));
+        }
+        chain.push(u.clip);
+        let held = held_box(symbols, s, at, inks, chain);
+        chain.pop();
+        return held;
+    }
+    if l.draws_at(local) {
+        let mut drawn = l.clone();
+        drawn.show_at(local);
+        return Some(drawn.content_bounds());
+    }
+    if !l.is_pixel() {
+        return Some(l.content_bounds());
+    }
+    let ink = || *inks.entry(l.pixels.stamp()).or_insert_with(|| l.pixels.content_bounds());
+    Some(l.pixels.file_box().unwrap_or_else(ink))
+}
+
+/// [`held_box`] of symbol `s` (none: a clip not found) for a symbol layer inside the clips of `chain`
+/// showing its frame `at`: none where it holds nothing or is drawn through its camera, too.
+fn held_for(
+    symbols: &[Symbol],
+    s: Option<&Symbol>,
+    at: u32,
+    pictures: &mut SymbolPictures,
+    chain: &[Id],
+) -> Option<IRect> {
+    let s = s.filter(|s| !chain.contains(&s.clip.id) && framing(&s.clip, at).is_none())?;
+    // (the open clip shows nothing inside itself)
+    let mut inside = chain.to_vec();
+    inside.extend(pictures.open.as_ref().map(|o| o.clip.id));
+    inside.push(s.clip.id);
+    if pictures.inks.len() > INKS_MOST {
+        pictures.inks.clear();
+    }
+    held_box(symbols, s, at, &mut pictures.inks, &mut inside).filter(|b| !b.is_empty())
 }
 
 /// Gives video row `row` (showing video `video`) the picture of its clip's frame `frame` on
@@ -1346,6 +1503,9 @@ pub(crate) fn show_drawing(
     let top = chain.len() == 1;
     // (a clip of nothing in the open clip's place: no heap of its own to copy)
     let open = pictures.open.clone();
+    // under a perspective or a warp, its own, a group's or the row's: symbols are given the box round
+    // what their clips hold
+    let bent = std::mem::take(&mut pictures.row_bent) || d.layers.iter().any(|l| bends(&l.effects));
     for l in d.layers.iter_mut() {
         // (a project being read past its memory's limit or its time: the rest drawn when shown)
         if stop_drawing() {
@@ -1366,6 +1526,13 @@ pub(crate) fn show_drawing(
             if let Some(n) = u.nested.as_ref().filter(|_| top) {
                 pictures.frame_fits(n, true);
             }
+            // (put under a bend since it was given its picture)
+            if bent && u.holds.is_none() {
+                let holds = held_for(symbols, found, at, pictures, chain);
+                if let Some(u) = l.symbol.as_mut() {
+                    u.holds = holds;
+                }
+            }
             continue;
         }
         // made away from the project for what it shows now
@@ -1375,8 +1542,10 @@ pub(crate) fn show_drawing(
             if let Some(n) = m.nested.as_ref().filter(|_| top) {
                 pictures.frame_fits(n, true);
             }
+            let holds = m.holds.or_else(|| bent.then(|| held_for(symbols, found, at, pictures, chain)).flatten());
             if let Some(u) = l.symbol.as_mut() {
                 u.framed = m.framed;
+                u.holds = holds;
                 u.fills = m.fills;
                 u.nested = m.nested;
             }
@@ -1441,8 +1610,10 @@ pub(crate) fn show_drawing(
         };
         let framed = found.and_then(|s| framing(&s.clip, at));
         let fills = found.filter(|s| paper_in_symbol(&s.clip, at).1).map(|s| fill_picture(s.clip.paper_colour_at(at)));
+        let holds = if bent { held_for(symbols, found, at, pictures, chain) } else { None };
         if let Some(u) = l.symbol.as_mut() {
             u.framed = framed;
+            u.holds = holds;
             u.fills = fills;
             u.nested = nested;
         }
@@ -1452,6 +1623,7 @@ pub(crate) fn show_drawing(
                 want,
                 pixels: l.pixels.clone(),
                 framed,
+                holds,
                 fills: l.symbol.as_ref().and_then(|u| u.fills.clone()),
                 nested: l.symbol.as_ref().and_then(|u| u.nested.clone()),
                 pending: pictures.pending,
@@ -3235,7 +3407,8 @@ mod tests {
         assert_eq!(carried.effects, vec![leaning.kind.clone()]);
         let (a, past) = (plain.area, |share: f32, side: u32| (share * side as f32).ceil() as i32 + 1);
         let reach = IRect::new(a.x0 - past(0.25, a.width()), a.y0 - 1, a.x1 + 1, a.y1 + past(0.1, a.height()));
-        assert_eq!(carried.area, reach.intersect(all));
+        // (past the canvas too: the layer's place may show it there)
+        assert_eq!(carried.area, reach);
         assert!(fx.get(id).unwrap().is_undrawn());
         // another perspective's frame is another picture
         let mut other = bent.clone();
@@ -3261,13 +3434,13 @@ mod tests {
         assert!(fx.nested(id).is_none() && fx.get(id).is_some_and(|r| !r.is_undrawn()));
         // a perspective carrying the picture past the working size: carried too, drawn smaller
         // there as the processor draws it, the frame reaching a little further (where the
-        // picture mixed back may land) within its canvas
+        // picture mixed back may land) as far as a picture of its canvas does
         let (mut tight, within) = (EffectCache::default(), a.width().max(a.height()) + 4);
         tight.update(&bent.scenes[0], 1, within, &p.file);
         let smaller = tight.nested(id).cloned().unwrap();
         assert_eq!((smaller.smaller, smaller.effects.clone()), (Some(within), vec![leaning.kind.clone()]));
         assert_eq!(smaller.area.intersect(carried.area), carried.area);
-        assert_eq!(smaller.area.intersect(all), smaller.area);
+        assert_eq!(smaller.area.intersect(crate::raster::reach_of(96, 96)), smaller.area);
         assert_ne!(smaller.key, carried.key);
         assert!(tight.get(id).unwrap().is_undrawn());
     }

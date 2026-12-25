@@ -1261,26 +1261,29 @@ impl Raster {
         self.paste_within(reach, x, y, width, height, pixels);
     }
 
-    /// As [`Raster::paste_any`], only the tiles past the canvas's grid (those on it left as they are).
+    /// As [`Raster::paste_any`], only what falls past the canvas (what is on it left as it is): the
+    /// tiles past its grid, and what its own last tiles hold past the right and bottom edges.
     pub fn paste_past_canvas(&mut self, x: i32, y: i32, width: u32, height: u32, pixels: &[u8]) {
-        let reach = self.reach();
+        let (reach, canvas) = (self.reach(), self.bounds());
         let (cols, rows) = (self.cols as i32, self.rows as i32);
         let target = IRect::new(x, y, x.saturating_add(width as i32), y.saturating_add(height as i32)).intersect(reach);
         for (tx, ty) in tiles_over(target) {
-            if (0..cols).contains(&tx) && (0..rows).contains(&ty) {
-                continue;
+            let whole = target.intersect(tile_rect(tx, ty));
+            let right = IRect::new(whole.x0.max(canvas.x1), whole.y0, whole.x1, whole.y1);
+            let below = IRect::new(whole.x0, whole.y0.max(canvas.y1), whole.x1.min(canvas.x1), whole.y1);
+            let own = (0..cols).contains(&tx) && (0..rows).contains(&ty);
+            for part in if own { [right, below] } else { [whole, IRect::EMPTY] } {
+                if part.is_empty() {
+                    continue;
+                }
+                let bytes = (part.y0..part.y1)
+                    .flat_map(|py| {
+                        let from = (((py - y) as usize) * width as usize + (part.x0 - x) as usize) * 4;
+                        pixels.get(from..from + part.width() as usize * 4).unwrap_or_default().iter().copied()
+                    })
+                    .collect::<Vec<u8>>();
+                self.paste_within(part, part.x0, part.y0, part.width(), part.height(), &bytes);
             }
-            let part = target.intersect(tile_rect(tx, ty));
-            if part.is_empty() {
-                continue;
-            }
-            let bytes = (part.y0..part.y1)
-                .flat_map(|py| {
-                    let from = (((py - y) as usize) * width as usize + (part.x0 - x) as usize) * 4;
-                    pixels.get(from..from + part.width() as usize * 4).unwrap_or_default().iter().copied()
-                })
-                .collect::<Vec<u8>>();
-            self.paste_within(part, part.x0, part.y0, part.width(), part.height(), &bytes);
         }
     }
 
@@ -1332,6 +1335,18 @@ impl Raster {
                 Source::Drawn(_) => self.bounds(),
             },
             None => self.content_tile_bounds(),
+        }
+    }
+
+    /// The rectangle its file keeps the picture cropped to, while it is still the file's (none once
+    /// painted on): what another program cropped may lie a few pixels round the ink.
+    pub fn file_box(&self) -> Option<IRect> {
+        match &self.packed.as_ref()?.source {
+            Source::File(PackedSource { at, area, .. }) | Source::Stored(Stored { at, area, .. }) => {
+                let end = |at: i32, side: u32| at.saturating_add(i32::try_from(side).unwrap_or(i32::MAX));
+                Some(IRect::new(at.0, at.1, end(at.0, area.0), end(at.1, area.1)))
+            }
+            Source::Drawn(_) => None,
         }
     }
 

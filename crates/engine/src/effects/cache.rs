@@ -177,8 +177,9 @@ fn laid_out_at(items: &[Layered<Shown<'_>>], to: Affine, (w, h): (u32, u32)) -> 
     together
 }
 
-/// The box round what `items` show on a picture `w` × `h`, each where its map and then `to` put it.
-fn items_bounds(items: &[Layered<Shown<'_>>], to: Affine, (w, h): (u32, u32)) -> IRect {
+/// The box round what `items` show, each where its map and then `to` put it (past the picture they
+/// are laid on too).
+fn items_bounds(items: &[Layered<Shown<'_>>], to: Affine) -> IRect {
     fn walk(items: &[Layered<Shown<'_>>], to: Affine, out: &mut IRect) {
         for item in items {
             match item {
@@ -193,7 +194,7 @@ fn items_bounds(items: &[Layered<Shown<'_>>], to: Affine, (w, h): (u32, u32)) ->
     }
     let mut out = IRect::EMPTY;
     walk(items, to, &mut out);
-    out.intersect(IRect::from_size(w, h))
+    out
 }
 
 /// What the effects of a group or a row run over: what it holds drawn at the quality's full size,
@@ -203,13 +204,41 @@ enum Laid {
     Plain(Raster),
 }
 
-/// What `items` give the effects to run over, each where its map and then `to` put it on a picture
-/// `size` big: drawn at the quality's full size when `full` asks (and they show something), else
-/// laid out as they show.
-fn laid_for(items: &[Layered<Shown<'_>>], to: Affine, size: (u32, u32), cap: u32, full: bool) -> Laid {
+/// A layer in a group or a row under a perspective or a warp, and where it lies on the canvas.
+type Member<'a> = (&'a DrawingLayer, Affine);
+
+/// What a [`Key`] holds of the layers `members` a bend's box is round, hidden ones too.
+fn member_sources(members: &[Member<'_>]) -> Vec<Source> {
+    let picture = |l: &DrawingLayer| match nested::of_layer(l) {
+        Some(n) => vec![u64::MAX, n.key],
+        None => fingerprint(&l.pixels),
+    };
+    members.iter().map(|&(l, m)| (picture(l), 1, bits(m), Default::default())).collect()
+}
+
+/// What `items` give `effects` to run over, each where its map and then `to` put it on a picture
+/// `size` big: drawn at the quality's full size when they work there (and `items` show something),
+/// else laid out as they show. A perspective or a warp works over all they show and the box of each
+/// of the layers `members`, hidden ones too, as its handles have it: cut at the picture's edge, its
+/// box shrank as something in it moved past the edge, and the rest was pushed.
+fn laid_for(
+    items: &[Layered<Shown<'_>>],
+    members: &[Member<'_>],
+    to: Affine,
+    size: (u32, u32),
+    cap: u32,
+    effects: &[EffectKind],
+) -> Laid {
     let started = std::time::Instant::now();
-    let bounds = items_bounds(items, to, size);
-    if full && let Some(p) = FullPicture::draw(bounds, cap, |m, w, h| laid_out_at(items, to.then(m), (w, h))) {
+    let shows = items_bounds(items, to);
+    let bounds = if render::laid_over_box(effects) {
+        members.iter().fold(shows, |b, &(l, m)| b.union(mapped_bounds(m.then(to), l.bent_over())))
+    } else {
+        shows.intersect(IRect::from_size(size.0, size.1))
+    };
+    if render::needs_full_size(effects)
+        && let Some(p) = FullPicture::draw(bounds, cap, |m, w, h| laid_out_at(items, to.then(m), (w, h)))
+    {
         timing::record_as(timing::DRAWN_FULL_SIZE, started.elapsed());
         return Laid::Full(p);
     }
@@ -240,7 +269,8 @@ impl OwnSpace {
             return None;
         }
         let inv = space.inverse().filter(|m| m.is_finite())?;
-        let held = mapped_bounds(inv, items_bounds(items, Affine::IDENTITY, size));
+        let shows = items_bounds(items, Affine::IDENTITY).intersect(IRect::from_size(size.0, size.1));
+        let held = mapped_bounds(inv, shows);
         if held.is_empty() {
             return None;
         }
@@ -710,6 +740,20 @@ impl EffectCache {
         drawing_part(d, local, range, layer, |g, opacity| self.effected(g.id, opacity, g.blend.mode()))
     }
 
+    /// The layers `range` of drawing `d` (shown by `row` at `time`), hidden ones too, each with where
+    /// it lies on the canvas.
+    fn members<'a>(
+        &self,
+        row: &AnimationLayer,
+        d: &'a Drawing,
+        (time, fps): (&RowTime, u32),
+        range: Range<usize>,
+    ) -> Vec<Member<'a>> {
+        let local = i64::from(time.frame) - i64::from(d.start);
+        let layers = d.layers.get(range).unwrap_or_default().iter().filter(|l| !l.is_group());
+        layers.map(|l| (l, self.world(row, l, time, local, fps, true))).collect()
+    }
+
     /// The rows `range` of `clip` laid out as they show at scene frame `frame`, each with its
     /// effects' pictures, a group with effects as its picture.
     fn rows_shown<'a>(&'a self, clip: &'a Clip, frame: u32, range: Range<usize>) -> Vec<Layered<Shown<'a>>> {
@@ -753,14 +797,13 @@ impl EffectCache {
         }
         self.full.remove(&id);
         let (kinds, cap) = (key.effects.clone(), key.cap);
-        let full = render::needs_full_size(&kinds);
         let draw = move |_, _| {
             let none = (0, nested::OWN, None);
             let items: Vec<Layered<Shown<'_>>> = kept
                 .iter()
                 .map(|item| item.map(&mut |(r, opacity, m, mode)| (r, *opacity, *m, *mode, None, none)))
                 .collect();
-            match laid_for(&items, Affine::IDENTITY, size, cap, full) {
+            match laid_for(&items, &[], Affine::IDENTITY, size, cap, &kinds) {
                 Laid::Full(p) => p.apply(size, &kinds, cap, IDENTITY),
                 Laid::Plain(together) => render::apply(&together, &kinds, cap, IDENTITY).unwrap_or(together),
             }
@@ -838,7 +881,7 @@ impl EffectCache {
         };
         live.insert(group.id);
         let was = self.carried.remove(&group.id);
-        let (key, own, carried) = {
+        let (mut key, own, carried) = {
             let items = self.rows_shown(clip, frame, inside.clone());
             // its effects work in its own space (its transform and the groups' round it place them)
             let space = group.group_matrix_in(time, true);
@@ -854,12 +897,22 @@ impl EffectCache {
             self.carry(group.id, key, was, carried, size);
             return;
         }
+        // (what a bend's box is round)
+        let times = clip.row_times(frame);
+        let mut members = Vec::new();
+        if render::laid_over_box(&key.effects) {
+            for (row, time) in rows.iter().zip(times.get(inside.clone()).unwrap_or_default()) {
+                let Some(time) = time else { continue };
+                let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
+                members.extend(self.members(row, d, (time, clip.fps), 0..d.layers.len()));
+            }
+            key.sources.extend(member_sources(&members));
+        }
         if !self.have(group.id, &key) {
-            let full = render::needs_full_size(&key.effects);
             let (to, at) = OwnSpace::laying(own.as_ref(), size);
             let ((), list) = timing::timed(|| {
                 let laid = (!self.full_from(group.id, &key))
-                    .then(|| laid_for(&self.rows_shown(clip, frame, inside), to, at, cap, full));
+                    .then(|| laid_for(&self.rows_shown(clip, frame, inside), &members, to, at, cap, &key.effects));
                 self.keep_group(group.id, key, laid, size, own);
             });
             timing::keep(&mut self.times, Owner::RowGroup, &group.name, list);
@@ -898,7 +951,7 @@ impl EffectCache {
                     match &mut k {
                         // (the box round what is painted read only here: reading it draws a
                         // picture drawn when read, a symbol's frame laid out for the GPU)
-                        EffectKind::Warp(w) => *w = bend.warp_points(l.content_bounds(), w),
+                        EffectKind::Warp(w) => *w = bend.warp_points(l.bent_over(), w),
                         EffectKind::Mesh(m) => m.shown = bend.mesh_points(m.shown_points()),
                         _ => {}
                     }
@@ -951,12 +1004,18 @@ impl EffectCache {
             // frame and run over its composite there, the picture here made only when read
             if let Some((n, smaller)) = carried_frame(l, &effects, cap).filter(|_| bend.is_none() && paper.is_none()) {
                 let place = (Masking::default(), 0, 0, false, true);
-                let key = Key { sources: vec![(vec![n.key], CARRIED, [0; 6], place)], effects, cap, bend: None };
-                let number = Nested::effects_key(n.key, &key.effects);
+                let over = carried_over(l, &effects);
+                let mut sources = vec![(vec![n.key], CARRIED, [0; 6], place)];
+                sources.extend(over.map(box_source));
+                let key = Key { sources, effects, cap, bend: None };
+                let number = Nested::over_key(Nested::effects_key(n.key, &key.effects), over);
                 let number = if smaller { Nested::smaller_key(number, cap.max(4)) } else { number };
+                // (what a bend carries past the page is kept, as [`render::apply`] keeps it: the
+                // layer's own place may show it there)
+                let past = render::laid_over_box(&key.effects);
                 let frame = was_carried.filter(|f| f.key == number).unwrap_or_else(|| {
-                    let bound = kept_within(&l.pixels);
-                    let frame = n.with_effects(key.effects.clone(), bound);
+                    let bound = if past { l.pixels.reach() } else { kept_within(&l.pixels) };
+                    let frame = n.with_effects(key.effects.clone(), over, bound);
                     Arc::new(if smaller { frame.made_smaller(cap.max(4), bound) } else { frame })
                 });
                 self.carried.insert(l.id, frame);
@@ -965,8 +1024,10 @@ impl EffectCache {
                     let made = Raster::drawn_when_read(
                         own.width(),
                         own.height(),
-                        own.has_beyond(),
-                        Arc::new(move |_, _| render::apply(&own, &kinds, cap, IDENTITY).unwrap_or_else(|| own.clone())),
+                        own.has_beyond() || past,
+                        Arc::new(move |_, _| {
+                            render::apply_over(&own, over, &kinds, cap, IDENTITY).unwrap_or_else(|| own.clone())
+                        }),
                     );
                     self.entries.insert(l.id, (key, Some(made)));
                 }
@@ -1006,6 +1067,9 @@ impl EffectCache {
             // memory let go of it, is new each time, and its effects were made again with it)
             let own = nested::of_layer(l).map_or_else(|| fingerprint(&l.pixels), |n| vec![u64::MAX, n.key]);
             let mut sources = vec![(own, 0, bits(linear), place)];
+            // the box its perspective or warp works over, where that isn't found in its picture
+            let over = l.bend_box().filter(|_| paper.is_none() && render::laid_over_box(&effects));
+            sources.extend(over.map(box_source));
             if let Some(p) = paper {
                 sources.push((vec![u64::from(u32::from_le_bytes(p.pixel(1, 1)))], 1, [0; 6], place));
             }
@@ -1028,7 +1092,7 @@ impl EffectCache {
                         // drawn past the picture's edges as far as it reaches, as the shapes unbent
                         // are: a bone may carry a shape out of its layer's own box
                         let shaped = bent_art.as_ref().map(|art| art.render_reaching(size.0, size.1));
-                        let made = render::apply(shaped.as_ref().unwrap_or(own), &key.effects, cap, linear);
+                        let made = render::apply_over(shaped.as_ref().unwrap_or(own), over, &key.effects, cap, linear);
                         match &key.bend {
                             Some(bend) if l.is_pixel() => {
                                 let started = std::time::Instant::now();
@@ -1086,7 +1150,7 @@ impl EffectCache {
             live.insert(g.id);
             let inside = i + 1..block_end(&d.layers, i);
             let was = self.carried.remove(&g.id);
-            let (key, own, carried) = {
+            let (mut key, own, carried) = {
                 let items = self.layers_shown(row, d, (time, fps), inside.clone());
                 // its effects work in its own space (its transform and the groups round it place them)
                 let space = self.world(row, g, time, local, fps, true);
@@ -1102,12 +1166,19 @@ impl EffectCache {
                 self.carry(g.id, key, was, carried, size);
                 continue;
             }
+            // (what a bend's box is round)
+            let mut members = Vec::new();
+            if render::laid_over_box(&key.effects) {
+                members = self.members(row, d, (time, fps), inside.clone());
+                key.sources.extend(member_sources(&members));
+            }
             if !self.have(g.id, &key) {
-                let full = render::needs_full_size(&key.effects);
                 let (to, at) = OwnSpace::laying(own.as_ref(), size);
                 let ((), list) = timing::timed(|| {
-                    let laid = (!self.full_from(g.id, &key))
-                        .then(|| laid_for(&self.layers_shown(row, d, (time, fps), inside), to, at, cap, full));
+                    let laid = (!self.full_from(g.id, &key)).then(|| {
+                        let items = self.layers_shown(row, d, (time, fps), inside);
+                        laid_for(&items, &members, to, at, cap, &key.effects)
+                    });
                     self.keep_group(g.id, key, laid, size, own);
                 });
                 timing::keep(&mut self.times, Owner::LayerGroup, &g.name, list);
@@ -1138,7 +1209,12 @@ impl EffectCache {
                 }
             })
             .collect();
-        let key = Key { sources, effects, cap, bend: None };
+        let mut key = Key { sources, effects, cap, bend: None };
+        let mut members = Vec::new();
+        if render::laid_over_box(&key.effects) {
+            members = self.members(row, d, (time, fps), 0..d.layers.len());
+            key.sources.extend(member_sources(&members));
+        }
         let was = self.carried.remove(&row.id);
         let all = 0..d.layers.len();
         let carried = group_frame(&self.layers_shown(row, d, (time, fps), all), row.id, size, &key.effects, cap);
@@ -1149,12 +1225,10 @@ impl EffectCache {
         if self.have(row.id, &key) {
             return;
         }
-        // a row's drawing's layers worked on at the quality's full size under a bending effect, a
-        // pixelate or a halftone
-        let full = render::needs_full_size(&key.effects);
         let ((), list) = timing::timed(|| {
             let laid = (!self.full_from(row.id, &key)).then(|| {
-                laid_for(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), Affine::IDENTITY, size, cap, full)
+                let items = self.layers_shown(row, d, (time, fps), 0..d.layers.len());
+                laid_for(&items, &members, Affine::IDENTITY, size, cap, &key.effects)
             });
             self.keep_group(row.id, key, laid, size, None);
         });
@@ -1198,13 +1272,13 @@ impl EffectCache {
             .collect()
     }
 
-    /// The box round what drawing `d`'s shown layers show on the canvas (row `row` at `time`), out to
-    /// whole pixels.
+    /// The box round drawing `d`'s layers' boxes on the canvas (row `row` at `time`), hidden ones'
+    /// too, out to whole pixels: what a warp on the row works over.
     fn row_area(&self, row: &AnimationLayer, d: &Drawing, time: &RowTime, fps: u32) -> IRect {
         let local = i64::from(time.frame) - i64::from(d.start);
         let mut b: Option<[f32; 4]> = None;
-        for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
-            let c = l.content_bounds();
+        for l in d.layers.iter().filter(|l| !l.is_group()) {
+            let c = l.bent_over();
             if c.is_empty() {
                 continue;
             }
@@ -1325,7 +1399,8 @@ impl EffectCache {
                 l.symbol.as_ref().and_then(|u| u.fills.as_ref()).map(|p| crate::symbol::over_paper(&l.pixels, p));
             let own = papered.as_ref().unwrap_or(&l.pixels);
             let m = self.world(row, l, time, local, clip.fps, true);
-            let made = render::apply(own, &effects, cap, [m.a, m.b, m.c, m.d]);
+            let over = l.bend_box().filter(|_| papered.is_none());
+            let made = render::apply_over(own, over, &effects, cap, [m.a, m.b, m.c, m.d]);
             return Some((made.unwrap_or_else(|| own.clone()), Affine::IDENTITY));
         }
         None
@@ -1336,6 +1411,20 @@ impl EffectCache {
 /// the place of a picture's opacity, which a layer's own source leaves 0).
 const CARRIED: u32 = 2;
 
+/// The box symbol layer `l`'s effects `effects` work over when they are carried with its frame, where
+/// that is told (see [`DrawingLayer::bend_box`]): as far as its picture reaches, as the processor
+/// takes it (see [`render::apply_over`]).
+fn carried_over(l: &DrawingLayer, effects: &[EffectKind]) -> Option<IRect> {
+    let over = l.bend_box().filter(|_| render::laid_over_box(effects))?;
+    Some(over.intersect(l.pixels.reach())).filter(|b| !b.is_empty())
+}
+
+/// What a [`Key`] holds of the box effects work over.
+fn box_source(b: IRect) -> Source {
+    let sides = [b.x0, b.y0, b.x1, b.y1].map(|v| u64::from(u32::from_ne_bytes(v.to_ne_bytes())));
+    (sides.to_vec(), 3, [0; 6], Default::default())
+}
+
 /// The frame laid out for the GPU of symbol layer `l` when its effects `effects` (worked on
 /// within `cap` pixels a side) can be carried with it: a chain the GPU runs (see
 /// [`nested::chain_runs_on_gpu`]), over a frame drawn at its own size (no camera's), and whether
@@ -1345,8 +1434,9 @@ const CARRIED: u32 = 2;
 fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> Option<(&'a Arc<Nested>, bool)> {
     let u = l.symbol.as_ref()?;
     let n = u.nested.as_ref()?;
-    let longest = n.area.width().max(n.area.height());
-    let fits = longest.saturating_add(2) <= cap.max(4) && nested::bends_within(effects, n.area, cap);
+    let area = carried_over(l, effects).map_or(n.area, |b| n.area.union(b));
+    let longest = area.width().max(area.height());
+    let fits = longest.saturating_add(2) <= cap.max(4) && nested::bends_within(effects, area, cap);
     // (a bend whose points aren't numbers stays the processor's)
     let finite = effects.iter().filter_map(nested::bend_points).flatten().all(|p| p.is_finite());
     let runs = !effects.is_empty() && nested::chain_runs_on_gpu(effects) && finite;
@@ -1467,6 +1557,7 @@ mod tests {
     use crate::project::Project;
 
     mod alike;
+    mod boxes;
     mod full_size;
     mod kept;
     mod let_go;
@@ -1782,7 +1873,7 @@ mod tests {
         assert!(Arc::ptr_eq(&frame, cache.nested(g).unwrap()));
         assert!(cache.get(g).is_some_and(Raster::is_undrawn));
         let items = cache.rows_shown(&p.scenes[0], 1, 1..3);
-        let Laid::Full(drawn) = laid_for(&items, Affine::IDENTITY, (64, 64), 2048, true) else {
+        let Laid::Full(drawn) = laid_for(&items, &[], Affine::IDENTITY, (64, 64), 2048, &frame.effects) else {
             panic!("not drawn at full size")
         };
         let want = drawn.apply((64, 64), &frame.effects, 2048, IDENTITY);
@@ -1802,7 +1893,7 @@ mod tests {
         assert_ne!(smaller.key, own.key);
         assert!(cache.get(g).is_some_and(Raster::is_undrawn));
         let items = cache.rows_shown(&p.scenes[0], 1, 1..3);
-        let Laid::Plain(together) = laid_for(&items, Affine::IDENTITY, (64, 64), 64, false) else {
+        let Laid::Plain(together) = laid_for(&items, &[], Affine::IDENTITY, (64, 64), 64, &smaller.effects) else {
             panic!("drawn at full size")
         };
         let want = render::apply(&together, &smaller.effects, 64, IDENTITY).unwrap();

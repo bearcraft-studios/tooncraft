@@ -46,6 +46,9 @@ pub struct Nested {
     /// The effects run over its composite, in order, each the GPU's to run (see [`runs_on_gpu`]):
     /// its picture is what they make of what it lays (see [`Nested::with_effects`]).
     pub effects: Vec<EffectKind>,
+    /// The box its effects work over, a perspective or a warp among them, where that is told (within
+    /// its area); else the box round what it paints, found there.
+    pub over: Option<IRect>,
     /// With the working size of the effects' quality: what it lays is worked on at that full size,
     /// as the processor works on a group's picture (see [`Nested::group`]).
     pub full: Option<u32>,
@@ -229,7 +232,8 @@ impl Nested {
         for item in &items {
             hash_item(item, &mut h);
         }
-        Nested { key: h.finish(), size, area, paper, items, made, effects: Vec::new(), full: None, smaller: None }
+        let (key, effects) = (h.finish(), Vec::new());
+        Nested { key, size, area, paper, items, made, effects, over: None, full: None, smaller: None }
     }
 
     /// What group or row `id` lays together on a canvas `size` (`items`, bottom first) under
@@ -257,7 +261,7 @@ impl Nested {
             hash_item(item, &mut h);
         }
         let key = Nested::effects_key(h.finish(), &effects);
-        Nested { key, size, area, paper: None, items, made: 0, effects, full, smaller: None }
+        Nested { key, size, area, paper: None, items, made: 0, effects, over: None, full, smaller: None }
     }
 
     /// This frame with its effects worked on within `cap` pixels a side, as the processor works
@@ -311,23 +315,35 @@ impl Nested {
         h.finish()
     }
 
+    /// The number of the frame numbered `key` whose effects work over the box `over` (none: as it
+    /// is).
+    pub fn over_key(key: u64, over: Option<IRect>) -> u64 {
+        let Some(b) = over else { return key };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (key, 0x0B_u8, b.x0, b.y0, b.x1, b.y1).hash(&mut h);
+        h.finish()
+    }
+
     /// This frame with `effects` run over its composite after those it has (a chain the GPU
     /// runs: see [`chain_runs_on_gpu`]): another picture, under a number of its own, covering
     /// as much more as a bend among them may carry its picture over, within `bound` (where the
     /// processor's picture of the frame keeps what the effects make: its holder's canvas, or
-    /// that picture's reach past it).
-    pub fn with_effects(&self, effects: Vec<EffectKind>, bound: IRect) -> Nested {
-        let key = Nested::effects_key(self.key, &effects);
+    /// that picture's reach past it). They work over the box `over` (within `bound`) where one is
+    /// given, else over the box round what the frame paints.
+    pub fn with_effects(&self, effects: Vec<EffectKind>, over: Option<IRect>, bound: IRect) -> Nested {
+        let key = Nested::over_key(Nested::effects_key(self.key, &effects), over);
         let mut all = self.effects.clone();
         all.extend(effects);
-        let area = match bend_growth(&all, (self.area.width(), self.area.height())) {
-            Some([l, t, r, b]) if !self.area.is_empty() && [l, t, r, b] != [0; 4] => {
-                let a = self.area;
-                IRect::new(a.x0 - l, a.y0 - t, a.x1 + r, a.y1 + b).intersect(bound)
+        // (what is bent lies in that box, or else anywhere in its area)
+        let from = over.unwrap_or(self.area);
+        let area = match bend_growth(&all, (from.width(), from.height())) {
+            Some([l, t, r, b]) if !self.area.is_empty() && (over.is_some() || [l, t, r, b] != [0; 4]) => {
+                let bent = IRect::new(from.x0 - l, from.y0 - t, from.x1 + r, from.y1 + b);
+                self.area.union(bent).intersect(bound)
             }
             _ => self.area,
         };
-        Nested { key, area, effects: all, ..self.clone() }
+        Nested { key, area, effects: all, over, ..self.clone() }
     }
 
     /// Every frame laid out in it, in turn (each once), those inside another before it, then
@@ -477,6 +493,7 @@ impl Nested {
             items: self.items.iter().map(|l| l.map(&mut part)).collect(),
             made: self.made,
             effects: self.effects.clone(),
+            over: self.over,
             full: self.full,
             smaller: self.smaller,
         }

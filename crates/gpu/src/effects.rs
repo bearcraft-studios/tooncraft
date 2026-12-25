@@ -25,10 +25,13 @@ use crate::{CANVAS_FORMAT, PARAMS_STRIDE, ShadersMade, extent, texture_entry, un
 
 /// A pass's numbers, as the shader reads them.
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct Fx {
     a: [f32; 4],
     size: [f32; 4],
+    /// The box a pixelate or a bend works over where it is told (left, top, right, bottom); empty:
+    /// the one found round what is painted.
+    over: [f32; 4],
 }
 
 /// A corner of a triangle a bend draws the picture through: where it shows, in fractions of the
@@ -472,7 +475,7 @@ impl EffectPasses {
         let (Some(spans), corners) = (self.spans.as_ref().map(|t| t.view.clone()), self.corners.view.clone()) else {
             return Err("no texture for the rows".into());
         };
-        let fx = Fx { a: [0.0; 4], size: [w as f32, h as f32, 0.0, 0.0] };
+        let fx = Fx { size: [w as f32, h as f32, 0.0, 0.0], ..Fx::default() };
         let rows = self.pipeline(device, Pass::Rows);
         self.pass((device, queue), encoder, &rows, (view, &corners, &spans), fx, [0, 0, 1, h]);
         let bounds = self.pipeline(device, Pass::Bounds);
@@ -559,21 +562,24 @@ impl EffectPasses {
         let fx = Fx {
             a: [work.drawn.0 as f32 / w as f32, work.drawn.1 as f32 / h as f32, 0.0, 0.0],
             size: [work.drawn.0 as f32, work.drawn.1 as f32, 0.0, 0.0],
+            ..Fx::default()
         };
         let shrink = self.pipeline(device, Pass::Shrink);
         self.pass(ends, encoder, &shrink, (&full, &corners, view(at)), fx, whole);
         at = self.worked_on(ends, encoder, effects, ((w, h), work.scale), (&views, at));
         let (dx, dy) = ((work.placed.x0 - corner.0).max(0) as u32, (work.placed.y0 - corner.1).max(0) as u32);
         if !work.averaged() {
-            let back = Fx { a: [work.scale, w as f32, h as f32, 0.0], size: [0.0, 0.0, dx as f32, dy as f32] };
+            let (a, size) = ([work.scale, w as f32, h as f32, 0.0], [0.0, 0.0, dx as f32, dy as f32]);
+            let back = Fx { a, size, ..Fx::default() };
             let pipeline = self.pipeline(device, Pass::MixBack);
             self.pass(ends, encoder, &pipeline, (view(at), &corners, dst), back, [dx, dy, placed.0, placed.1]);
             return;
         }
-        let across = Fx { a: [work.scale, w as f32, 0.0, 0.0], size: [0.0; 4] };
+        let across = Fx { a: [work.scale, w as f32, 0.0, 0.0], ..Fx::default() };
         let pipeline = self.pipeline(device, Pass::AverageX);
         self.pass(ends, encoder, &pipeline, (view(at), &corners, view(at + 1)), across, [0, 0, placed.0, h]);
-        let down = Fx { a: [work.scale, h as f32, 0.0, 0.0], size: [0.0, 0.0, dx as f32, dy as f32] };
+        let (a, size) = ([work.scale, h as f32, 0.0, 0.0], [0.0, 0.0, dx as f32, dy as f32]);
+        let down = Fx { a, size, ..Fx::default() };
         let pipeline = self.pipeline(device, Pass::AverageY);
         self.pass(ends, encoder, &pipeline, (view(at + 1), &corners, dst), down, [dx, dy, placed.0, placed.1]);
     }
@@ -602,12 +608,14 @@ impl EffectPasses {
                     };
                     let maps = self.maps(ends, &cols, &rows);
                     let pipeline = self.pipeline(ends.0, Pass::PixelateMap);
-                    self.pass(ends, encoder, &pipeline, (src, &maps, dst), Fx { a: [0.0; 4], size }, whole);
+                    let fx = Fx { size, ..Fx::default() };
+                    self.pass(ends, encoder, &pipeline, (src, &maps, dst), fx, whole);
                 }
                 EffectKind::Adjustments { hue, saturation, brightness, contrast } => {
                     let a = [*hue, *saturation, *brightness, *contrast];
                     let pipeline = self.pipeline(ends.0, Pass::AdjustWork);
-                    self.pass(ends, encoder, &pipeline, (src, &corners, dst), Fx { a, size }, whole);
+                    let fx = Fx { a, size, ..Fx::default() };
+                    self.pass(ends, encoder, &pipeline, (src, &corners, dst), fx, whole);
                 }
                 _ => continue,
             }
@@ -618,8 +626,9 @@ impl EffectPasses {
 
     /// Runs `effects` over a symbol frame's composite in `texture` (`view` its view) as the
     /// processor runs them over a picture within `cap` pixels a side (see [`render::smaller_work`]
-    /// and, under a perspective or a warp, [`render::bent_work`]): the box round what it paints
-    /// read back, and when that is larger than `cap` allows (or the bend carries it past), made
+    /// and, under a perspective or a warp, [`render::bent_work`]): the box they work over (`over`,
+    /// or else the box round what it paints, read back) taken, and when that is larger than `cap`
+    /// allows (or the bend carries it past), made
     /// smaller to the processor's sizes, the effects run there (the bend drawn from that picture
     /// into another, that much smaller again where the processor draws it so) and the result mixed
     /// back in its place; else run in place (see [`EffectPasses::run`]).
@@ -629,15 +638,19 @@ impl EffectPasses {
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         (texture, view): (&wgpu::Texture, &wgpu::TextureView),
-        effects: &[EffectKind],
+        (effects, over): (&[EffectKind], Option<IRect>),
         cap: u32,
         renders: u64,
     ) -> Result<(), String> {
         let size = (texture.width(), texture.height());
-        let Some([x0, y0, x1, y1]) = self.painted_box((device, queue), encoder, view, size, renders)? else {
-            return Ok(());
+        let painted = match over {
+            Some(told) => told,
+            None => match self.painted_box((device, queue), encoder, view, size, renders)? {
+                Some([x0, y0, x1, y1]) => IRect::new(x0, y0, x1, y1),
+                None => return Ok(()),
+            },
         };
-        let painted = IRect::new(x0, y0, x1, y1);
+        let (x0, y0) = (painted.x0, painted.y0);
         let limit = IRect::from_size(size.0, size.1);
         let bends = effects.iter().any(|k| matches!(k, EffectKind::Perspective(_) | EffectKind::Warp(_)));
         let planned = if bends {
@@ -649,7 +662,7 @@ impl EffectPasses {
             render::smaller_work(painted, cap, limit).map(|w| (w, None))
         };
         let Some((work, bent)) = planned else {
-            self.run(device, queue, encoder, (texture, view), effects, renders);
+            self.run(device, queue, encoder, (texture, view), (effects, over), renders);
             return Ok(());
         };
         self.used = renders;
@@ -671,6 +684,7 @@ impl EffectPasses {
         let fx = Fx {
             a: [pw as f32 / first.0 as f32, ph as f32 / first.1 as f32, 0.0, 0.0],
             size: [pw as f32, ph as f32, x0 as f32, y0 as f32],
+            ..Fx::default()
         };
         let shrink = self.pipeline(device, Pass::Shrink);
         let [one, other] = &views;
@@ -680,6 +694,7 @@ impl EffectPasses {
             let fx = Fx {
                 a: [first.0 as f32 / w as f32, first.1 as f32 / h as f32, 0.0, 0.0],
                 size: [first.0 as f32, first.1 as f32, 0.0, 0.0],
+                ..Fx::default()
             };
             self.pass(ends, encoder, &shrink, (one, &corners, other), fx, [0, 0, w, h]);
             at = 1;
@@ -689,7 +704,8 @@ impl EffectPasses {
         let (scale, (ox, oy), (w, h)) = match &bent {
             Some(b) => {
                 let (src, dst) = (views.get(at % 2).unwrap_or(&corners), views.get((at + 1) % 2).unwrap_or(&corners));
-                let fx = Fx { a: [w as f32, h as f32, 0.0, 0.0], size: [b.bent.0 as f32, b.bent.1 as f32, 0.0, 0.0] };
+                let size = [b.bent.0 as f32, b.bent.1 as f32, 0.0, 0.0];
+                let fx = Fx { a: [w as f32, h as f32, 0.0, 0.0], size, ..Fx::default() };
                 let tris = bend_vertices(b.tris.clone());
                 let pipeline = self.pipeline(device, Pass::BendInto);
                 let area = [0, 0, b.bent.0, b.bent.1];
@@ -700,7 +716,7 @@ impl EffectPasses {
             None => (work.scale, (x0 as f32, y0 as f32), (w, h)),
         };
         let placed = work.placed;
-        let back = Fx { a: [scale, w as f32, h as f32, 0.0], size: [0.0, 0.0, ox, oy] };
+        let back = Fx { a: [scale, w as f32, h as f32, 0.0], size: [0.0, 0.0, ox, oy], ..Fx::default() };
         let pipeline = self.pipeline(device, Pass::MixBack);
         let area = [placed.x0 as u32, placed.y0 as u32, placed.width(), placed.height()];
         self.pass(ends, encoder, &pipeline, (views.get(at % 2).unwrap_or(&corners), &corners, view), back, area);
@@ -751,15 +767,15 @@ impl EffectPasses {
         }
     }
 
-    /// Runs `effects` over the frame composited in `texture` (`view` its view), in place; `renders`
-    /// the render's number.
+    /// Runs `effects` over the frame composited in `texture` (`view` its view), in place, over the
+    /// box `over` of it (none: the box round what it paints); `renders` the render's number.
     pub(crate) fn run(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         (texture, view): (&wgpu::Texture, &wgpu::TextureView),
-        effects: &[EffectKind],
+        (effects, over): (&[EffectKind], Option<IRect>),
         renders: u64,
     ) {
         let steps = steps(effects);
@@ -769,7 +785,8 @@ impl EffectPasses {
         let (w, h) = (texture.width(), texture.height());
         self.used = renders;
         // (the box round what the frame paints, for the effects laid from it)
-        let boxed = steps.iter().any(|s| matches!(s, Step::Pixelate(_) | Step::Bend(_)));
+        let told = over.map_or([0.0; 4], |b| [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32]);
+        let boxed = over.is_none() && steps.iter().any(|s| matches!(s, Step::Pixelate(_) | Step::Bend(_)));
         let found = boxed.then(|| (self.pipeline(device, Pass::Rows), self.pipeline(device, Pass::Bounds)));
         let pipelines: Vec<wgpu::RenderPipeline> = steps
             .iter()
@@ -791,7 +808,7 @@ impl EffectPasses {
                         (src, bounds, dst): (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
                         (a, corners): ([f32; 4], Option<&[BendVertex]>),
                         (pw, ph): (u32, u32)| {
-            queue.write_buffer(&self.params, next * PARAMS_STRIDE, bytemuck::bytes_of(&Fx { a, size }));
+            queue.write_buffer(&self.params, next * PARAMS_STRIDE, bytemuck::bytes_of(&Fx { a, size, over: told }));
             // a bend's corners, in a buffer of their own (none where it has no triangle to draw)
             let corners = corners.map(|c| {
                 (!c.is_empty()).then(|| {

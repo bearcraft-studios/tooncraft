@@ -109,11 +109,20 @@ impl Img {
         img
     }
 
-    /// The part of `layer` inside `rect` (within the picture) as a working picture, as
-    /// [`Img::from_bytes`] makes of the bytes `read_rect` gives, read straight from its tiles.
+    /// The part of `layer` inside `rect` as a working picture, as [`Img::from_bytes`] makes of the
+    /// bytes `read_rect` gives, read straight from its tiles; clear where the picture ends.
     pub(super) fn from_raster(layer: &Raster, rect: IRect) -> Img {
         // (what lies past the canvas too)
         let r = rect.intersect(if layer.has_beyond() { layer.reach() } else { layer.bounds() });
+        if r != rect {
+            // (what the picture doesn't hold: clear)
+            if r.is_empty() {
+                return Img::new(rect.width() as usize, rect.height() as usize);
+            }
+            let past = |a: i32, b: i32| usize::try_from(a.saturating_sub(b)).unwrap_or(0);
+            let sides = (past(r.x0, rect.x0), past(r.y0, rect.y0), past(rect.x1, r.x1), past(rect.y1, r.y1));
+            return Img::from_raster(layer, r).padded(sides);
+        }
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut img = Img::new(w, h);
         let t = TILE as i32;
@@ -465,6 +474,17 @@ fn growth(
     }
 }
 
+/// `bounds` (of a layer's own pixels) grown by as much as `effects`, one after another, spread what
+/// lies in it; `linear` the layer's 2 × 2 map onto the canvas (see [`apply`]).
+pub(crate) fn spread(bounds: IRect, effects: &[EffectKind], linear: [f32; 4]) -> IRect {
+    effects.iter().fold(bounds, |b, kind| {
+        let origin = Vec2::new(b.x0 as f32, b.y0 as f32);
+        let (left, top, right, bottom) = growth(kind, (1.0, origin), linear, (b.width() as usize, b.height() as usize));
+        let by = |v: usize| i32::try_from(v).unwrap_or(1 << 20).min(1 << 20);
+        IRect::new(b.x0 - by(left), b.y0 - by(top), b.x1 + by(right), b.y1 + by(bottom))
+    })
+}
+
 /// A shadow's blur radius and offset in working pixels: in global space taken back through the
 /// layer's own turn and scale (`linear`, its 2 × 2 map a, b, c, d onto the canvas).
 pub(super) fn shadow_reach(radius: f32, offset: Vec2, global: bool, scale: f32, linear: [f32; 4]) -> (f32, Vec2) {
@@ -788,14 +808,34 @@ pub fn apply_art(
     Some(full.apply(size, effects, cap, linear))
 }
 
+/// Whether `effects` place anything by the box they work over: a perspective's corners and a warp's
+/// points are kept in fractions of it (a mesh's points are places of the picture).
+pub fn laid_over_box(effects: &[EffectKind]) -> bool {
+    effects.iter().any(|k| matches!(k, EffectKind::Perspective(_) | EffectKind::Warp(_)))
+}
+
 /// Runs `effects` (in order; see [`super::drawn_at`]) on `layer`'s painted part. `linear` is the
 /// layer's 2 × 2 map onto the canvas (for shadows in global space), `cap` the longest working
 /// side. None when there is nothing to draw differently: no effects, or nothing painted.
 pub fn apply(layer: &Raster, effects: &[EffectKind], cap: u32, linear: [f32; 4]) -> Option<Raster> {
+    apply_over(layer, None, effects, cap, linear)
+}
+
+/// As [`apply`], a perspective or a warp among `effects` working over `over` (as far as the
+/// picture reaches), what the layer shows wherever its ink lies in it, rather than over the box
+/// round its ink; what lies outside it isn't drawn.
+pub fn apply_over(
+    layer: &Raster,
+    over: Option<IRect>,
+    effects: &[EffectKind],
+    cap: u32,
+    linear: [f32; 4],
+) -> Option<Raster> {
     if effects.is_empty() {
         return None;
     }
-    let rect = layer.content_bounds();
+    let over = over.filter(|_| laid_over_box(effects)).map(|b| b.intersect(layer.reach()));
+    let rect = over.filter(|b| !b.is_empty()).unwrap_or_else(|| layer.content_bounds());
     if rect.is_empty() {
         return None;
     }

@@ -162,16 +162,19 @@ impl Editor {
         Some(world.then(self.view.to_screen()))
     }
 
-    /// The box the warp spans (its layer's own space): what the layer shows, for a group what the
-    /// layers in it show, or for a row what its drawing's layers show.
+    /// The box the warp spans (its layer's own space): the layer's own (see
+    /// [`DrawingLayer::bent_over`]), for a group the box round those of the layers in it, or for a
+    /// row of its drawing's layers', hidden ones' too, as the effects take it.
+    ///
+    /// [`DrawingLayer::bent_over`]: tooncraft_engine::project::DrawingLayer::bent_over
     pub(super) fn warp_box(&self, host: WarpHost) -> Option<[f32; 4]> {
         let d = self.current_drawing()?;
         let r = if host.row {
             let (local, fps) = (i64::from(self.frame) - i64::from(d.start), self.clip()?.fps);
             let mut b: Option<[f32; 4]> = None;
-            for l in d.layers.iter().filter(|l| !l.is_group() && l.visible) {
+            for l in d.layers.iter().filter(|l| !l.is_group()) {
                 let m = l.transform_at(local, fps, true).matrix().then(parents_at(&l.groups, local));
-                let c = l.content_bounds();
+                let c = l.bent_over();
                 if c.is_empty() {
                     continue;
                 }
@@ -190,26 +193,20 @@ impl Editor {
             if l.is_group() {
                 return self.group_warp_box(i);
             }
-            l.content_bounds()
+            l.bent_over()
         };
         (!r.is_empty()).then_some([r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32])
     }
 
-    /// The box round what the shown layers in drawing group `i` show (a layer in a hidden group
-    /// within it left out), in the group's own space, where its effects work on them laid together.
+    /// The box round the boxes of the layers in drawing group `i`, hidden ones' too, in the group's
+    /// own space, where its effects work on them laid together.
     fn group_warp_box(&self, i: usize) -> Option<[f32; 4]> {
         let d = self.current_drawing()?;
         let back = self.drawing_layer_world(i)?.inverse().filter(|m| m.is_finite())?;
-        let hidden = |j: usize| {
-            std::iter::once(j)
-                .chain(groups::ancestors(&d.layers, j))
-                .filter(|&k| k > i)
-                .any(|k| d.layers.get(k).is_some_and(|l| !l.visible))
-        };
         let mut b: Option<[f32; 4]> = None;
         for j in i + 1..groups::block_end(&d.layers, i) {
-            let Some(l) = d.layers.get(j).filter(|l| !l.is_group() && !hidden(j)) else { continue };
-            let c = l.content_bounds();
+            let Some(l) = d.layers.get(j).filter(|l| !l.is_group()) else { continue };
+            let c = l.bent_over();
             if c.is_empty() {
                 continue;
             }
@@ -245,7 +242,7 @@ impl Editor {
         let bend =
             at.effect_bend(&self.project.file, host.effect).and_then(|b| b.in_space(self.drawing_layer_world(layer)?));
         match (bend, drawing.layers.get(layer)) {
-            (Some(bend), Some(l)) => Some((bend.warp_points(l.content_bounds(), &w), true)),
+            (Some(bend), Some(l)) => Some((bend.warp_points(l.bent_over(), &w), true)),
             _ => Some((w, false)),
         }
     }

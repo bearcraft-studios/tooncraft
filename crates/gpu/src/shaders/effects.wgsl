@@ -8,6 +8,9 @@ struct Fx {
     a: vec4<f32>,
     // the picture's width and height in the textures (from their top left corners)
     size: vec4<f32>,
+    // the box a pixelate or a bend works over where it is told (its top left corner, and one past
+    // its bottom right); empty where it is the one found round what is painted
+    over: vec4<f32>,
 }
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -88,10 +91,9 @@ fn whole_cells(n: f32, c: f32) -> f32 {
 @fragment
 fn fs_pixelate(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let q = vec2<i32>(p.xy);
-    let lo_bytes = textureLoad(bounds, vec2<i32>(0, 0), 0);
-    let hi_bytes = textureLoad(bounds, vec2<i32>(1, 0), 0);
-    let lo = vec2<i32>(from_bytes(lo_bytes.xy), from_bytes(lo_bytes.zw));
-    let hi = vec2<i32>(from_bytes(hi_bytes.xy), from_bytes(hi_bytes.zw));
+    let worked = vec4<i32>(worked_box());
+    let lo = worked.xy;
+    let hi = worked.zw;
     if (q.x < lo.x || q.y < lo.y || q.x >= hi.x || q.y >= hi.y) {
         return textureLoad(src, q, 0);
     }
@@ -180,8 +182,11 @@ struct Bent {
     @location(1) @interpolate(flat) down: vec3<f32>,
 }
 
-// the box round what is painted: its top left corner, and one past its bottom right
-fn painted_box() -> vec4<f32> {
+// the box worked over: its top left corner, and one past its bottom right
+fn worked_box() -> vec4<f32> {
+    if (fx.over.z > fx.over.x) {
+        return fx.over;
+    }
     let lo = textureLoad(bounds, vec2<i32>(0, 0), 0);
     let hi = textureLoad(bounds, vec2<i32>(1, 0), 0);
     return vec4<f32>(vec4<i32>(from_bytes(lo.xy), from_bytes(lo.zw), from_bytes(hi.xy), from_bytes(hi.zw)));
@@ -189,7 +194,7 @@ fn painted_box() -> vec4<f32> {
 
 @vertex
 fn vs_bend(c: BendCorner) -> Bent {
-    let painted = painted_box();
+    let painted = worked_box();
     var o: Bent;
     o.across = c.across;
     o.down = c.down;
@@ -205,7 +210,7 @@ fn vs_bend(c: BendCorner) -> Bent {
 // processor mixes it; laid over what the triangles behind it drew
 @fragment
 fn fs_bend(i: Bent) -> @location(0) vec4<f32> {
-    let painted = painted_box();
+    let painted = worked_box();
     let size = painted.zw - painted.xy;
     let shows = vec3<f32>((i.at.xy - painted.xy) / size, 1.0);
     let taken = vec2<f32>(dot(i.across, shows), dot(i.down, shows)) * size - vec2<f32>(0.5);

@@ -1223,6 +1223,7 @@ fn a_symbol_s_frame_and_a_group_are_laid_only_where_they_reach() {
             })],
             made: 0,
             effects: Vec::new(),
+            over: None,
             full: None,
             smaller: None,
         })

@@ -246,6 +246,35 @@ fn a_warp_on_a_group_spans_what_it_holds_and_bends_it_together() {
 }
 
 #[test]
+fn a_groups_or_a_rows_bend_stands_round_its_hidden_layers_too() {
+    for row in [false, true] {
+        // a block from (100, 100) to (200, 200), and a hidden one from (240, 50) to (260, 70)
+        let mut p = Project::new("t", 400, 300, 12);
+        let g = p.new_layer_group("G");
+        let mut hidden = p.new_drawing_layer("Hidden");
+        hidden.pixels.paste(240, 50, 20, 20, &[255; 20 * 20 * 4]);
+        hidden.visible = false;
+        let d = &mut p.scenes[0].layers[0].drawings[0];
+        d.layers[0].pixels.paste(100, 100, 100, 100, &[255; 100 * 100 * 4]);
+        d.layers.push(hidden);
+        if !row {
+            d.layers.iter_mut().for_each(|l| l.depth = 1);
+            d.layers.insert(0, g);
+        }
+        d.settle_groups();
+        let mut e = Editor::new(p);
+        e.set_viewport(Viewport { width: 500.0, height: 400.0, density: 1.0, insets: [0.0; 4] });
+        e.select_drawing_layer(0);
+        assert!(e.add_effect(row, effects::WARP));
+        let gizmo = e.transform_gizmo().unwrap();
+        for (k, (x, y)) in [(100.0, 50.0), (260.0, 50.0), (260.0, 200.0), (100.0, 200.0)].into_iter().enumerate() {
+            let (at, want) = (&gizmo.corners[k], screen(&e, x, y));
+            assert!((at.x - want.x).abs() < 1e-3 && (at.y - want.y).abs() < 1e-3, "row {row}, corner {k}");
+        }
+    }
+}
+
+#[test]
 fn warp_and_perspective_mode_stay_through_steps_and_frames_while_there_is_something_to_bend() {
     let mode = |e: &mut Editor| {
         e.transform_gizmo();

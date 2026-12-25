@@ -3009,12 +3009,15 @@ impl Renderer {
                         // the effects it carries, over what it lays (within the quality's working
                         // size, made smaller first where the processor makes it so)
                         let laid = (&tex.texture, &tex.view);
+                        // (over the box told, in the texture's pixels)
+                        let (x, y) = (n.area.x0, n.area.y0);
+                        let over = n.over.map(|b| IRect::new(b.x0 - x, b.y0 - y, b.x1 - x, b.y1 - y));
+                        let effects = (n.effects.as_slice(), over);
                         match n.smaller {
-                            None => self.effects.run(device, queue, encoder, laid, &n.effects, renders),
+                            None => self.effects.run(device, queue, encoder, laid, effects, renders),
                             Some(cap) => {
                                 let ends = (device, queue);
-                                refused =
-                                    self.effects.run_within(ends, encoder, laid, &n.effects, cap, renders).is_err();
+                                refused = self.effects.run_within(ends, encoder, laid, effects, cap, renders).is_err();
                             }
                         }
                     }

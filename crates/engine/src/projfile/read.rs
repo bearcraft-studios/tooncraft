@@ -1882,6 +1882,7 @@ impl Reader {
             mode: if lo.and_then(|l| i64_at(l, "md")) == Some(1) { LoopMode::Boomerang } else { LoopMode::Normal },
             loop_bounds: (lo.and_then(|l| i64_at(l, "s")), lo.and_then(|l| i64_at(l, "e"))),
             framed: None,
+            holds: None,
             fills: None,
             nested: None,
         };

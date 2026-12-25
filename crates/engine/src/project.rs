@@ -204,6 +204,28 @@ impl DrawingLayer {
         }
     }
 
+    /// The box a perspective or a warp of its own works over, where that isn't the box round its
+    /// ink: a symbol drawn through its clip's camera takes the camera's rectangle, whatever moves
+    /// in it (the box round what it shows made the whole picture jump whenever a part of it reached
+    /// farther out, and wasn't the box the effect's handles stand on), any other symbol the box
+    /// round its clip's layers' boxes (see [`SymbolUse::holds`]), a picture as its file has it the
+    /// file's crop.
+    ///
+    /// [`SymbolUse::holds`]: crate::symbol::SymbolUse::holds
+    pub fn bend_box(&self) -> Option<IRect> {
+        match &self.symbol {
+            Some(u) => u.framed.map(|(w, h)| IRect::from_size(w, h)).or(u.holds),
+            None if self.is_pixel() => self.pixels.file_box(),
+            None => None,
+        }
+    }
+
+    /// The box a perspective or a warp of its own works over, which its handles stand on, and which
+    /// it adds to the box of one on a group or a row holding it.
+    pub fn bent_over(&self) -> IRect {
+        self.bend_box().unwrap_or_else(|| self.content_bounds())
+    }
+
     /// A path or text layer whose keys change what it draws gets its picture for `local` (frames
     /// from its drawing's first); whether it was drawn again.
     pub fn show_at(&mut self, local: i64) -> bool {
