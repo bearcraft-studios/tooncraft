@@ -13,6 +13,9 @@ use crate::app::{ApiError, Request, Response, Storage};
 /// The file what the person chose for a plugin is kept in, in its own folder.
 pub const GRANT_FILE: &str = "network.json";
 
+/// The most bytes of it.
+const MOST_GRANT: usize = 1 << 16;
+
 /// The most domains a manifest names.
 pub const MOST_DOMAINS: usize = 32;
 
@@ -30,7 +33,16 @@ impl Grant {
     /// read).
     pub fn read(store: &Path, id: &str) -> Grant {
         let text = std::fs::read_to_string(store.join(id).join(GRANT_FILE)).unwrap_or_default();
-        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Grant::of(&serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    /// The same, to be written again: an error if it is there and can't be read, so what the person
+    /// chose isn't written over (see [`crate::kept`]).
+    pub fn to_change(store: &Path, id: &str) -> std::io::Result<Grant> {
+        crate::kept::to_change(&store.join(id).join(GRANT_FILE), MOST_GRANT).map(|value| Grant::of(&value))
+    }
+
+    fn of(value: &Value) -> Grant {
         let allowed = value.get("allowed").and_then(Value::as_bool).unwrap_or(false);
         let asked = allowed || value.get("asked").and_then(Value::as_bool).unwrap_or(false);
         Grant { asked, allowed }
@@ -133,7 +145,8 @@ pub fn check(storage: &dyn Storage, store: &Path, id: &str, domains: &[String], 
     if !reaches(domains, &host) {
         return Check::Outside(host);
     }
-    let grant = Grant::read(store, id);
+    // (one that can't be read just now: this request isn't made, and what was chosen stays)
+    let Ok(grant) = Grant::to_change(store, id) else { return Check::Off };
     if grant.allowed {
         return Check::Go;
     }

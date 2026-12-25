@@ -1,4 +1,4 @@
-//! The pictures of a plugin's page and card: which addresses may stand for one, and whether what
+//! The pictures of a plugin's page: which addresses may stand for one, and whether what
 //! came back is one. A picture is a file of the plugin's own: in its repository, or in its folder of
 //! the app's list repository, and nowhere else.
 
@@ -40,7 +40,7 @@ impl Picture {
     }
 }
 
-/// Where the picture `written` in the README of `home` (or in its entry) is, under GitHub's files as
+/// Where the picture `written` in the README of `home` is, under GitHub's files as
 /// they are (`owner/name/HEAD/path`): a link relative to the README, or an address of the same
 /// repository's files; none if it is anything else, leaves the plugin's place, or isn't named as a
 /// PNG, JPEG or WebP.

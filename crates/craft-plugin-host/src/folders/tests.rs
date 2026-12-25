@@ -297,3 +297,23 @@ fn file_names_in_a_folder_reach_nothing_else() {
     }
     assert!(!plain_name(&"x".repeat(256)));
 }
+
+#[test]
+fn folders_granted_before_arent_written_over_while_they_cant_be_read() {
+    let store = dir("unread");
+    let id = "jane.sync";
+    let handle = |message: Value| message.get("folder").and_then(Value::as_str).map(str::to_owned);
+    assert_eq!(handle(picked(&Files, &store, id, 1, Some(("/a", "A")))).as_deref(), Some("f1"));
+    let before = Grants::read(&store, id);
+    if let Some(_shut) = crate::kept::Unreadable::new(&store.join(id).join(GRANTS_FILE)) {
+        assert_eq!(handle(picked(&Files, &store, id, 2, Some(("/b", "B")))), None, "not granted, rather than alone");
+        assert!(!revoke(&Files, &store, id, "f1") && !regrant(&Files, &store, id, "f1", "/c", "C"));
+    }
+    assert_eq!(Grants::read(&store, id), before);
+    assert_eq!(handle(picked(&Files, &store, id, 3, Some(("/b", "B")))).as_deref(), Some("f2"));
+    // damaged: put aside, and the folder picked now is granted
+    std::fs::write(store.join(id).join(GRANTS_FILE), b"{\"f1\":").unwrap();
+    assert_eq!(handle(picked(&Files, &store, id, 4, Some(("/d", "D")))).as_deref(), Some("f1"));
+    assert_eq!(std::fs::read(store.join(id).join("folders.json.damaged")).unwrap(), b"{\"f1\":");
+    let _ = std::fs::remove_dir_all(store);
+}

@@ -7,7 +7,7 @@
 //! one message changes is one step undo takes back.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -35,6 +35,9 @@ pub(crate) struct Kept {
     pub storage: Map<String, Value>,
     /// Its settings' rows as it last gave them (`ui.settings`): its card's while it is off.
     pub rows: Vec<Value>,
+    /// Its file is there and couldn't be read yet: nothing is written over it, and what it holds
+    /// comes in under what is here once it can be read ([`Kept::again`]).
+    pub unread: bool,
 }
 
 /// The most bytes of all a plugin stores.
@@ -63,13 +66,40 @@ fn data_folder(store: &Path, id: &str) -> PathBuf {
 }
 
 impl Kept {
-    /// What plugin `id` kept in `store`; nothing if there is nothing, or it doesn't read.
+    /// What plugin `id` kept in `store`; nothing if there is nothing, or it is damaged (then it is put
+    /// aside, `storage.json.damaged`). One that can't be read just now says so ([`Kept::unread`]).
     pub(crate) fn read(store: Option<&Path>, id: &str) -> Kept {
-        let read = store.and_then(|store| package::read_capped(&storage_path(store, id), MOST_KEPT * 2));
-        let value: Value = read.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(Value::Null);
+        let Some(store) = store else { return Kept::default() };
+        let Ok(value) =
+            craft_plugin_host::kept::to_change::<Map<String, Value>>(&storage_path(store, id), MOST_KEPT * 2)
+        else {
+            log::warn!("a plugin's storage can't be read just now: {id}");
+            return Kept { unread: true, ..Kept::default() };
+        };
         let part = |name: &str| value.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
         let rows = value.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
-        Kept { settings: part("settings"), storage: part("storage"), rows }
+        Kept { settings: part("settings"), storage: part("storage"), rows, unread: false }
+    }
+
+    /// A file that couldn't be read tried again: what it holds comes in under what was set since.
+    /// Whether what plugin `id` keeps in `store` is known now.
+    pub(crate) fn again(&mut self, store: Option<&Path>, id: &str) -> bool {
+        if self.unread {
+            let was = Kept::read(store, id);
+            if !was.unread {
+                let over = |mut under: Map<String, Value>, set: &mut Map<String, Value>| {
+                    under.append(set);
+                    under
+                };
+                self.settings = over(was.settings, &mut self.settings);
+                self.storage = over(was.storage, &mut self.storage);
+                if self.rows.is_empty() {
+                    self.rows = was.rows;
+                }
+                self.unread = false;
+            }
+        }
+        !self.unread
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -84,9 +114,13 @@ impl Kept {
         read_settings(rows, id, &self.settings).unwrap_or_default()
     }
 
-    /// Kept whole in `store` for `id`; false if it couldn't be.
-    pub(crate) fn write(&self, store: Option<&Path>, id: &str) -> bool {
+    /// Kept whole in `store` for `id`; false if it couldn't be (never over a file that can't be read
+    /// just now).
+    pub(crate) fn write(&mut self, store: Option<&Path>, id: &str) -> bool {
         let Some(store) = store else { return true };
+        if !self.again(Some(store), id) {
+            return false;
+        }
         package::write_whole(&storage_path(store, id), &self.bytes())
             .map_err(|e| log::warn!("a plugin's storage couldn't be kept: {id}: {e}"))
             .is_ok()
@@ -319,12 +353,11 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
         }
         "storage.get" => {
             let key = text(&args, "key")?;
-            Ok(json!({ "value": state.shared.kept.lock().map(|k| k.storage.get(key).cloned()).ok().flatten() }))
+            Ok(json!({ "value": storage_of(state)?.storage.get(key) }))
         }
         "storage.set" | "storage.delete" => storage_change(state, method, &args),
         "storage.keys" => {
-            let keys: Vec<String> =
-                state.shared.kept.lock().map(|k| k.storage.keys().cloned().collect()).unwrap_or_default();
+            let keys: Vec<String> = storage_of(state)?.storage.keys().cloned().collect();
             Ok(json!(keys))
         }
         "files.read" => {
@@ -852,7 +885,11 @@ pub(crate) fn read_settings(
 
 fn ui_settings(state: &HostState, args: &Value) -> Answer {
     let rows = arg(args, "rows").and_then(Value::as_array).ok_or_else(|| ApiError::bad("`rows` is a list"))?;
-    let kept = state.shared.kept.lock().map(|k| k.settings.clone()).unwrap_or_default();
+    let kept = state.shared.kept.lock().map(|mut k| {
+        k.again(state.shared.store.as_deref(), &state.shared.id);
+        k.settings.clone()
+    });
+    let kept = kept.unwrap_or_default();
     let settings = read_settings(rows, &state.shared.id, &kept)?;
     let numbers: Vec<f32> = settings.iter().map(PluginSetting::number).collect();
     state.shared.registry().settings = settings;
@@ -1047,9 +1084,13 @@ fn import_once(state: &mut HostState, mut args: Value) -> Answer {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = super::host::locked(&ONE);
     let key = text(&args, "once")?.to_owned();
-    // as the file has it: another copy may have noted it since this one started
-    let kept = Kept::read(state.shared.store.as_deref(), &state.shared.id).storage.get(&key).cloned();
-    if let Some(noted) = kept {
+    // as the file has it: another copy may have noted it since this one started. One that can't be
+    // read just now may hold the note: nothing is brought in until that is known
+    let kept = Kept::read(state.shared.store.as_deref(), &state.shared.id);
+    if kept.unread {
+        return Err(busy());
+    }
+    if let Some(noted) = kept.storage.get(&key).cloned() {
         super::host::locked(&state.shared.kept).storage.insert(key, noted);
         return Ok(json!({ "imported": false }));
     }
@@ -1064,12 +1105,26 @@ fn import_once(state: &mut HostState, mut args: Value) -> Answer {
     Ok(answer)
 }
 
+fn busy() -> ApiError {
+    ApiError::new("busy", "what was stored can't be read just now: try again later")
+}
+
+/// What the plugin keeps, once it is known: one whose file can't be read just now is told so, not that
+/// it kept nothing.
+fn storage_of(state: &HostState) -> Result<MutexGuard<'_, Kept>, ApiError> {
+    let Ok(mut kept) = state.shared.kept.lock() else { return Err(ApiError::refused("storage is unavailable")) };
+    if !kept.again(state.shared.store.as_deref(), &state.shared.id) {
+        return Err(busy());
+    }
+    Ok(kept)
+}
+
 fn storage_change(state: &HostState, method: &str, args: &Value) -> Answer {
     let key = text(args, "key")?;
     if key.is_empty() || key.len() > 200 {
         return Err(ApiError::bad("`key` is 1 to 200 characters"));
     }
-    let Ok(mut kept) = state.shared.kept.lock() else { return Err(ApiError::refused("storage is unavailable")) };
+    let mut kept = storage_of(state)?;
     let before = kept.storage.get(key).cloned();
     if method == "storage.set" {
         kept.storage.insert(key.to_owned(), arg(args, "value").cloned().unwrap_or(Value::Null));
@@ -1291,6 +1346,57 @@ mod tests {
         assert!(!own_name("Add") && !own_name("1a") && !own_name("a.b") && !own_name("") && !own_name(&"a".repeat(41)));
     }
 
+    /// Another program (a virus checker, a sync client) has its file open as the plugin starts.
+    #[test]
+    fn what_a_plugin_stored_isnt_written_over_while_it_cant_be_read() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-kept-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("jane.grid").join("storage.json");
+        std::fs::create_dir_all(dir.join("jane.grid")).unwrap();
+        let was = br#"{"settings":{"size":9.0},"storage":{"count":3,"name":"Mine"},"rows":[{"key":"size"}]}"#;
+        std::fs::write(&path, was).unwrap();
+        let start = || {
+            let app = super::super::artwork::ToonApp::new(std::sync::Weak::new()).side();
+            let (id, version) = ("jane.grid".to_owned(), "1.0.0".to_owned());
+            let weak = std::sync::Weak::new();
+            HostState::bare(HostShared::new(id, "Test".into(), version, Some(dir.clone()), weak, app))
+        };
+        let Some(shut) = crate::unreadable_tests::Shut::at(&path) else { return };
+        let (mut state, mut other) = (start(), start());
+        let set = json!({ "key": "count", "value": 1 });
+        for (method, args) in [
+            ("storage.get", json!({ "key": "count" })),
+            ("storage.set", set.clone()),
+            ("storage.delete", json!({ "key": "name" })),
+            ("storage.keys", Value::Null),
+            ("brushes.import", json!({ "once": "stock", "data": "" })),
+        ] {
+            assert_eq!(call(&mut state, method, args).unwrap_err().code, "busy", "{method}");
+        }
+        // what its card set meanwhile waits
+        {
+            let mut kept = state.shared.kept.lock().unwrap();
+            kept.settings.insert("on".into(), json!(true));
+            assert!(!kept.write(Some(&dir), "jane.grid"));
+        }
+        drop(shut);
+        assert_eq!(std::fs::read(&path).unwrap(), was, "as it was");
+        // readable again: its settings' rows start at what was kept,
+        let row = json!({ "type": "slider", "key": "size", "label": "Size", "least": 0, "most": 20, "value": 4 });
+        call(&mut other, "ui.settings", json!({ "rows": [row] })).unwrap();
+        assert_eq!(other.shared.registry().settings[0].number(), 9.0);
+        // and all of it is there, and what was set since
+        std::fs::write(&path, was).unwrap();
+        assert_eq!(call(&mut state, "storage.get", json!({ "key": "count" })).unwrap(), json!({ "value": 3 }));
+        call(&mut state, "storage.set", set).unwrap();
+        let read = Kept::read(Some(&dir), "jane.grid");
+        assert_eq!(Value::Object(read.storage), json!({ "count": 1, "name": "Mine" }));
+        assert_eq!(Value::Object(read.settings), json!({ "size": 9.0, "on": true }));
+        assert_eq!(read.rows, [json!({ "key": "size" })]);
+        assert_eq!(std::fs::read_dir(dir.join("jane.grid")).unwrap().count(), 1, "nothing put aside");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn what_a_plugin_stores_is_kept_whole_and_read_again() {
         let dir = std::env::temp_dir().join(format!("tooncraft-kept-{}", std::process::id()));
@@ -1307,8 +1413,11 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(names, ["storage.json"]);
+        // a damaged file is nothing kept, and is put aside
         std::fs::write(dir.join("jane.grid").join("storage.json"), b"{").unwrap();
-        assert!(Kept::read(Some(&dir), "jane.grid").storage.is_empty());
+        let read = Kept::read(Some(&dir), "jane.grid");
+        assert!(read.storage.is_empty() && !read.unread);
+        assert_eq!(std::fs::read(dir.join("jane.grid").join("storage.json.damaged")).unwrap(), b"{");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

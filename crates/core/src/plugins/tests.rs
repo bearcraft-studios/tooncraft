@@ -1749,3 +1749,81 @@ fn a_plugin_reads_sets_and_keys_a_layers_own_keys_and_a_path_or_vector_layers_po
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Another program (a virus checker, a sync client) has `on.json` and `added` open as the app starts.
+#[test]
+fn which_plugins_are_on_and_were_added_isnt_written_over_while_it_cant_be_read() {
+    let dir = store("unread-on");
+    let code = scripted(&[], &[]);
+    let file = |id: &str| package_of(&manifest(id, "1.0.0"), &code, &[]);
+    let (own, gone) = (file("jane.own"), file("jane.gone"));
+    let bundled: [(&str, &[u8]); 2] = [("own", &own), ("gone", &gone)];
+    let start = || Plugins::kept_in(Some(dir.clone()), &bundled);
+    let ids = |plugins: &Plugins| plugins.plugins().into_iter().map(|p| p.id).collect::<Vec<_>>();
+    let kept_on = || serde_json::from_slice::<Value>(&std::fs::read(dir.join("on.json")).unwrap()).unwrap();
+    {
+        let plugins = start();
+        assert_eq!(plugins.set_on("jane.own".into(), true), None);
+        assert!(plugins.remove("jane.gone".into()));
+    }
+    let on = std::fs::read(dir.join("on.json")).unwrap();
+    let added = std::fs::read(dir.join("added")).unwrap();
+    {
+        let Some(on_shut) = crate::unreadable_tests::Shut::at(&dir.join("on.json")) else { return };
+        let added_shut = crate::unreadable_tests::Shut::at(&dir.join("added"));
+        let plugins = start();
+        // what was removed stays removed, and nothing is written over either file
+        assert_eq!(ids(&plugins), ["jane.own"]);
+        assert!(plugins.host("jane.own").is_none());
+        assert!(plugins.set_restricted(false));
+        assert_eq!(plugins.install(file("jane.new")), None);
+        drop((on_shut, added_shut));
+        assert_eq!(std::fs::read(dir.join("on.json")).unwrap(), on);
+        assert_eq!(std::fs::read(dir.join("added")).unwrap(), added);
+        // readable again: a later change keeps what the file had of the rest
+        assert_eq!(plugins.set_on("jane.new".into(), true), None);
+        assert_eq!(kept_on(), json!({ "jane.new": true, "jane.own": true }));
+        assert_eq!(plugins.set_on("jane.new".into(), false), None);
+        assert_eq!(kept_on(), json!({ "jane.new": false, "jane.own": true }));
+    }
+    let plugins = start();
+    assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.own").is_some()), "on as it was");
+    assert_eq!(ids(&plugins), ["jane.new", "jane.own"]);
+    assert_eq!(std::fs::read(dir.join("added")).unwrap(), added);
+    drop(plugins);
+    // one removed and imported again while the file can't be read comes back off, as a new one does
+    {
+        let Some(shut) = crate::unreadable_tests::Shut::at(&dir.join("on.json")) else { return };
+        let plugins = start();
+        assert!(plugins.remove("jane.own".into()));
+        assert_eq!(plugins.install(file("jane.own")), None);
+        drop(shut);
+        assert_eq!(plugins.set_on("jane.new".into(), true), None);
+        assert_eq!(kept_on(), json!({ "jane.new": true, "jane.own": false }));
+    }
+    // damaged: put aside, not lost
+    std::fs::write(dir.join("on.json"), b"{").unwrap();
+    let plugins = start();
+    assert!(plugins.host("jane.own").is_none());
+    assert_eq!(std::fs::read(dir.join("on.json.damaged")).unwrap(), b"{");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn restricted_mode_as_kept_isnt_written_over_while_it_cant_be_read() {
+    let dir = store("unread-restricted");
+    let start = || Plugins::kept_in(Some(dir.clone()), &[]);
+    {
+        let plugins = start();
+        let outside = package_of(&manifest("jane.outside", "1.0.0"), &scripted(&[], &[]), &[]);
+        assert_eq!(plugins.install(outside), None);
+        assert!(plugins.set_restricted(true));
+    }
+    // (with a plugin from outside kept, a start that takes the file for missing writes "off")
+    let Some(shut) = crate::unreadable_tests::Shut::at(&dir.join("restricted")) else { return };
+    let plugins = start();
+    assert!(plugins.restricted(), "on while it isn't known");
+    drop(shut);
+    assert_eq!(std::fs::read(dir.join("restricted")).unwrap(), b"on");
+    let _ = std::fs::remove_dir_all(dir);
+}

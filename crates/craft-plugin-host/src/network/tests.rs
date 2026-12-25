@@ -251,3 +251,20 @@ fn a_redirect_without_a_location_or_one_round_and_round_ends() {
     assert!(follow(&[], asking("GET", "https://a.test/a"), fetch).response.error.is_some());
     assert_eq!(made.borrow().len(), 1);
 }
+
+#[test]
+fn what_the_person_chose_isnt_written_over_while_it_cant_be_read() {
+    let store = dir("unread");
+    let (id, url) = ("jane.weather", "https://api.example.com/today");
+    set(&Files, &store, id, true).unwrap();
+    if let Some(_shut) = crate::kept::Unreadable::new(&store.join(id).join(GRANT_FILE)) {
+        assert_eq!(check(&Files, &store, id, &[], url), Check::Off, "not made, and not asked anew");
+    }
+    assert_eq!(Grant::read(&store, id), Grant { asked: true, allowed: true });
+    assert_eq!(check(&Files, &store, id, &[], url), Check::Go);
+    // a damaged one is nothing chosen, and stays beside the new one
+    std::fs::write(store.join(id).join(GRANT_FILE), b"{\"allowed\":tr").unwrap();
+    assert_eq!(check(&Files, &store, id, &[], url), Check::Asking);
+    assert_eq!(std::fs::read(store.join(id).join("network.json.damaged")).unwrap(), b"{\"allowed\":tr");
+    let _ = std::fs::remove_dir_all(store);
+}

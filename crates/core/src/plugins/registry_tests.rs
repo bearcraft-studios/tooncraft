@@ -442,7 +442,7 @@ fn a_plugin_in_a_folder_of_the_list_s_repository_shows_installs_and_updates_like
     let list = registry.refresh(true);
     assert_eq!(list.cards.len(), 1);
     let card = &list.cards[0];
-    assert_eq!((card.repo.as_str(), card.picture.as_deref()), (LIST_REPO, Some(TOOLS_SHOT)));
+    assert_eq!((card.repo.as_str(), card.picture.as_deref()), (LIST_REPO, None), "cards show no picture");
     assert_eq!((card.downloads, card.installed.as_deref()), (12, None));
     // its page: its README from its folder, its own picture and no other, its notes without any
     let page = registry.load_page(TOOLS.to_owned()).unwrap();

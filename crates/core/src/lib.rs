@@ -4507,6 +4507,8 @@ mod timed_tries;
 #[cfg(test)]
 mod undo_frames_tests;
 #[cfg(test)]
+mod unreadable_tests;
+#[cfg(test)]
 mod vendored_tests;
 #[cfg(test)]
 mod video_playback_tests;

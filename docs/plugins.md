@@ -109,7 +109,8 @@ their SHA-256 beside them; a kept plugin whose files changed on the disk is pass
 
 **Where it is kept.** `<plugin folder>/<id>/<version>/`, with `data/` (the plugin's own files) and
 `storage.json` (its settings and what it stores) beside the version: an update keeps them, Remove
-deletes them.
+deletes them. A file the app keeps here that can't be read just now is never written over, and a
+damaged one is put aside (`<name>.damaged`) before a new one takes its place.
 
 ## How a plugin runs
 
@@ -283,7 +284,7 @@ A plugin's own changes send no events, so plugins can't set each other off in a 
 
 | Method | |
 |---|---|
-| `storage.get { key }`, `storage.set { key, value }`, `storage.delete { key }`, `storage.keys` | Any JSON value, kept with the plugin (1 MiB in all). |
+| `storage.get { key }`, `storage.set { key, value }`, `storage.delete { key }`, `storage.keys` | Any JSON value, kept with the plugin (1 MiB in all). `busy` while what it stored can't be read (another program has the file open): try again later rather than start afresh. So does `brushes.import` with `once`. |
 | `files.read { path }`, `files.write { path, data }`, `files.list { path? }`, `files.delete { path }` | Its own `data/` folder; `data` is base64. A path out of it is refused. |
 | `assets.read { path }` | A file from its package's `assets/`. |
 | `files.pick { accept? }` | A file the person picks, copied into `data/picked/` and told as a `picked` message (`files` empty if none was picked). `accept` lists MIME types (`image/png`); none, or one the platform doesn't know: any file. |

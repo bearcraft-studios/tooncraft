@@ -5233,29 +5233,28 @@ fn browse_s_search_clears_with_a_tap_on_the_mark_at_its_right() {
 }
 
 #[test]
-fn a_plugin_kept_in_the_list_s_folders_and_its_pictures_show_in_browse_and_on_its_page() {
+fn a_plugin_kept_in_the_list_s_folders_shows_in_browse_and_its_pictures_on_its_page() {
     let mut s = PluginsStage::new("folders");
     s.click("Browse Plugins");
     assert!(s.shows("Sketch Aids") && s.shows("Showing 4 plugins"));
-    // the pictures of the cards in sight, those with one (Grid Tools' and Sketch Aids')
-    assert_eq!(s.state.settings.plugins.store.pictures.have(), 2);
+    // no card has a picture, whatever the list says of one
+    assert_eq!(s.state.settings.plugins.store.pictures.have(), 0);
     s.click("Sketch Aids");
     assert!(s.shows("Rulers and guides.") && s.shows("github.com/bearcraft-studios/tooncraft-plugins"));
-    // its README's picture (the two cards' and this one: three), under its words; a tap shows it
-    // over the window, a tap more closes it
-    assert!(s.state.settings.plugins.store.pictures.have() >= 3);
+    // its README's picture, under its words; a tap shows it over the window, a tap more closes it
+    assert_eq!(s.state.settings.plugins.store.pictures.have(), 1);
     assert!(!s.state.settings.plugins.store.pictures.is_open());
     s.click_above("Rulers and guides.", -80.0);
     assert!(s.state.settings.plugins.store.pictures.is_open());
     s.click_above("Rulers and guides.", -80.0);
     assert!(!s.state.settings.plugins.store.pictures.is_open());
-    // leaving the page lets its pictures go; the cards' stay
+    // leaving the page lets its pictures go
     s.click("Browse");
-    assert_eq!(s.state.settings.plugins.store.pictures.have(), 2);
+    assert_eq!(s.state.settings.plugins.store.pictures.have(), 0);
     // a plugin's own repository's: its README's picture too
     s.click("Grid Tools");
     // (it is under the fold: read, as the page asks for its pictures once it opens)
-    assert!(s.state.settings.plugins.store.pictures.have() >= 3);
+    assert!(s.state.settings.plugins.store.pictures.have() >= 1);
 }
 
 #[test]

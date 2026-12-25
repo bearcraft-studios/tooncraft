@@ -71,7 +71,8 @@ pub enum Placing<'a> {
     New,
     /// Beside document `id`, in its stack.
     Beside(&'a str),
-    /// In document `id`'s place, which goes (refused while it is open).
+    /// In document `id`'s place, which goes (refused while it is open, or if it changed as the file
+    /// was read).
     Replace(&'a str),
 }
 
@@ -204,7 +205,18 @@ pub fn call(method: &str, args: &Value, access: Option<&dyn DocumentAccess>, at:
                 }
                 None => {
                     let from = Place::of(args, at)?;
+                    // (what the document replaced holds, before and after the file is read, which
+                    // takes a while with a big one or a folder far away: changed meanwhile, it stays)
+                    let held = || -> Result<Option<String>, ApiError> {
+                        let Placing::Replace(id) = placing else { return Ok(None) };
+                        let listed = access.list().map_err(|e| e.to_api())?;
+                        Ok(listed.into_iter().find(|d| d.document == id).map(|d| d.revision))
+                    };
+                    let before = held()?;
                     let (local, _passing) = from.local(at.scratch)?;
+                    if held()? != before {
+                        return Err(DocumentError::Busy("it changed as the file was read".into()).to_api());
+                    }
                     access.import(&local, &from.name(), placing, naming)
                 }
             };

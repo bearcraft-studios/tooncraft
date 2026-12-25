@@ -160,9 +160,9 @@ pub struct Entry {
     pub repo: String,
     /// Its folder in the list's repository, if it lives there (`folders` in the list).
     pub folder: Option<String>,
-    /// The picture its card shows, if any: where it is under GitHub's files
-    /// ([`pictures::address`]).
-    pub picture: Option<String>,
+    /// Its author's page on GitHub, if known: of whoever its repository is under, or for a plugin in
+    /// a folder the entry's `authorUrl`.
+    pub author_url: Option<String>,
     /// The apps it runs in, by id.
     pub apps: Vec<String>,
     /// The oldest version of each app it runs on, by app id; `*` for every app it names.
@@ -268,6 +268,15 @@ fn plain(v: Option<&Value>, most: usize) -> Option<String> {
     (!text.is_empty() && shows_plainly(text, most)).then(|| text.to_owned())
 }
 
+/// Whether `url` is a page on GitHub: https, there and nowhere else, its path plain.
+fn github_page(url: &str) -> bool {
+    url.len() <= 200
+        && url.strip_prefix(WEB).and_then(|rest| rest.strip_prefix('/')).is_some_and(|path| {
+            path.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+        })
+}
+
 /// One entry of the list, or why not: of a plugin in a folder of the list's repository `list_repo`,
 /// if one is given, else in a repository of its own.
 fn entry(v: &Value, at: usize, list_repo: Option<&str>) -> Result<Entry, Why> {
@@ -320,10 +329,25 @@ fn entry(v: &Value, at: usize, list_repo: Option<&str>) -> Result<Entry, Why> {
         }
         Some(_) => return Err(Why::Tags),
     };
-    // a picture that may not show is passed over, and the card goes without
-    let picture = v.get("picture").and_then(Value::as_str).and_then(|p| pictures::address(&home, p));
     let Home { repo, folder } = home;
-    Ok(Entry { id: id.to_owned(), name, author, description, repo, folder, picture, apps, min_app_version, tags, at })
+    // (one that isn't a page on GitHub is passed over: the author's name is then only a name)
+    let author_url = match folder {
+        Some(_) => v.get("authorUrl").and_then(Value::as_str).filter(|url| github_page(url)).map(str::to_owned),
+        None => repo.split_once('/').map(|(owner, _)| format!("{WEB}/{owner}")),
+    };
+    Ok(Entry {
+        id: id.to_owned(),
+        name,
+        author,
+        description,
+        repo,
+        folder,
+        author_url,
+        apps,
+        min_app_version,
+        tags,
+        at,
+    })
 }
 
 /// `plugins.json` of the repository `list_repo` read: an object holding `plugins`, each in a
@@ -529,12 +553,39 @@ pub enum Sort {
     Name,
 }
 
-/// What Browse shows of the list: a search, the order, and whether only what is installed.
+/// Which plugins Browse shows, by whether they are installed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Show {
+    #[default]
+    All,
+    Installed,
+    NotInstalled,
+}
+
+/// What Browse shows of the list: a search, the order, and which by whether they are installed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Browse {
     pub query: String,
     pub sort: Sort,
+    /// As [`Show::Installed`], for an app with that switch alone.
     pub installed_only: bool,
+    pub show: Show,
+    /// The plugins (by id) `show` counts as installed: those that were when the person last came to
+    /// the list, so that none comes or goes under their finger; none: those installed now.
+    pub installed_then: Option<HashSet<String>>,
+}
+
+impl Browse {
+    /// Whether the plugin `id`, `installed` now or not, is among those it shows.
+    fn shows(&self, id: &str, installed: bool) -> bool {
+        let counted = self.installed_then.as_ref().map_or(installed, |then| then.contains(id));
+        let wanted = match self.show {
+            Show::All => true,
+            Show::Installed => counted,
+            Show::NotInstalled => !counted,
+        };
+        wanted && (installed || !self.installed_only)
+    }
 }
 
 /// A plugin as Browse shows it.
@@ -553,7 +604,7 @@ pub struct Listing {
 }
 
 /// What Browse lists: the entries that run in `app` and its version, not of an id of the app's own
-/// (unless they live in the app's list repository), found by `browse`'s search (and only those installed, if it says), in its order; each with its
+/// (unless they live in the app's list repository), found by `browse`'s search (and only those installed, or not, if it says), in its order; each with its
 /// downloads and when it was updated (`stats`), the newest version known (`latest`, by id: the
 /// releases read, over the downloads file's), and whether it is installed and a newer version is
 /// known.
@@ -577,7 +628,7 @@ pub fn listings(
             let newest = read.map(|(v, _)| v.clone()).or_else(|| counted.and_then(|c| c.latest.clone()));
             let updated = read.and_then(|(_, t)| t.clone()).or_else(|| counted.and_then(|c| c.updated.clone()));
             let here = installed.iter().find(|i| i.id == e.id).map(|i| i.version.clone());
-            if browse.installed_only && here.is_none() {
+            if !browse.shows(&e.id, here.is_some()) {
                 return None;
             }
             let update = matches!((&here, &newest), (Some(here), Some(newest)) if newer(newest, here));
@@ -1099,10 +1150,17 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// `state.json` changed by `change`, written whole.
+    /// `state.json` changed by `change`, written whole; left as it is while it can't be read (where
+    /// each plugin came from is in it), one that is damaged put aside.
     fn change_state(&self, change: impl FnOnce(&mut State)) {
         let _held = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut state = self.read_state();
+        let mut state: State = match crate::kept::to_change(&self.folder.join(STATE), MOST_LIST) {
+            Ok(state) => state,
+            Err(e) => {
+                log::warn!("the plugin store's notes can't be read, so they stay as they are: {e}");
+                return;
+            }
+        };
         change(&mut state);
         if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
             let written = self.storage.write_whole(&self.folder.join(STATE), &bytes);
@@ -1481,20 +1539,13 @@ impl Store {
     }
 
     /// The newest version known of the plugin at each of `homes` (by id): its release as kept, else
-    /// (and always for one in a folder) the downloads file's, which counts the plugins of the list:
-    /// what it says of an id isn't of a plugin that came from another repository.
+    /// (and always for one in a folder) the downloads file's.
     fn latest_known(&self, catalogue: Option<&Catalogue>, homes: &BTreeMap<String, Home>) -> BTreeMap<String, String> {
         homes
             .iter()
             .filter_map(|(id, home)| {
                 let release = home.folder.is_none().then(|| self.kept_release(&home.repo)).flatten().map(|r| r.version);
-                let listed = catalogue.and_then(|c| c.registry.entry(id)).map(Entry::home);
-                let of_the_list = match &home.folder {
-                    Some(_) => home.repo.eq_ignore_ascii_case(&self.sources.repo),
-                    None => listed.is_some_and(|l| l.folder.is_none() && l.repo.eq_ignore_ascii_case(&home.repo)),
-                };
-                let stats = catalogue.map(|c| &c.stats).filter(|_| of_the_list);
-                let counted = || stats.and_then(|s| s.plugins.get(id)).and_then(|c| c.latest.clone());
+                let counted = || catalogue.and_then(|c| c.stats.plugins.get(id)).and_then(|c| c.latest.clone());
                 Some((id.clone(), release.or_else(counted)?))
             })
             .collect()

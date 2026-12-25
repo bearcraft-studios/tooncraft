@@ -162,6 +162,9 @@ impl FolderAccess for PlainFolderAccess {
 /// The file a plugin's folders are kept in, in its own folder.
 pub const GRANTS_FILE: &str = "folders.json";
 
+/// The most bytes of it.
+const MOST_GRANTS_FILE: usize = 1 << 20;
+
 /// The most folders one plugin may be granted.
 pub const MOST_GRANTS: usize = 16;
 
@@ -204,15 +207,23 @@ impl Grants {
     /// Plugin `id`'s grants as kept under `store` (none if there are none, or they don't read).
     pub fn read(store: &Path, id: &str) -> Grants {
         let text = std::fs::read_to_string(store.join(id).join(GRANTS_FILE)).unwrap_or_default();
-        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Grants::of(&serde_json::from_str(&text).unwrap_or_default(), store, id)
+    }
+
+    /// The same, to be changed and written again: an error if they are there and can't be read, so
+    /// that they aren't written over with the one just picked (see [`crate::kept`]).
+    pub fn to_change(store: &Path, id: &str) -> std::io::Result<Grants> {
+        let map = crate::kept::to_change(&store.join(id).join(GRANTS_FILE), MOST_GRANTS_FILE)?;
+        Ok(Grants::of(&map, store, id))
+    }
+
+    fn of(map: &serde_json::Map<String, Value>, store: &Path, id: &str) -> Grants {
         let mut folders = BTreeMap::new();
-        if let Some(map) = value.as_object() {
-            for (handle, grant) in map.iter().take(MOST_GRANTS) {
-                let location = grant.get("location").and_then(Value::as_str);
-                let label = grant.get("label").and_then(Value::as_str).unwrap_or_default();
-                if let Some(location) = location.filter(|l| !l.is_empty()) {
-                    folders.insert(handle.clone(), Grant { location: location.to_owned(), label: label.to_owned() });
-                }
+        for (handle, grant) in map.iter().take(MOST_GRANTS) {
+            let location = grant.get("location").and_then(Value::as_str);
+            let label = grant.get("label").and_then(Value::as_str).unwrap_or_default();
+            if let Some(location) = location.filter(|l| !l.is_empty()) {
+                folders.insert(handle.clone(), Grant { location: location.to_owned(), label: label.to_owned() });
             }
         }
         Grants { folders, notes: BTreeMap::new(), home: Some(store.join(id)) }
@@ -473,7 +484,7 @@ pub fn pick_folder(platform: Option<&dyn PluginPlatform>, plugin: &str, request:
 /// "folder": <handle or null>, "label" }`. A folder granted before keeps its handle.
 pub fn picked(storage: &dyn Storage, store: &Path, id: &str, request: u64, picked: Option<(&str, &str)>) -> Value {
     let granted = picked.filter(|(location, _)| !location.is_empty()).and_then(|(location, label)| {
-        let mut grants = Grants::read(store, id);
+        let mut grants = Grants::to_change(store, id).ok()?;
         let handle = grants.grant(location, label)?;
         grants.write(storage, store, id).ok()?;
         Some((handle, label.to_owned()))
@@ -489,7 +500,7 @@ pub fn picked(storage: &dyn Storage, store: &Path, id: &str, request: u64, picke
 /// Folder `handle` taken back from plugin `id` (on its card), with its notes; whether it was
 /// granted. The grants left are kept whole.
 pub fn revoke(storage: &dyn Storage, store: &Path, id: &str, handle: &str) -> bool {
-    let mut grants = Grants::read(store, id);
+    let Ok(mut grants) = Grants::to_change(store, id) else { return false };
     let notes = grants.notes_path(handle);
     if !grants.revoke(handle) || grants.write(storage, store, id).is_err() {
         return false;
@@ -504,7 +515,7 @@ pub fn revoke(storage: &dyn Storage, store: &Path, id: &str, handle: &str) -> bo
 /// plugin keeps its handle, now reaching that folder (its permission given again, or another folder
 /// in its place). What it noted of another folder goes. Whether it was granted and is kept.
 pub fn regrant(storage: &dyn Storage, store: &Path, id: &str, handle: &str, location: &str, label: &str) -> bool {
-    let mut grants = Grants::read(store, id);
+    let Ok(mut grants) = Grants::to_change(store, id) else { return false };
     let Some(before) = grants.get(handle).cloned() else { return false };
     if location.is_empty() {
         return false;

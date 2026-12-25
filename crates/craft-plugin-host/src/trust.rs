@@ -117,7 +117,8 @@ pub fn safe_mode_question(app: &App, names: &[String]) -> String {
 }
 
 /// What a plugin from outside the app says while Restricted mode keeps it off.
-pub const RESTRICTED_NOTE: &str = "Restricted mode is on, so plugins from outside the app don't run. Turn it off at the top of this page to use this one.";
+pub const RESTRICTED_NOTE: &str =
+    "Restricted mode is on, so community plugins don't run. Turn it off at the top of this page to use this one.";
 
 /// What turning Restricted mode off asks first.
 pub fn full_access_warning(app: &App) -> String {

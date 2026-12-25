@@ -102,15 +102,22 @@ pub(crate) fn grants(store: &Path, id: &str) -> Grants {
 
 /// Folder control `key` of plugin `id` (kept in `store`) given the folder at `location`, called
 /// `label` (none: taken back); whether it was kept. What the plugin noted of the folder before
-/// (`files.note`) goes either way: it was of another folder.
+/// (`files.note`) goes either way: it was of another folder. While the folders kept can't be read,
+/// nothing changes (they would be written over with this one alone).
 pub(crate) fn choose(store: &Path, id: &str, key: &str, chosen: Option<(String, String)>) -> bool {
+    let mut grants = match Grants::to_change(store, id) {
+        Ok(grants) => grants,
+        Err(e) => {
+            log::warn!("a plugin's folders can't be read just now: {id}: {e}");
+            return false;
+        }
+    };
     let notes = store.join(id).join(shared::NOTES_FOLDER).join(format!("{key}.json"));
     if let Err(e) = std::fs::remove_file(&notes)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         log::warn!("a plugin's notes of its folder couldn't be let go of: {id}: {e}");
     }
-    let mut grants = Grants::read(store, id);
     match chosen {
         Some((location, label)) => grants.insert(key, Grant { location, label }),
         None => {
@@ -121,4 +128,30 @@ pub(crate) fn choose(store: &Path, id: &str, key: &str, chosen: Option<(String, 
         .write(&super::package::ToonStorage, store, id)
         .map_err(|e| log::warn!("a plugin's folder couldn't be kept: {id}: {e}"))
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_picked_on_a_card_arent_written_over_while_they_cant_be_read() {
+        let store = crate::plugins::tests::store("unread-folders");
+        let id = "jane.sync";
+        std::fs::create_dir_all(store.join(id).join(shared::NOTES_FOLDER)).unwrap();
+        let pick = |key, at: &str| choose(&store, id, key, Some((at.to_owned(), at.to_owned())));
+        assert!(pick("a", "/a"));
+        let notes = store.join(id).join(shared::NOTES_FOLDER).join("a.json");
+        std::fs::write(&notes, b"{}").unwrap();
+        let before = grants(&store, id);
+        let Some(shut) = crate::unreadable_tests::Shut::at(&store.join(id).join(shared::GRANTS_FILE)) else { return };
+        assert!(!pick("b", "/b"), "not kept, rather than alone");
+        assert!(!choose(&store, id, "a", None) && !pick("a", "/c"));
+        drop(shut);
+        assert_eq!(grants(&store, id), before);
+        assert!(notes.exists(), "its notes of the folder it still has");
+        assert!(pick("b", "/b"));
+        assert_eq!(grants(&store, id).all().count(), 2);
+        let _ = std::fs::remove_dir_all(store);
+    }
 }

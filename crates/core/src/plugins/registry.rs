@@ -87,7 +87,7 @@ pub struct RegistryCard {
     pub description: String,
     /// `owner/name` on GitHub: its author's, or the list's own for a plugin kept in it.
     pub repo: String,
-    /// The picture it shows, if any: what [`PluginRegistry::load_picture`] takes.
+    /// None: the store's cards show no picture (the shared store no longer reads one from the list).
     pub picture: Option<String>,
     pub downloads: u64,
     /// Its downloads as a number set apart by thousands: "1,234".
@@ -345,7 +345,7 @@ fn card(listing: &Listing) -> RegistryCard {
         author_line: format!("By {}", e.author),
         description: e.description.clone(),
         repo: e.repo.clone(),
-        picture: e.picture.clone(),
+        picture: None,
         downloads: listing.downloads,
         downloads_count: grouped(listing.downloads),
         downloads_text: downloads_text(listing.downloads),

@@ -126,6 +126,31 @@ impl DocumentAccess for Fake {
     }
 }
 
+/// The documents, the first written on (saved, and shut again) between one look at them and the next.
+struct WrittenOn(Fake);
+
+impl DocumentAccess for WrittenOn {
+    fn list(&self) -> Result<Vec<DocumentEntry>, DocumentError> {
+        let listed = self.0.list();
+        self.0.docs.lock().unwrap()[0].bytes.push(b'!');
+        listed
+    }
+
+    fn export(&self, document: Option<&str>, format: &str, to: &Path) -> Result<Exported, DocumentError> {
+        self.0.export(document, format, to)
+    }
+
+    fn import(
+        &self,
+        from: &Path,
+        file: &str,
+        to: Placing<'_>,
+        naming: Naming<'_>,
+    ) -> Result<DocumentEntry, DocumentError> {
+        self.0.import(from, file, to, naming)
+    }
+}
+
 fn dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("craft-documents-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -239,6 +264,25 @@ fn a_document_is_written_into_a_granted_folder_or_its_own_or_handed_over() {
     let out = json!({ "document": "a1", "to": { "folder": "f1", "path": "../Cat.doc" } });
     assert_eq!(call("document.export", &out, Some(&app), &at).map_err(|e| e.code), Err("bad_arguments"));
     assert!(std::fs::read_dir(&scratch).map(|d| d.count()).unwrap_or(0) == 0, "no file left on its way");
+}
+
+#[test]
+fn a_document_written_on_as_the_file_is_read_is_not_replaced() {
+    let app = WrittenOn(Fake::with(&[("a1", "Cat", "meow"), ("a2", "Dog", "woof")]));
+    let f = Folders::new("written-on");
+    let (data, scratch) = (f.data(), f.scratch());
+    let at = at!(f, data, scratch);
+    std::fs::write(f.folder.join("Cat.doc"), b"DOC:Cat:purr").unwrap();
+    let import = |to: &str, id: &str| {
+        let mut args = json!({ "folder": "f1", "path": "Cat.doc" });
+        args[to] = json!(id);
+        call("gallery.import", &args, Some(&app), &at).map(|_| ()).map_err(|e| e.code)
+    };
+    assert_eq!(import("replace", "a1"), Err("busy"));
+    assert_eq!(app.0.names(), ["Cat", "Dog"]);
+    assert_eq!(std::fs::read_dir(&scratch).map(|d| d.count()).unwrap_or(0), 0, "no file left on its way");
+    // beside it, or in the place of one nothing was done to, it comes in
+    assert_eq!((import("beside", "a1"), import("replace", "a2")), (Ok(()), Ok(())));
 }
 
 #[test]

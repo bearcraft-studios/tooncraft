@@ -22,6 +22,7 @@ pub mod folders;
 pub mod format;
 pub mod gpu;
 pub mod jobs;
+pub mod kept;
 pub mod manifest;
 pub mod network;
 pub mod package;

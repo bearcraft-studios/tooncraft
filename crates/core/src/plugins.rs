@@ -337,6 +337,12 @@ struct Listed {
     added: HashSet<String>,
     /// The plugins from outside the app someone has on, held off while Restricted mode is on.
     restricted_on: HashSet<String>,
+    /// `on.json` couldn't be read as the plugins were listed: the plugins turned on or off since (or
+    /// taken in new), by id. What the file has of the others stays as it is.
+    on_unread: Option<HashSet<String>>,
+    /// `added` couldn't be read: which of the app's own were removed isn't known, so none is added
+    /// that isn't here, and the file stays as it is.
+    added_unread: bool,
 }
 
 /// What the plugins were last told of the project, to tell what changed.
@@ -445,9 +451,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn read_lines(path: &Path) -> Vec<String> {
-    let text = package::read_capped(path, 64 << 10).unwrap_or_default();
-    String::from_utf8_lossy(&text).lines().map(str::trim).filter(|l| package::valid_id(l)).map(str::to_owned).collect()
+/// The ids kept in `path`, a line each; an error while it is there and can't be read.
+fn read_lines(path: &Path) -> std::io::Result<Vec<String>> {
+    let text = craft_plugin_host::kept::read(path, 64 << 10)?.unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    Ok(text.lines().map(str::trim).filter(|l| package::valid_id(l)).map(str::to_owned).collect())
 }
 
 fn write_lines(path: &Path, ids: &HashSet<String>) -> bool {
@@ -458,6 +466,13 @@ fn write_lines(path: &Path, ids: &HashSet<String>) -> bool {
         .is_ok()
 }
 
+/// The app's own that were added, kept in `store`, unless what is there couldn't be read.
+fn keep_added(store: &Path, list: &Listed) {
+    if !list.added_unread {
+        write_lines(&store.join(ADDED_FILE), &list.added);
+    }
+}
+
 /// Restricted mode written down in `store`; false if it couldn't be.
 fn write_restricted(store: &Path, on: bool) -> bool {
     craft_plugin_host::trust::write_restricted(&package::ToonStorage, store, on)
@@ -465,10 +480,17 @@ fn write_restricted(store: &Path, on: bool) -> bool {
         .is_ok()
 }
 
-/// Which plugins are on, as `store` has it.
-fn read_on(store: &Path) -> serde_json::Map<String, Value> {
-    let read = package::read_capped(&store.join(ON_FILE), 1 << 20);
-    read.and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+/// Which plugins are on, as `store` has it: none if it was never written, or is damaged (then it is
+/// put aside). An error while it can't be read.
+fn read_on(store: &Path) -> std::io::Result<serde_json::Map<String, Value>> {
+    craft_plugin_host::kept::to_change(&store.join(ON_FILE), 1 << 20)
+}
+
+/// Restricted mode as written down in `store`, none if it never was; an error while it is there and
+/// can't be read.
+fn restricted_as_written(store: &Path) -> std::io::Result<Option<bool>> {
+    craft_plugin_host::kept::read(&store.join(craft_plugin_host::trust::RESTRICTED_FILE), 16)?;
+    Ok(craft_plugin_host::trust::read_restricted(store))
 }
 
 impl Plugins {
@@ -482,7 +504,8 @@ impl Plugins {
         {
             log::warn!("the plugin folder couldn't be made: {e}");
         }
-        let restricted = store.as_deref().and_then(craft_plugin_host::trust::read_restricted);
+        // one there that can't be read just now: on for this run, and nothing written over it
+        let restricted = store.as_deref().map_or(Ok(None), restricted_as_written);
         let live = store.as_deref().map(craft_plugin_host::trust::read_live).unwrap_or_default();
         // each file the app comes with read once (checked, its module too): what the app's own are,
         // and what is added
@@ -525,7 +548,7 @@ impl Plugins {
                 folder_access: Mutex::new(None),
                 projects: Mutex::new(None),
                 gallery_changed: Arc::new(AtomicBool::new(false)),
-                restricted: AtomicBool::new(restricted.unwrap_or(true)),
+                restricted: AtomicBool::new(restricted.as_ref().ok().copied().flatten().unwrap_or(true)),
                 safe: Mutex::new(craft_plugin_host::trust::SafeMode::default()),
                 watched: Mutex::new(Watched::default()),
                 watched_ids: Mutex::new(Vec::new()),
@@ -543,7 +566,7 @@ impl Plugins {
         plugins.add_bundled(read);
         // Restricted mode as the app first comes to it: on, unless plugins from outside the app were
         // kept before (they go on as they were); written down once
-        if restricted.is_none() {
+        if matches!(restricted, Ok(None)) {
             let on = {
                 let list = plugins.listed();
                 !list.files.iter().any(|p| plugins.community(&list, &p.manifest.id))
@@ -567,7 +590,13 @@ impl Plugins {
     fn read_store(&self) {
         let Some(store) = self.store.clone() else { return };
         let on = read_on(&store);
+        let added = read_lines(&store.join(ADDED_FILE));
         let mut list = self.listed();
+        if let Err(e) = &on {
+            log::warn!("which plugins are on can't be read just now: {e}");
+            list.on_unread = Some(HashSet::new());
+        }
+        let on = on.unwrap_or_default();
         list.files = package::read_all(&store)
             .into_iter()
             .map(|manifest| {
@@ -576,7 +605,11 @@ impl Plugins {
                 Kept { manifest, card, on, problem: None }
             })
             .collect();
-        list.added = read_lines(&store.join(ADDED_FILE)).into_iter().collect();
+        if let Err(e) = &added {
+            log::warn!("which plugins were added can't be read just now: {e}");
+            list.added_unread = true;
+        }
+        list.added = added.unwrap_or_default().into_iter().collect();
     }
 
     /// Each plugin the app comes with, added the first time it comes with it: through the door an
@@ -601,7 +634,8 @@ impl Plugins {
                 };
                 let id = package.manifest.id.clone();
                 let kept = list.files.iter().find(|p| p.manifest.id == id).map(|p| p.manifest.version.clone());
-                let noted = list.added.contains(&id);
+                // (not known: taken as removed, which it may have been)
+                let noted = list.added_unread || list.added.contains(&id);
                 let take = match &kept {
                     // removed since it was added
                     None => !noted,
@@ -618,7 +652,7 @@ impl Plugins {
                     taking.push((name, package, kept.is_none()));
                 }
             }
-            write_lines(&store.join(ADDED_FILE), &list.added);
+            keep_added(&store, &list);
         }
         let mut failed = Vec::new();
         for (name, package, new) in taking {
@@ -637,7 +671,7 @@ impl Plugins {
             for id in failed {
                 list.added.remove(&id);
             }
-            write_lines(&store.join(ADDED_FILE), &list.added);
+            keep_added(&store, &list);
         }
     }
 
@@ -652,19 +686,38 @@ impl Plugins {
                     p.problem = Some(stop.text().to_owned());
                 }
             }
-            self.keep_on(&list);
+            self.keep_on(&mut list);
         }
         list
     }
 
-    /// Which plugins are on, kept in the folder.
-    fn keep_on(&self, list: &Listed) {
+    /// Which plugins are on, kept in the folder; never over a file that can't be read just now.
+    fn keep_on(&self, list: &mut Listed) {
         let Some(store) = self.store.as_deref() else { return };
         // those held by Restricted mode stay on in the file
+        let held = |p: &Kept| p.on || list.restricted_on.contains(&p.manifest.id);
+        // a file that couldn't be read at the start: read again, what it has of the plugins not
+        // turned on or off since stays
+        let mut was = serde_json::Map::new();
+        if let Some(since) = &mut list.on_unread {
+            since.extend(list.files.iter().filter(|p| held(p)).map(|p| p.manifest.id.clone()));
+            match read_on(store) {
+                Ok(read) => was = read,
+                Err(e) => {
+                    log::warn!("which plugins are on stays as it was, as it can't be read just now: {e}");
+                    return;
+                }
+            }
+        }
         let on: serde_json::Map<String, Value> = list
             .files
             .iter()
-            .map(|p| (p.manifest.id.clone(), Value::Bool(p.on || list.restricted_on.contains(&p.manifest.id))))
+            .map(|p| {
+                let id = &p.manifest.id;
+                let untouched = list.on_unread.as_ref().is_some_and(|since| !since.contains(id));
+                let on = held(p) || (untouched && was.get(id).and_then(Value::as_bool) == Some(true));
+                (id.clone(), Value::Bool(on))
+            })
             .collect();
         if let Err(e) = package::write_whole(&store.join(ON_FILE), Value::Object(on).to_string().as_bytes()) {
             log::warn!("which plugins are on couldn't be kept: {e}");
@@ -738,7 +791,7 @@ impl Plugins {
         let Some(bytes) = code else {
             p.on = false;
             p.problem = Some(Stop::Damaged.text().to_owned());
-            self.keep_on(&list);
+            self.keep_on(&mut list);
             return;
         };
         p.problem = None;
@@ -1351,7 +1404,13 @@ impl Plugins {
     /// Plugin `id`'s settings' values as kept: as it runs, or as kept for it.
     fn kept_settings(&self, id: &str) -> serde_json::Map<String, Value> {
         match self.host(id) {
-            Some(host) => host.kept.lock().map(|k| k.settings.clone()).unwrap_or_default(),
+            Some(host) => {
+                let kept = host.kept.lock().map(|mut k| {
+                    k.again(self.store.as_deref(), id);
+                    k.settings.clone()
+                });
+                kept.unwrap_or_default()
+            }
             None => api::Kept::read(self.store.as_deref(), id).settings,
         }
     }
@@ -1434,11 +1493,15 @@ impl Plugins {
         match list.files.iter_mut().find(|p| p.manifest.id == id) {
             Some(slot) => *slot = kept,
             None => {
+                // (new here: off, whatever a file that couldn't be read says of it)
+                if let Some(since) = &mut list.on_unread {
+                    since.insert(id.clone());
+                }
                 list.files.push(kept);
                 list.files.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
             }
         }
-        self.keep_on(&list);
+        self.keep_on(&mut list);
         drop(list);
         if was_on && restart {
             self.start(&id);
@@ -1687,7 +1750,7 @@ impl Plugins {
         let mut list = self.listed();
         list.files.retain(|p| p.manifest.id != id);
         list.restricted_on.remove(&id);
-        self.keep_on(&list);
+        self.keep_on(&mut list);
         drop(list);
         self.bump();
         true
@@ -1706,7 +1769,7 @@ impl Plugins {
             if !on {
                 list.restricted_on.remove(&id);
             }
-            self.keep_on(&list);
+            self.keep_on(&mut list);
         }
         if on {
             // asked about: no longer held by safe mode
@@ -2114,8 +2177,8 @@ impl Plugins {
                 }
             }
         }
-        let list = self.listed();
-        self.keep_on(&list);
+        let mut list = self.listed();
+        self.keep_on(&mut list);
         drop(list);
         self.bump();
         kept
@@ -2150,7 +2213,7 @@ impl Plugins {
                 if let Some(p) = list.files.iter_mut().find(|p| p.manifest.id == id) {
                     p.on = false;
                 }
-                self.keep_on(&list);
+                self.keep_on(&mut list);
             } else if self.listed().files.iter().any(|p| p.manifest.id == id && p.on) {
                 self.start(&id);
             }
