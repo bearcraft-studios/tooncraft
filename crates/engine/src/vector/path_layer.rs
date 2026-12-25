@@ -310,25 +310,37 @@ impl PathArt {
     /// Its value of channel `id` at `local`: the keys' there, else its own; none for a channel not
     /// its own, or a point it hasn't.
     pub fn value_at(&self, keys: &Keyframes, id: &str, local: i64) -> Option<KeyValue> {
+        self.values_at(keys, &[id], local).pop().flatten()
+    }
+
+    /// Its values of channels `ids` at `local`, in their order, each as [`PathArt::value_at`] has it.
+    /// (The path is put together once for them all: it has a channel for each of its points.)
+    pub fn values_at(&self, keys: &Keyframes, ids: &[&str], local: i64) -> Vec<Option<KeyValue>> {
+        if !ids.iter().any(|id| draws(id)) {
+            return vec![None; ids.len()];
+        }
         let (shape, corners, start, end) = self.keyed_at(keys, local);
-        Some(match id {
-            FILL => KeyValue::Other(fill_value(&shape.fill)),
-            STROKE => KeyValue::Other(fill_value(&shape.stroke)),
-            STROKE_WIDTH => KeyValue::Float(shape.stroke_width),
-            START_TRIM => KeyValue::Float(start),
-            END_TRIM => KeyValue::Float(end),
-            _ => {
-                if let Some((s, p)) = indexed(id, "cp") {
-                    let point = shape.subpaths.get(s)?.points.get(p)?;
-                    let rel = |h: Option<Vec2>| h.map_or(Vec2::ZERO, |h| h - point.at);
-                    KeyValue::Point { at: point.at, inward: rel(point.inward), outward: rel(point.outward) }
-                } else {
-                    let at = indexed(id, "cr")?;
-                    shape.subpaths.get(at.0)?.points.get(at.1)?;
-                    KeyValue::Float(corners.get(&at).copied().unwrap_or(0.0))
+        let value = |id: &str| {
+            Some(match id {
+                FILL => KeyValue::Other(fill_value(&shape.fill)),
+                STROKE => KeyValue::Other(fill_value(&shape.stroke)),
+                STROKE_WIDTH => KeyValue::Float(shape.stroke_width),
+                START_TRIM => KeyValue::Float(start),
+                END_TRIM => KeyValue::Float(end),
+                _ => {
+                    if let Some((s, p)) = indexed(id, "cp") {
+                        let point = shape.subpaths.get(s)?.points.get(p)?;
+                        let rel = |h: Option<Vec2>| h.map_or(Vec2::ZERO, |h| h - point.at);
+                        KeyValue::Point { at: point.at, inward: rel(point.inward), outward: rel(point.outward) }
+                    } else {
+                        let at = indexed(id, "cr")?;
+                        shape.subpaths.get(at.0)?.points.get(at.1)?;
+                        KeyValue::Float(corners.get(&at).copied().unwrap_or(0.0))
+                    }
                 }
-            }
-        })
+            })
+        };
+        ids.iter().map(|id| value(id)).collect()
     }
 
     /// Every point's place, `(subpath, point)`, in order.
@@ -1123,6 +1135,13 @@ mod tests {
         assert_eq!(fill_value_colour(&fill), Some(Rgba::new(0.0, 0.0, 0.0, 0.0)));
         assert_eq!(art.value_at(&keys, "op", 0), None);
         assert_eq!(art.points(), [(0, 0), (0, 1), (0, 2), (0, 3)]);
+        // several asked for at once: each as it is alone, in their order
+        let (corner, point, none) = (corner_channel(0, 1), point_channel(0, 2), point_channel(3, 0));
+        let ids = [corner.as_str(), "op", STROKE_WIDTH, &point, &none, FILL];
+        let alone: Vec<Option<KeyValue>> = ids.iter().map(|id| art.value_at(&keys, id, 5)).collect();
+        assert_eq!(art.values_at(&keys, &ids, 5), alone);
+        assert_eq!(alone.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false, true, true, false, true]);
+        assert_eq!(art.values_at(&keys, &["op", "pos"], 5), [None, None]);
     }
 
     #[test]

@@ -31,13 +31,15 @@
 //! the key menu the first copied key lands on the current frame and the others keep their distance
 //! from it; from the row's menu or the keyboard each lands on its own frame. One undo step.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tooncraft_engine::easing::{EaseKind, Easing};
-use tooncraft_engine::effects::EffectKind;
 use tooncraft_engine::keyframes::{Key, KeyValue};
 
-use super::{Editor, HomeOf, KeySpec, KeysBox, RowPick, bone_value, boxes_in, value_at, value_kind, value_of};
+use super::{
+    Editor, HomeOf, KeySpec, KeysBox, RowPick, boxes_in, channels_in, effect_values, key_all, picked_in, rows_with,
+    unkeyed, value_kind, value_of, values_at,
+};
 use crate::editor::clipboard::Copied;
 use crate::editor::groups::{LockedGroup, Refused};
 use crate::editor::reorder::LayerList;
@@ -135,7 +137,7 @@ impl Editor {
         let spec = specs.get(row)?;
         let (keys, start) = self.keys_of(spec.keys_box())?;
         let local = i64::from(frame) - i64::from(start);
-        spec.channels.iter().filter_map(|c| keys.channel(c)).any(|c| c.key_at(local).is_some()).then_some(local)
+        keys.channels_of(&spec.channels).into_iter().any(|c| c.key_at(local).is_some()).then_some(local)
     }
 
     /// A tap on the key of row `row` on scene frame `frame`: the row's place then, when the key menu
@@ -267,16 +269,23 @@ impl Editor {
             return false;
         }
         let specs = self.key_specs();
-        let moves: Vec<(KeysBox, &[String], i64)> =
-            keys.iter().filter_map(|(r, l)| specs.get(*r).map(|s| (s.keys_box(), s.channels.as_slice(), *l))).collect();
-        let boxes = boxes_in(moves.iter().map(|m| m.0));
+        let mut frames: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
+        for (r, l) in keys {
+            frames.entry(*r).or_default().push(*l);
+        }
+        let moves: Vec<(&KeySpec, Vec<i64>)> =
+            frames.into_iter().filter_map(|(r, frames)| Some((specs.get(r)?, frames))).collect();
+        let boxes = boxes_in(moves.iter().map(|(s, _)| s.keys_box()));
         let before = self.keys_total();
         let picked = self.picked_keys();
         let mut passed = false;
         let done = self.edit_rows_keys(&boxes, |b, kf, _| {
             let mut changed = false;
+            let rows: Vec<&(&KeySpec, Vec<i64>)> = moves.iter().filter(|(s, _)| s.keys_box() == b).collect();
+            let with = rows_with(rows.iter().map(|(s, _)| s.channels.as_slice()));
             for ch in &mut kf.channels {
-                let frames: Vec<i64> = moves.iter().filter(|m| m.0 == b && m.1.contains(&ch.id)).map(|m| m.2).collect();
+                let its = with.get(ch.id.as_str()).into_iter().flatten().filter_map(|i| rows.get(*i));
+                let frames: Vec<i64> = its.flat_map(|(_, frames)| frames).copied().collect();
                 if frames.is_empty() {
                     continue;
                 }
@@ -302,10 +311,9 @@ impl Editor {
             if passed || self.keys_total() != before {
                 self.key_pick.keys.clear();
             } else {
-                let moved: BTreeSet<(usize, i64)> = picked
-                    .into_iter()
-                    .map(|(r, l)| if keys.contains(&(r, l)) { (r, l + shift) } else { (r, l) })
-                    .collect();
+                let taken: HashSet<&(usize, i64)> = keys.iter().collect();
+                let moved: BTreeSet<(usize, i64)> =
+                    picked.into_iter().map(|k| if taken.contains(&k) { (k.0, k.1 + shift) } else { k }).collect();
                 self.set_picked_keys(moved);
             }
             self.keys_settled();
@@ -346,14 +354,15 @@ impl Editor {
     pub(super) fn copy_keys(&mut self, rows: &[usize], range: Option<(u32, u32)>) {
         let specs = self.key_specs();
         let mut copied: Vec<CopiedKeys> = Vec::new();
+        let mut had: HashSet<&str> = HashSet::new();
         for &r in rows {
             let Some(spec) = specs.get(r) else { continue };
             let Some((keys, start)) = self.keys_of(spec.keys_box()) else { continue };
             let start = i64::from(start);
             let within = |f: i64| range.is_none_or(|(a, b)| (i64::from(a) - start..=i64::from(b) - start).contains(&f));
-            for ch in spec.channels.iter().filter_map(|c| keys.channel(c)) {
+            for ch in keys.channels_of(&spec.channels) {
                 let kept: Vec<Key> = ch.keys.iter().filter(|k| within(k.frame)).cloned().collect();
-                if !kept.is_empty() && !copied.iter().any(|x| x.id == ch.id) {
+                if !kept.is_empty() && had.insert(&ch.id) {
                     copied.push(CopiedKeys { id: ch.id.clone(), kind: ch.kind, keys: kept });
                 }
             }
@@ -363,33 +372,48 @@ impl Editor {
         }
     }
 
-    /// The kind of value property `channel` of a container's keys keeps (as its keys say, else as
-    /// its value does).
-    fn kind_in(&self, b: KeysBox, channel: &str) -> Option<u8> {
-        if let Some(ch) = self.keys_of(b).and_then(|(k, _)| k.channel(channel)) {
-            return Some(ch.kind);
+    /// The kinds of value properties `channels` of a container's keys keep, in their order (as a
+    /// property's keys say, else as its value does).
+    fn kinds_in(&self, b: KeysBox, channels: &[&str]) -> Vec<Option<u8>> {
+        let mut keyed: HashMap<&str, u8> = HashMap::new();
+        if let Some((keys, _)) = self.keys_of(b) {
+            keyed.extend(keys.channels_of(channels).into_iter().map(|c| (c.id.as_str(), c.kind)));
         }
-        let (home, rig) = b;
-        let value: KeyValue = match (rig, home.of) {
+        let plain: Vec<&str> = channels.iter().copied().filter(|c| !keyed.contains_key(c)).collect();
+        let values = if plain.is_empty() { None } else { self.first_values(b, &plain) };
+        let mut values = values.unwrap_or_default().into_iter();
+        channels
+            .iter()
+            .map(|c| match keyed.get(c) {
+                Some(kind) => Some(*kind),
+                None => values.next().flatten().map(|v| value_kind(&v, c)),
+            })
+            .collect()
+    }
+
+    /// The values of properties `channels` on the first frame a container's keys count, in their
+    /// order.
+    fn first_values(&self, (home, rig): KeysBox, channels: &[&str]) -> Option<Vec<Option<KeyValue>>> {
+        Some(match (rig, home.of) {
             (Some(host), _) => {
                 let e = self.effect_of(home, host)?;
-                match &e.kind {
-                    EffectKind::Bones(bones) => bone_value(bones, &e.keyframes, channel, 0),
-                    other => other.keyed(&e.keyframes, 0).channel_value(channel),
-                }
+                effect_values(&e.kind, &e.keyframes, channels, 0)
             }
             (None, HomeOf::Paper) => {
                 let clip = self.clip()?;
-                super::super::paper::paper_value(&clip.paper.keyframes, channel, 0, clip.background)
+                let value = |c: &str| super::super::paper::paper_value(&clip.paper.keyframes, c, 0, clip.background);
+                channels.iter().map(|c| value(c)).collect()
             }
             (None, HomeOf::Row) => {
                 let r = self.home_row(home)?;
                 let opacity = if r.is_group() { r.opacity } else { 1.0 };
-                value_of(&r.transform, opacity, &r.keyframes, channel, 0)
+                channels.iter().map(|c| value_of(&r.transform, opacity, &r.keyframes, c, 0)).collect()
             }
-            (None, HomeOf::Layer { .. }) => value_at(self.home_layer(home)?.0, channel, 0),
-        }?;
-        Some(value_kind(&value, channel))
+            (None, HomeOf::Layer { .. }) => {
+                let l = self.home_layer(home)?.0;
+                values_at(l, &l.keyframes, channels, 0)
+            }
+        })
     }
 
     /// Where Paste puts the copied keys: each target's container and property, and which copied
@@ -397,15 +421,23 @@ impl Editor {
     fn key_paste_plan(&self) -> Vec<(KeysBox, String, usize)> {
         let Some(Copied::Keys(copied)) = &self.clipboard else { return Vec::new() };
         let targets: Vec<KeySpec> = self.picked_specs().into_iter().map(|(_, s)| s).collect();
-        let ids: BTreeSet<&str> = copied.iter().map(|c| c.id.as_str()).collect();
-        let single = ids.len() == 1 && matches!(targets.as_slice(), [t] if t.channels.len() == 1);
+        let mut of_id: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, k) in copied.iter().enumerate() {
+            of_id.entry(&k.id).or_default().push(i);
+        }
+        let single = of_id.len() == 1 && matches!(targets.as_slice(), [t] if t.channels.len() == 1);
         let mut plan = Vec::new();
         for t in &targets {
+            // the copied properties that could go into each, then those keeping its kind of value
+            let mut fits: Vec<(&str, usize)> = Vec::new();
             for c in &t.channels {
-                for (i, k) in copied.iter().enumerate() {
-                    if (k.id == *c || single) && self.kind_in(t.keys_box(), c) == Some(k.kind) {
-                        plan.push((t.keys_box(), c.clone(), i));
-                    }
+                let from = if single { of_id.values().next() } else { of_id.get(c.as_str()) };
+                fits.extend(from.into_iter().flatten().map(|i| (c.as_str(), *i)));
+            }
+            let channels: Vec<&str> = fits.iter().map(|f| f.0).collect();
+            for ((c, i), kind) in fits.into_iter().zip(self.kinds_in(t.keys_box(), &channels)) {
+                if kind.is_some() && kind == copied.get(i).map(|k| k.kind) {
+                    plan.push((t.keys_box(), c.to_owned(), i));
                 }
             }
         }
@@ -438,9 +470,9 @@ impl Editor {
         let done = self.edit_rows_keys(&boxes, |b, keys, _| {
             let off = offsets.iter().find(|(x, _)| *x == b).map_or(0, |(_, o)| *o);
             let mut changed = false;
-            for (_, target, i) in plan.iter().filter(|p| p.0 == b) {
-                let Some(src) = copied.get(*i) else { continue };
-                let Some(ch) = keys.channel_mut(target, src.kind) else { continue };
+            let mine = plan.iter().filter(|p| p.0 == b);
+            let wanted = mine.filter_map(|(_, target, i)| copied.get(*i).map(|src| (target.as_str(), src.kind, src)));
+            keys.channels_mut(wanted, |ch, src| {
                 for k in &src.keys {
                     let f = k.frame + off;
                     if f < 0 {
@@ -453,7 +485,7 @@ impl Editor {
                     }
                     changed |= was.as_ref() != ch.keys.iter().find(|x| x.frame == f);
                 }
-            }
+            });
             changed
         });
         if done {
@@ -476,10 +508,9 @@ impl Editor {
         let done = self.edit_rows_keys(&boxes, |b, keys, _| {
             let start = starts.iter().find(|(x, _)| *x == b).map_or(1, |(_, s)| *s);
             let range = i64::from(first) - start..=i64::from(last) - start;
-            let channels: Vec<&String> =
-                specs.iter().filter(|(_, s)| s.keys_box() == b).flat_map(|(_, s)| &s.channels).collect();
+            let channels: HashSet<&str> = HashSet::from_iter(channels_in(picked_in(&specs, b)));
             let mut changed = false;
-            for ch in keys.channels.iter_mut().filter(|ch| channels.contains(&&ch.id)) {
+            for ch in keys.channels.iter_mut().filter(|ch| channels.contains(ch.id.as_str())) {
                 let before = ch.keys.len();
                 ch.keys.retain(|k| !range.contains(&k.frame));
                 changed |= ch.keys.len() != before;
@@ -508,23 +539,21 @@ impl Editor {
             boxes.iter().map(|b| (*b, self.keys_of(*b).map_or(1, |(_, s)| i64::from(s)))).collect();
         let easing = self.default_easing.clone();
         let before = self.keys_total();
-        let done = self.edit_rows_keys(&boxes, |bx, keys, value_at| {
+        let done = self.edit_rows_keys(&boxes, |bx, keys, values_at| {
             let start = starts.iter().find(|(x, _)| *x == bx).map_or(1, |(_, s)| *s);
             let (a, b) = (i64::from(first) - start, i64::from(last) - start);
             let mut changed = false;
-            for c in specs.iter().filter(|(_, s)| s.keys_box() == bx).flat_map(|(_, s)| &s.channels) {
-                if keys.channel(c).is_none() {
-                    continue;
-                }
-                for f in [a, b] {
-                    if keys.channel(c).is_some_and(|ch| ch.key_at(f).is_none())
-                        && let Some(v) = value_at(keys, c, f)
-                    {
-                        super::key(keys, c, f, v, &easing, None);
-                        changed = true;
-                    }
-                }
-                let Some(ch) = keys.channels.iter_mut().find(|ch| ch.id == *c) else { continue };
+            // the rows' channels that have keys
+            let mut channels = channels_in(picked_in(&specs, bx));
+            let keyed: HashSet<String> = keys.channels_of(&channels).into_iter().map(|c| c.id.clone()).collect();
+            channels.retain(|c| keyed.contains(*c));
+            for f in [a, b] {
+                let wanted = unkeyed(keys, &channels, f);
+                let values = values_at(keys, &wanted, f);
+                let new = wanted.into_iter().zip(values).filter_map(|(c, v)| Some((c, v?, None)));
+                changed |= key_all(keys, f, new, &easing);
+            }
+            for ch in keys.channels.iter_mut().filter(|ch| keyed.contains(&ch.id)) {
                 let (Some(i), Some(j)) = (ch.key_at(a), ch.key_at(b)) else { continue };
                 let looped = u32::try_from(j.saturating_sub(i)).unwrap_or(1).max(1);
                 if let Some(k) = ch.keys.get_mut(j) {

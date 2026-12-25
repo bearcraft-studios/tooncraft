@@ -309,15 +309,15 @@ impl Keyframes {
 
     /// The channels `ids` name that have keys, in the order named. (Many are found at once: a mesh
     /// keyed at hundreds of points has two channels for each.)
-    pub fn channels_of(&self, ids: &[String]) -> Vec<&Channel> {
+    pub fn channels_of<S: AsRef<str>>(&self, ids: &[S]) -> Vec<&Channel> {
         if ids.len() < 16 {
-            return ids.iter().filter_map(|id| self.channel(id)).collect();
+            return ids.iter().filter_map(|id| self.channel(id.as_ref())).collect();
         }
         let mut by_id: HashMap<&str, &Channel> = HashMap::with_capacity(self.channels.len());
         for c in self.channels.iter().filter(|c| !c.keys.is_empty()) {
             by_id.entry(c.id.as_str()).or_insert(c);
         }
-        ids.iter().filter_map(|id| by_id.get(id.as_str()).copied()).collect()
+        ids.iter().filter_map(|id| by_id.get(id.as_ref()).copied()).collect()
     }
 
     /// The frames of every key of the channels `ids` name, channel by channel.
@@ -338,6 +338,33 @@ impl Keyframes {
             self.channels.push(Channel::new(id, kind));
         }
         self.channels.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Runs `f` on each channel `wanted` names, in turn, with what goes with it: the channel as
+    /// [`Keyframes::channel_mut`] gives it, made (of its kind) if missing. (All are found in one go: a
+    /// path or a mesh has a channel or two for each of its points, thousands of them.)
+    pub fn channels_mut<'a, T>(
+        &mut self,
+        wanted: impl IntoIterator<Item = (&'a str, u8, T)>,
+        mut f: impl FnMut(&mut Channel, T),
+    ) {
+        let wanted: Vec<(&str, u8, T)> = wanted.into_iter().collect();
+        let mut places: HashMap<&str, Option<usize>> = wanted.iter().map(|(id, ..)| (*id, None)).collect();
+        for (i, c) in self.channels.iter().enumerate() {
+            if let Some(place) = places.get_mut(c.id.as_str()) {
+                place.get_or_insert(i);
+            }
+        }
+        for (id, kind, with) in wanted {
+            let place = places.entry(id).or_default();
+            let i = *place.get_or_insert_with(|| {
+                self.channels.push(Channel::new(id, kind));
+                self.channels.len() - 1
+            });
+            if let Some(c) = self.channels.get_mut(i) {
+                f(c, with);
+            }
+        }
     }
 
     /// A float property's value at `frame`: its channel's, when it has keys.
@@ -453,6 +480,28 @@ mod tests {
             assert_eq!(k.frames_of(&ids), frames, "{n}");
             assert!(!frames.is_empty());
         }
+    }
+
+    #[test]
+    fn many_channels_are_changed_at_once_as_one_by_one() {
+        // some there (one without keys, one id twice), some not; one asked for twice
+        let mut start = Keyframes::default();
+        for i in [3, 1, 7] {
+            start.channel_mut(&format!("cp,0,{i}"), FLOAT).unwrap().set(5, KeyValue::Float(i as f32), &linear());
+        }
+        start.channels.push(Channel::new("cp,0,4", FLOAT));
+        start.channels.push(Channel::new("cp,0,3", FLOAT));
+        let ids: Vec<String> = [0, 1, 2, 3, 4, 2, 9].iter().map(|i| format!("cp,0,{i}")).collect();
+        let set = |c: &mut Channel, v: usize| c.set(v as i64, KeyValue::Float(v as f32), &linear());
+        let mut one = start.clone();
+        for (v, id) in ids.iter().enumerate() {
+            set(one.channel_mut(id, POINT).unwrap(), v);
+        }
+        let mut all = start.clone();
+        all.channels_mut(ids.iter().enumerate().map(|(v, id)| (id.as_str(), POINT, v)), set);
+        assert_eq!(all, one);
+        assert_eq!(all.channels.len(), 8);
+        start.channels_mut([], |_, (): ()| panic!("none wanted"));
     }
 
     fn floats(pairs: &[(i64, f32)], easing: &Easing) -> Channel {

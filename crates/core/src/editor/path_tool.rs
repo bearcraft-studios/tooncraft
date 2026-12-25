@@ -17,6 +17,8 @@
 //! frame where they have keys or keyframe mode adds them; putting points in or taking them out
 //! never keys, and moves the points' keys along. Each touch is one undo step.
 
+use std::collections::HashSet;
+
 use tooncraft_engine::brush::{LineCap, LineJoin};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::geom::{Affine, Vec2};
@@ -320,36 +322,38 @@ pub(in crate::editor) fn set_points(
     l: &mut DrawingLayer,
     points: &[(usize, usize, PathPoint)],
 ) -> bool {
-    let Some(art) = l.path.as_ref() else { return false };
+    let Some(art) = l.path.as_mut() else { return false };
     let before = (art.clone(), l.keyframes.clone());
-    for &(s, p, point) in points {
-        put_point(keying, l, s, p, point);
+    let finite = |p: &PathPoint| {
+        p.at.is_finite() && p.inward.is_none_or(Vec2::is_finite) && p.outward.is_none_or(Vec2::is_finite)
+    };
+    let points: Vec<&(usize, usize, PathPoint)> = points.iter().filter(|(.., p)| finite(p)).collect();
+    // (all at once: a selection dragged may hold thousands of points)
+    let channels: Vec<String> = points.iter().map(|(s, p, _)| point_channel(*s, *p)).collect();
+    let legacy = l.keyframes.channel(LEGACY_PATH).is_some();
+    let had: HashSet<&str> = l.keyframes.channels_of(&channels).into_iter().map(|c| c.id.as_str()).collect();
+    let keyed: Vec<bool> = channels.iter().map(|c| !legacy && (keying.adds() || had.contains(c.as_str()))).collect();
+    let mut new: Vec<(&str, KeyValue)> = Vec::new();
+    for (((s, p, point), channel), keyed) in points.into_iter().zip(&channels).zip(keyed) {
+        if keyed {
+            let (inward, outward) = offsets(point);
+            new.push((channel.as_str(), KeyValue::Point { at: point.at, inward, outward }));
+        } else if let Some(q) = art.shape.subpaths.get_mut(*s).and_then(|sub| sub.points.get_mut(*p)) {
+            *q = *point;
+        }
     }
+    let mut own = Vec::new();
+    if keying.first_key() {
+        let ids: Vec<&str> = new.iter().map(|(c, _)| *c).collect();
+        own = art.values_at(&Keyframes::default(), &ids, 0);
+    }
+    let mut own = own.into_iter();
+    keying.key_all_at(&mut l.keyframes, new.into_iter().map(|(c, v)| (c, v, own.next().flatten())));
     let changed = l.path.as_ref().is_some_and(|a| *a != before.0) || l.keyframes != before.1;
     if changed {
         l.redraw();
     }
     changed
-}
-
-/// Puts point `(s, p)` of path layer `l` at `point`, keyed or plain (see [`set_point`]), without
-/// drawing the layer again.
-fn put_point(keying: &OpacityKeying, l: &mut DrawingLayer, s: usize, p: usize, point: PathPoint) {
-    if !(point.at.is_finite() && point.inward.is_none_or(Vec2::is_finite) && point.outward.is_none_or(Vec2::is_finite))
-    {
-        return;
-    }
-    let channel = point_channel(s, p);
-    let legacy = l.keyframes.channel(LEGACY_PATH).is_some();
-    let keyed = l.keyframes.channel(&channel).is_some_and(|c| !c.keys.is_empty());
-    let Some(art) = l.path.as_mut() else { return };
-    if !legacy && (keyed || keying.adds()) {
-        let (inward, outward) = offsets(&point);
-        let base = keying.first_key().then(|| art.value_at(&Keyframes::default(), &channel, 0)).flatten();
-        keying.key_at(&mut l.keyframes, &channel, KeyValue::Point { at: point.at, inward, outward }, base);
-    } else if let Some(q) = art.shape.subpaths.get_mut(s).and_then(|sub| sub.points.get_mut(p)) {
-        *q = point;
-    }
 }
 
 impl Editor {
@@ -495,7 +499,7 @@ impl Editor {
         let (subs, to, _) = self.path_on_screen(i)?;
         let density = self.viewport.density.max(1e-3);
         let pt = |p: Vec2| GizmoPoint { x: p.x / density, y: p.y / density };
-        let selected = self.selected_on(i);
+        let selected: HashSet<(usize, usize)> = self.selected_on(i).iter().copied().collect();
         let mut points = Vec::new();
         let mut full = Vec::new();
         let mut sizes = Vec::new();

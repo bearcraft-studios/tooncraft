@@ -164,8 +164,8 @@ impl EffectKind {
             (EffectKind::Spin { speed, .. }, "sp") => f(*speed),
             // a mesh's points where they show (its keys put in), not where they rest
             (EffectKind::Mesh(m), _) => {
-                let shown = mesh::Mesh { points: m.shown_points().to_vec(), ..mesh::Mesh::default() };
-                EffectKind::Mesh(shown).point_value(id).map(KeyValue::Float)
+                let (x, i) = mesh::channel_point(id)?;
+                m.shown_points().get(i).and_then(|p| f(if x { p.x } else { p.y }))
             }
             _ => self.point_value(id).map(KeyValue::Float),
         }

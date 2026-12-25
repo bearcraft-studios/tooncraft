@@ -32,12 +32,12 @@
 //! keys on the same frames with the same easings (Collapse X and Y).
 
 use crate::editor::Step;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use tooncraft_engine::easing::Easing;
 use tooncraft_engine::effects::{EffectKind, TimelineEntry, default_name};
 use tooncraft_engine::geom::Vec2;
-use tooncraft_engine::keyframes::{self, KeyValue, Keyframes};
+use tooncraft_engine::keyframes::{self, Channel, KeyValue, Keyframes};
 use tooncraft_engine::project::{DrawingLayer, Id, PAPER_COLOUR};
 use tooncraft_engine::projfile::KeptTrack;
 use tooncraft_engine::text;
@@ -53,6 +53,8 @@ mod swipe;
 
 #[cfg(test)]
 mod all_tests;
+#[cfg(test)]
+mod many_tests;
 #[cfg(test)]
 mod rows_tests;
 
@@ -405,24 +407,40 @@ fn plain(t: &Transform, opacity: f32, channel: &str) -> Option<KeyValue> {
 /// The value of `channel` at `local`: its keys' there, else the plain value. A position keeps
 /// its motion path's handles where a key sits.
 pub(super) fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Option<KeyValue> {
-    // a symbol's Time: its key there, else the frame its keys or its own time give (whole)
-    if channel == tooncraft_engine::symbol::TIME
-        && let Some(u) = &layer.symbol
-    {
-        let c = layer.keyframes.channel(channel);
-        if let Some(k) = c.and_then(|c| c.keys.iter().find(|k| k.frame == local)) {
-            return Some(k.value.clone());
+    values_at(layer, &layer.keyframes, &[channel], local).pop().flatten()
+}
+
+/// The values of `channels` at `local` with keys `keys` in place of the layer's own, in their
+/// order, each as [`value_at`] has it (a path's worked out once for them all).
+fn values_at(layer: &DrawingLayer, keys: &Keyframes, channels: &[&str], local: i64) -> Vec<Option<KeyValue>> {
+    let of_path = layer.path.as_ref().map(|art| art.values_at(keys, channels, local));
+    let mut of_path = of_path.unwrap_or_default().into_iter();
+    let value = |channel: &str| {
+        // a symbol's Time: its key there, else the frame its keys or its own time give (whole)
+        if channel == tooncraft_engine::symbol::TIME
+            && let Some(u) = &layer.symbol
+        {
+            let c = keys.channel(channel);
+            if let Some(k) = c.and_then(|c| c.keys.iter().find(|k| k.frame == local)) {
+                return Some(k.value.clone());
+            }
+            let shown = c.and_then(|c| c.float_at(local)).map_or(i64::from(u.time), |v| v.trunc() as i64);
+            return Some(KeyValue::Int(shown));
         }
-        let shown = c.and_then(|c| c.float_at(local)).map_or(i64::from(u.time), |v| v.trunc() as i64);
-        return Some(KeyValue::Int(shown));
+        let of_text = layer.text.as_ref().and_then(|art| art.value_at(keys, channel, local));
+        of_text.or_else(|| value_of(&layer.transform, layer.opacity, keys, channel, local))
+    };
+    channels.iter().map(|c| of_path.next().flatten().or_else(|| value(c))).collect()
+}
+
+/// The values of an effect's `channels` at `local` with keys `keys` (a bone's where a channel has
+/// no keys its rest value, a point's its plain place), in their order.
+fn effect_values(kind: &EffectKind, keys: &Keyframes, channels: &[&str], local: i64) -> Vec<Option<KeyValue>> {
+    if let EffectKind::Bones(bones) = kind {
+        return channels.iter().map(|c| bone_value(bones, keys, c, local)).collect();
     }
-    if let Some(v) = layer.path.as_ref().and_then(|art| art.value_at(&layer.keyframes, channel, local)) {
-        return Some(v);
-    }
-    if let Some(v) = layer.text.as_ref().and_then(|art| art.value_at(&layer.keyframes, channel, local)) {
-        return Some(v);
-    }
-    value_of(&layer.transform, layer.opacity, &layer.keyframes, channel, local)
+    let shown = kind.keyed(keys, local);
+    channels.iter().map(|c| shown.channel_value(c)).collect()
 }
 
 /// The value of `channel` at `local` in `keys` over the plain transform `t` and `opacity`.
@@ -453,8 +471,35 @@ fn kind_of(channel: &str) -> u8 {
     }
 }
 
-/// The value of a channel at a frame in a row's keys (the plain value where it has none).
-type ValueAt<'a> = dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue> + 'a;
+/// The values of channels at a frame in a row's keys, in their order (the plain value where one has
+/// none). All that are wanted are asked for at once: a path has a channel for each of its points,
+/// thousands of them, and the whole path worked out again for each held the app up for good.
+type ValuesAt<'a> = dyn Fn(&Keyframes, &[&str], i64) -> Vec<Option<KeyValue>> + 'a;
+
+/// Which of `rows` (each its channels) have each channel, by its id: many channels are told apart
+/// at once.
+fn rows_with<'a>(rows: impl IntoIterator<Item = &'a [String]>) -> HashMap<&'a str, Vec<usize>> {
+    let mut out: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, channels) in rows.into_iter().enumerate() {
+        for c in channels {
+            out.entry(c).or_default().push(i);
+        }
+    }
+    out
+}
+
+/// The channels of `rows`, each once, in the order first named.
+fn channels_in<'a>(rows: impl IntoIterator<Item = &'a KeySpec>) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    rows.into_iter().flat_map(|s| &s.channels).map(String::as_str).filter(|c| seen.insert(*c)).collect()
+}
+
+/// Those of `channels` without a key at `local` in `keys`.
+fn unkeyed<'a>(keys: &Keyframes, channels: &[&'a str], local: i64) -> Vec<&'a str> {
+    let found = keys.channels_of(channels);
+    let keyed: HashSet<&str> = found.into_iter().filter(|c| c.key_at(local).is_some()).map(|c| c.id.as_str()).collect();
+    channels.iter().copied().filter(|c| !keyed.contains(c)).collect()
+}
 
 /// The kind of value a channel keeping `value` keeps: a colour (`{"r", "g", "b"}` with `"a"` for one
 /// with alpha: a text layer's, an effect's) as one, a whole number (a pixelate's size) as one,
@@ -478,7 +523,30 @@ pub(super) fn key(
     easing: &Easing,
     first: Option<KeyValue>,
 ) {
-    let Some(c) = k.channel_mut(channel, value_kind(&value, channel)) else { return };
+    if let Some(c) = k.channel_mut(channel, value_kind(&value, channel)) {
+        put_key(c, local, value, easing, first);
+    }
+}
+
+/// Keys many channels at `local`, each `(channel, value, first)` as [`key`] does, all at once.
+/// Whether there were any.
+pub(super) fn key_all<'a>(
+    k: &mut Keyframes,
+    local: i64,
+    values: impl IntoIterator<Item = (&'a str, KeyValue, Option<KeyValue>)>,
+    easing: &Easing,
+) -> bool {
+    let mut any = false;
+    let wanted = values.into_iter().map(|(c, value, first)| (c, value_kind(&value, c), (value, first)));
+    k.channels_mut(wanted, |c, (value, first)| {
+        put_key(c, local, value, easing, first);
+        any = true;
+    });
+    any
+}
+
+/// Puts `value` on channel `c` at `local` (see [`key`]).
+fn put_key(c: &mut Channel, local: i64, value: KeyValue, easing: &Easing, first: Option<KeyValue>) {
     if c.keys.is_empty()
         && local != 0
         && let Some(base) = first
@@ -670,27 +738,22 @@ impl Editor {
         Some((&self.effect_of(home, host)?.keyframes, self.home_start(home, rig)?))
     }
 
-    /// Runs `f` on a container's keys (with the value of a channel at a frame there): an effect's
-    /// (a bone's value where a channel has no keys its rest value, a point's its plain place), else
-    /// the home's own (a row's or the paper's, or a drawing layer's). No undo step; whether it
-    /// changed them.
+    /// Runs `f` on a container's keys (with the values of channels at a frame there): an effect's
+    /// (see [`effect_values`]), else the home's own (a row's or the paper's, or a drawing layer's).
+    /// No undo step; whether it changed them.
     fn change_keys_of(
         &mut self,
         (home, rig): KeysBox,
-        f: &mut dyn FnMut(&mut Keyframes, &ValueAt<'_>) -> bool,
+        f: &mut dyn FnMut(&mut Keyframes, &ValuesAt<'_>) -> bool,
     ) -> bool {
         if let Some(host) = rig {
-            let Some(kind) = self.effect_of(home, host).map(|e| e.kind.clone()) else { return false };
-            let value = move |k: &Keyframes, c: &str, local: i64| match &kind {
-                EffectKind::Bones(bones) => bone_value(bones, k, c, local),
-                other => other.keyed(k, local).channel_value(c),
-            };
             let Some(x) =
                 self.home_effects_mut(home, host.row).and_then(|l| l.iter_mut().find(|x| x.id == host.effect))
             else {
                 return false;
             };
-            return f(&mut x.keyframes, &value);
+            let kind = &x.kind;
+            return f(&mut x.keyframes, &|k: &Keyframes, c: &[&str], local: i64| effect_values(kind, k, c, local));
         }
         match home.of {
             HomeOf::Row => {
@@ -698,24 +761,24 @@ impl Editor {
                 let t = r.transform;
                 // a group of rows keys its opacity too
                 let opacity = if r.is_group() { r.opacity } else { 1.0 };
-                f(&mut r.keyframes, &|k: &Keyframes, c: &str, local: i64| value_of(&t, opacity, k, c, local))
+                f(&mut r.keyframes, &|k: &Keyframes, channels: &[&str], local: i64| {
+                    channels.iter().map(|c| value_of(&t, opacity, k, c, local)).collect()
+                })
             }
             HomeOf::Paper => {
                 let Some(clip) = self.clip_mut() else { return false };
                 let plain = clip.background;
-                f(&mut clip.paper.keyframes, &|k: &Keyframes, c: &str, local: i64| {
-                    super::paper::paper_value(k, c, local, plain)
+                f(&mut clip.paper.keyframes, &|k: &Keyframes, channels: &[&str], local: i64| {
+                    channels.iter().map(|c| super::paper::paper_value(k, c, local, plain)).collect()
                 })
             }
             HomeOf::Layer { .. } => {
                 let Some(l) = self.home_layer_mut(home) else { return false };
-                let probe = std::cell::RefCell::new(l.clone());
                 let mut keys = std::mem::take(&mut l.keyframes);
-                let changed = f(&mut keys, &|k: &Keyframes, c: &str, local: i64| {
-                    let mut probe = probe.borrow_mut();
-                    probe.keyframes = k.clone();
-                    value_at(&probe, c, local)
-                });
+                let changed = {
+                    let l: &DrawingLayer = l;
+                    f(&mut keys, &|k: &Keyframes, channels: &[&str], local: i64| values_at(l, k, channels, local))
+                };
                 l.keyframes = keys;
                 redraw_path(l, changed);
                 changed
@@ -728,7 +791,7 @@ impl Editor {
     fn edit_rows_keys(
         &mut self,
         boxes: &[KeysBox],
-        mut f: impl FnMut(KeysBox, &mut Keyframes, &dyn Fn(&Keyframes, &str, i64) -> Option<KeyValue>) -> bool,
+        mut f: impl FnMut(KeysBox, &mut Keyframes, &ValuesAt<'_>) -> bool,
     ) -> bool {
         self.step(Step::Keyframes, |e| {
             let mut changed = false;
@@ -777,8 +840,7 @@ impl Editor {
             keys.sort_unstable();
             keys.dedup();
             let mut picked: Vec<u32> = picked
-                .iter()
-                .filter(|(r, _)| *r == i)
+                .range((i, i64::MIN)..=(i, i64::MAX))
                 .map(|(_, l)| if moved.contains(l) { l + shift } else { *l })
                 .filter_map(clip_frame)
                 .collect();
@@ -822,7 +884,8 @@ impl Editor {
         let mut out = BTreeSet::new();
         for (i, s) in specs.iter().enumerate().filter(|(_, s)| s.home.row == self.layer) {
             let pick = s.pick();
-            out.extend(self.key_pick.keys.iter().filter(|(p, _)| *p == pick).map(|(_, l)| (i, *l)));
+            let its = self.key_pick.keys.range((pick.clone(), i64::MIN)..=(pick, i64::MAX));
+            out.extend(its.map(|(_, l)| (i, *l)));
         }
         out
     }
@@ -1064,10 +1127,9 @@ impl Editor {
             KeyRowAction::DeleteKeyframes => {
                 let specs = self.picked_specs();
                 let done = self.edit_rows_keys(&boxes_of_picked(&specs), |b, keys, _| {
-                    let gone: Vec<&String> =
-                        specs.iter().filter(|(_, s)| s.keys_box() == b).flat_map(|(_, s)| &s.channels).collect();
+                    let gone: HashSet<&str> = HashSet::from_iter(channels_in(picked_in(&specs, b)));
                     let mut changed = false;
-                    for c in keys.channels.iter_mut().filter(|c| gone.contains(&&c.id)) {
+                    for c in keys.channels.iter_mut().filter(|c| gone.contains(c.id.as_str())) {
                         changed |= !c.keys.is_empty();
                         c.keys.clear();
                     }
@@ -1435,17 +1497,14 @@ impl Editor {
         let locals: Vec<(KeysBox, Option<i64>)> =
             boxes.iter().map(|b| (*b, self.home_local_within(b.0, b.1))).collect();
         let (easing, first) = (self.default_easing.clone(), self.first_frame_key);
-        let done = self.edit_rows_keys(&boxes, |b, keys, value_at| {
+        let done = self.edit_rows_keys(&boxes, |b, keys, values_at| {
             let Some(local) = locals.iter().find(|(x, _)| *x == b).and_then(|(_, l)| *l) else { return false };
-            let mut changed = false;
-            for c in specs.iter().filter(|(_, s)| s.keys_box() == b).flat_map(|(_, s)| &s.channels) {
-                let Some(value) = value_at(keys, c, local) else { continue };
-                let had = keys.channel(c).and_then(|ch| ch.key_at(local)).is_some();
-                let base = first.then(|| value_at(keys, c, 0)).flatten();
-                key(keys, c, local, value, &easing, base);
-                changed |= !had;
-            }
-            changed
+            // (a key already there holds that value)
+            let wanted = unkeyed(keys, &channels_in(picked_in(&specs, b)), local);
+            let values = values_at(keys, &wanted, local);
+            let bases = if first { values_at(keys, &wanted, 0) } else { vec![None; wanted.len()] };
+            let new = wanted.into_iter().zip(values).zip(bases).filter_map(|((c, v), base)| Some((c, v?, base)));
+            key_all(keys, local, new, &easing)
         });
         if done {
             self.key_pick.keys.clear();
@@ -1463,14 +1522,21 @@ impl Editor {
         let locals: Vec<(KeysBox, Option<i64>)> = boxes.iter().map(|b| (*b, self.home_local(b.0, b.1))).collect();
         let done = self.edit_rows_keys(&boxes, |b, keys, _| {
             let local = locals.iter().find(|(x, _)| *x == b).and_then(|(_, l)| *l);
+            // each row's channels and the frames its keys go from
+            let rows: Vec<(&[String], Vec<i64>)> = specs
+                .iter()
+                .filter(|(_, s)| s.keys_box() == b)
+                .map(|(i, s)| {
+                    let mine: Vec<i64> = picked.range((*i, i64::MIN)..=(*i, i64::MAX)).map(|(_, l)| *l).collect();
+                    (s.channels.as_slice(), if mine.is_empty() { local.into_iter().collect() } else { mine })
+                })
+                .collect();
+            let with = rows_with(rows.iter().map(|r| r.0));
             let mut changed = false;
-            for (i, spec) in specs.iter().filter(|(_, s)| s.keys_box() == b) {
-                let mine: Vec<i64> = picked.iter().filter(|(r, _)| r == i).map(|(_, l)| *l).collect();
-                let frames: Vec<i64> = if mine.is_empty() { local.into_iter().collect() } else { mine };
-                for ch in keys.channels.iter_mut().filter(|ch| spec.channels.contains(&ch.id)) {
-                    for f in &frames {
-                        changed |= ch.remove(*f);
-                    }
+            for ch in &mut keys.channels {
+                let its = with.get(ch.id.as_str()).into_iter().flatten().filter_map(|i| rows.get(*i));
+                for f in its.flat_map(|(_, frames)| frames) {
+                    changed |= ch.remove(*f);
                 }
             }
             prune(keys);
@@ -1561,9 +1627,12 @@ impl Editor {
             let mut changed = false;
             for &b in &boxes {
                 changed |= e.change_keys_of(b, &mut |keys, _| {
+                    let rows: Vec<&Plan> = plan.iter().filter(|p| p.0 == b).collect();
+                    let with = rows_with(rows.iter().map(|p| p.1.as_slice()));
                     let mut eased = false;
-                    for (_, channels, frames, local) in plan.iter().filter(|p| p.0 == b) {
-                        for ch in keys.channels.iter_mut().filter(|ch| channels.contains(&ch.id)) {
+                    for ch in &mut keys.channels {
+                        let its = with.get(ch.id.as_str()).into_iter().flatten().filter_map(|i| rows.get(*i));
+                        for (_, _, frames, local) in its {
                             let targets: Vec<i64> = if frames.is_empty() {
                                 local
                                     .and_then(|l| ch.keys.iter().rev().find(|k| k.frame <= l))
@@ -1630,6 +1699,11 @@ fn boxes_of_picked(specs: &[(usize, KeySpec)]) -> Vec<KeysBox> {
     boxes_in(specs.iter().map(|(_, s)| s.keys_box()))
 }
 
+/// The rows among `specs` whose keys are container `b`'s.
+fn picked_in(specs: &[(usize, KeySpec)], b: KeysBox) -> impl Iterator<Item = &KeySpec> {
+    specs.iter().map(|(_, s)| s).filter(move |s| s.keys_box() == b)
+}
+
 /// Drops the channels left without keys, but Position X's and Position Y's (they keep the position
 /// split while empty).
 pub(super) fn prune(keys: &mut Keyframes) {
@@ -1665,6 +1739,15 @@ impl OpacityKeying {
     /// Keys `channel` at the current frame with `value` (and `first` on frame 0 for a new one).
     pub(super) fn key_at(&self, k: &mut Keyframes, channel: &str, value: KeyValue, first: Option<KeyValue>) {
         key(k, channel, self.local, value, &self.easing, first);
+    }
+
+    /// The same for many channels at once, each with its value and its own first.
+    pub(super) fn key_all_at<'a>(
+        &self,
+        k: &mut Keyframes,
+        values: impl IntoIterator<Item = (&'a str, KeyValue, Option<KeyValue>)>,
+    ) {
+        key_all(k, self.local, values, &self.easing);
     }
 
     /// Sets the opacity of a layer or row with keys `k` and plain opacity `plain` to `opacity`: a

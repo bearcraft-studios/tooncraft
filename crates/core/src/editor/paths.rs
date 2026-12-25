@@ -2,6 +2,8 @@
 //! and menus do with them, and the Properties panel's cards for a path layer (Corner Radius, Path
 //! Style, Trim), keyed in keyframe mode.
 
+use std::collections::HashSet;
+
 use crate::editor::Step;
 use tooncraft_engine::brush::{LineCap, LineJoin};
 use tooncraft_engine::colour::Rgba;
@@ -91,13 +93,22 @@ fn set_plain(art: &mut PathArt, channel: &str, value: &KeyValue) {
 /// keyframe mode adds them (the first key also on frame 0 when asked, holding its own value), else
 /// sets its own value; its picture drawn again. Whether it changed.
 fn set_value(keying: &OpacityKeying, l: &mut DrawingLayer, channel: &str, value: KeyValue) -> bool {
+    set_values(keying, l, &[channel], &value)
+}
+
+/// Sets each of `channels` of path layer `l` to `value` as [`set_value`] does, its picture drawn
+/// again once. Whether any changed.
+fn set_values(keying: &OpacityKeying, l: &mut DrawingLayer, channels: &[&str], value: &KeyValue) -> bool {
     let Some(art) = l.path.as_mut() else { return false };
     let before = (art.clone(), l.keyframes.clone());
-    if l.keyframes.channel(channel).is_some() || keying.adds() {
-        let base = keying.first_key().then(|| art.value_at(&Keyframes::default(), channel, 0)).flatten();
-        keying.key_at(&mut l.keyframes, channel, value, base);
-    } else {
-        set_plain(art, channel, &value);
+    let had: HashSet<&str> = l.keyframes.channels_of(channels).into_iter().map(|c| c.id.as_str()).collect();
+    let (keyed, plain): (Vec<&str>, Vec<&str>) =
+        channels.iter().copied().partition(|c| keying.adds() || had.contains(c));
+    let own = if keying.first_key() { art.values_at(&Keyframes::default(), &keyed, 0) } else { Vec::new() };
+    let mut own = own.into_iter();
+    keying.key_all_at(&mut l.keyframes, keyed.into_iter().map(|c| (c, value.clone(), own.next().flatten())));
+    for channel in plain {
+        set_plain(art, channel, value);
     }
     let changed = l.path.as_ref().is_some_and(|a| *a != before.0) || l.keyframes != before.1;
     if changed {
@@ -571,8 +582,22 @@ impl Editor {
     pub fn path_cards(&self) -> Vec<EffectCard> {
         let Some(l) = self.path_index().and_then(|i| self.current_drawing()?.layers.get(i)) else { return Vec::new() };
         let Some(art) = l.path.as_ref() else { return Vec::new() };
-        let local = self.local_frame().unwrap_or(0);
-        let value = |id: &str| art.value_at(&l.keyframes, id, local);
+        // the first point selected shows its radius (with none selected, every point takes a
+        // change: the first one's shows)
+        let picked = self.path_index().map(|i| self.selected_on(i).to_vec()).unwrap_or_default();
+        let first = picked.first().copied().or_else(|| art.points().first().copied());
+        let corner = first.map(|(s, p)| path_layer::corner_channel(s, p));
+        // (all that show worked out at once, not the path again for each)
+        let ids = [
+            corner.as_deref().unwrap_or_default(),
+            path_layer::FILL,
+            path_layer::STROKE,
+            path_layer::STROKE_WIDTH,
+            path_layer::START_TRIM,
+            path_layer::END_TRIM,
+        ];
+        let values = art.values_at(&l.keyframes, &ids, self.local_frame().unwrap_or(0));
+        let value = |id: &str| ids.iter().zip(&values).find(|(x, _)| **x == id).and_then(|(_, v)| v.clone());
         let float = |id: &str| if let Some(KeyValue::Float(v)) = value(id) { v } else { 0.0 };
         let clear = Rgba::new(0.0, 0.0, 0.0, 0.0);
         let paint = |id: &str| match value(id) {
@@ -597,11 +622,7 @@ impl Editor {
             row
         };
         let most = self.path_size_most();
-        // the first point selected shows its radius (with none selected, every point takes a
-        // change: the first one's shows)
-        let picked = self.path_index().map(|i| self.selected_on(i).to_vec()).unwrap_or_default();
-        let first = picked.first().copied().or_else(|| art.points().first().copied());
-        let radius = first.map_or(0.0, |(s, p)| float(&path_layer::corner_channel(s, p)));
+        let radius = corner.as_deref().map_or(0.0, float);
         let s = &art.shape;
         let choice = |control, label: &str, options: &[&str], chosen: u32| {
             let options = options.iter().map(|o| (*o).to_owned()).collect();
@@ -675,11 +696,9 @@ impl Editor {
                 let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) else { return false };
                 let all = l.path.as_ref().map(PathArt::points).unwrap_or_default();
                 let points = if picked.is_empty() { all } else { picked };
-                let mut changed = false;
-                for (s, p) in points {
-                    changed |= set_value(&keying, l, &path_layer::corner_channel(s, p), KeyValue::Float(r));
-                }
-                changed
+                let corners: Vec<String> = points.iter().map(|(s, p)| path_layer::corner_channel(*s, *p)).collect();
+                let corners: Vec<&str> = corners.iter().map(String::as_str).collect();
+                set_values(&keying, l, &corners, &KeyValue::Float(r))
             });
         }
         let Some((channel, merge)) =
