@@ -416,7 +416,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use tooncraft_engine::easing::Easing;
+    use tooncraft_engine::easing::{EaseKind, EaseMode, Easing};
     use tooncraft_engine::geom::{Affine, Vec2};
     use tooncraft_engine::keyframes::{self, Channel, Key, KeyValue};
     use tooncraft_engine::project::Project;
@@ -568,6 +568,54 @@ mod tests {
             _ => (k.frame, f32::NAN, f32::NAN),
         };
         keys(e, keyframes::POSITION).iter().map(of).collect()
+    }
+
+    /// Where the layer's middle stands on each of the drawing's ten frames, across.
+    fn across(e: &mut Editor) -> Vec<f32> {
+        (1..=10)
+            .map(|f| {
+                e.go_to_frame(f);
+                let g = e.transform_gizmo().unwrap();
+                (g.corners[0].x + g.corners[2].x) / 2.0
+            })
+            .collect()
+    }
+
+    /// The layer dragged from (50, 50) to the left on frame 1 and to the right on frame 5, its keys
+    /// made with `easing` as the curve new keys take, then moved on frame 10 and that undone.
+    fn moved_twice(easing: Easing) -> Editor {
+        let mut e = keyed_on(&[]);
+        e.set_keyframe_mode(true);
+        e.set_default_easing(easing);
+        drag(&mut e, (50.0, 50.0), (30.0, 50.0));
+        e.go_to_frame(5);
+        drag(&mut e, (30.0, 50.0), (110.0, 50.0));
+        let keyed = placed(&e);
+        assert_eq!(keyed, [(0, 30.0, 50.0), (4, 110.0, 50.0)]);
+        e.go_to_frame(10);
+        drag(&mut e, (110.0, 50.0), (150.0, 70.0));
+        assert_eq!(placed(&e).len(), 3);
+        // the key and the place it gave the layer go together: it stands where the key before says
+        assert!(e.undo());
+        assert_eq!(placed(&e), keyed);
+        e
+    }
+
+    #[test]
+    fn a_layer_moved_on_two_frames_glides_between_them_unless_its_curves_step_holds_it() {
+        let quartic = |step| Easing { mode: EaseMode::Out, step, ..Easing::new(EaseKind::Quartic) };
+        for easing in [Easing::default(), quartic(1)] {
+            let x = across(&mut moved_twice(easing.clone()));
+            assert!(x[..5].windows(2).all(|w| w[1] > w[0] + 0.1), "{easing:?}: {x:?}");
+            assert_eq!((x[0], &x[4..]), (30.0, &[110.0; 6][..]), "{easing:?}");
+        }
+        // a step of more frames than lie between the keys: still until the next key, then there at once
+        for step in [4, 100] {
+            assert_eq!(across(&mut moved_twice(quartic(step))), [vec![30.0; 4], vec![110.0; 6]].concat(), "{step}");
+        }
+        // half of it: one place in between
+        let x = across(&mut moved_twice(quartic(2)));
+        assert!(x[0] == x[1] && x[1] < x[2] && x[2] == x[3] && x[3] < x[4], "{x:?}");
     }
 
     #[test]

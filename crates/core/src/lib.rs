@@ -1010,9 +1010,28 @@ fn write_through(
         return written;
     }
     if written.is_err() {
-        let _ = std::fs::remove_file(beside);
+        take_away(beside);
     }
     written
+}
+
+/// Takes away the part of a file at `beside` a failed write left. On Windows another program (one that
+/// looks through new files) may hold it for a moment: tried again a few times then, and told in the log
+/// where it stays.
+fn take_away(beside: &std::path::Path) {
+    let mut last = None;
+    for _ in 0..6 {
+        match std::fs::remove_file(beside) {
+            Ok(()) => return,
+            // (nothing was written: no folder to write in)
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return,
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if let Some(e) = last {
+        log::warn!("part of a file that couldn't be written stays at {}: {e}", beside.display());
+    }
 }
 
 /// A file being written beside the one whose place it takes. The disk is waited for a little at a
@@ -4660,6 +4679,28 @@ mod tests {
         assert!(s.save().is_err());
         assert!(s.save_trouble().is_some());
         let _ = std::fs::remove_file(&dir);
+    }
+
+    /// Part of a file left by a write that failed is taken away though another program still looks
+    /// through it for a moment (on Windows such a file can't be deleted while it does).
+    #[cfg(windows)]
+    #[test]
+    fn part_of_a_file_another_program_holds_for_a_moment_is_still_taken_away() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let at = std::env::temp_dir().join(format!("tooncraft-held-part-{}.saving", std::process::id()));
+        std::fs::write(&at, b"part").unwrap();
+        // (read by others, not deleted)
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&at).unwrap();
+        assert!(std::fs::remove_file(&at).is_err(), "held");
+        let lets_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            drop(held);
+        });
+        take_away(&at);
+        lets_go.join().unwrap();
+        let stays = at.exists();
+        let _ = std::fs::remove_file(&at);
+        assert!(!stays);
     }
 
     /// Projects tapped while the project can't be saved: the editor stays, and why is told at each
