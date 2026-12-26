@@ -87,8 +87,10 @@ fun SoundLayer(s: Session, vm: CanvasViewModel, version: Int, w: Float, h: Float
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         Thread {
-            s.startImport(io.github.artcraftandroid.tooncraft.core.ImportFor.AUDIO, copyPicked(context, listOf(uri)))
-            vm.changed()
+            vm.whileOpen {
+                s.startImport(io.github.artcraftandroid.tooncraft.core.ImportFor.AUDIO, copyPicked(context, listOf(uri)))
+                vm.changed()
+            }
         }.start()
     }
     val asker = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->

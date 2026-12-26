@@ -773,13 +773,14 @@ private fun TypefacePage(
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         Thread {
             val (files, failed) = readPicked(context, uris)
-            val report = s.importFonts(files)
-            val lines = failed + report.failed
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                TypefaceLabels.clear()
-                imported++
-                if (lines.isNotEmpty()) message = lines.joinToString("\n")
-                vm.changed()
+            vm.whileOpen {
+                val report = s.importFonts(files)
+                val lines = failed + report.failed
+                vm.post {
+                    TypefaceLabels.clear()
+                    imported++
+                    if (lines.isNotEmpty()) message = lines.joinToString("\n")
+                }
             }
         }.start()
     }

@@ -41,8 +41,10 @@ fun MediaLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, adding: RowA
     val video = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         Thread {
-            s.startImport(ImportFor.VIDEO, copyPicked(context, listOf(uri)))
-            vm.changed()
+            vm.whileOpen {
+                s.startImport(ImportFor.VIDEO, copyPicked(context, listOf(uri)))
+                vm.changed()
+            }
         }.start()
     }
     val takeImage = { uri: android.net.Uri? ->
@@ -54,10 +56,12 @@ fun MediaLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, adding: RowA
                     io.github.artcraftandroid.tooncraft.RunLog.failed("reading a picked picture", it)
                 }
                 val name = runCatching { displayName(context, uri) }.getOrDefault("Image")
-                if (bytes == null || !s.importImage(name, bytes)) {
-                    failed("Import Failed", "The picture couldn't be read.")
+                vm.whileOpen {
+                    if (bytes == null || !s.importImage(name, bytes)) {
+                        failed("Import Failed", "The picture couldn't be read.")
+                    }
+                    vm.changed()
                 }
-                vm.changed()
             }.start()
         }
     }
@@ -66,8 +70,10 @@ fun MediaLayer(s: Session, vm: CanvasViewModel, w: Float, h: Float, adding: RowA
     val sequence = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         Thread {
-            s.startImport(ImportFor.IMAGE_SEQUENCE, copyPicked(context, uris))
-            vm.changed()
+            vm.whileOpen {
+                s.startImport(ImportFor.IMAGE_SEQUENCE, copyPicked(context, uris))
+                vm.changed()
+            }
         }.start()
     }
     LaunchedEffect(adding) {
@@ -138,15 +144,11 @@ fun copyPicked(context: android.content.Context, uris: List<android.net.Uri>): L
  */
 fun importDropped(context: android.content.Context, s: Session, vm: CanvasViewModel, uris: List<android.net.Uri>, done: () -> Unit) {
     val endings = libraryImportEndings(false)
-    val main = android.os.Handler(android.os.Looper.getMainLooper())
     Thread {
         val kept = uris.filter { endings.contains(displayName(context, it).substringAfterLast('.', "").lowercase()) }
         val files = copyPicked(context, kept)
         done()
-        main.post {
-            if (files.isNotEmpty() && !s.importing()) s.startImport(ImportFor.LIBRARY, files)
-            vm.changed()
-        }
+        vm.post { if (files.isNotEmpty() && !s.importing()) s.startImport(ImportFor.LIBRARY, files) }
     }.start()
 }
 

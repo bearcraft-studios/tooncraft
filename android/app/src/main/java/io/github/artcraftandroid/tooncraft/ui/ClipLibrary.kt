@@ -197,8 +197,10 @@ class PickedFor(private val orphan: () -> (List<ImportPath>) -> Unit) {
 
 /** The files the Library's pickers picked taken in under the progress sheet ([ImportLayer] tells what couldn't be). */
 fun takeLibraryFiles(s: Session, vm: CanvasViewModel, files: List<ImportPath>) {
-    if (files.isNotEmpty()) s.startImport(ImportFor.LIBRARY, files)
-    Handler(Looper.getMainLooper()).post { vm.changed() }
+    vm.whileOpen {
+        if (files.isNotEmpty()) s.startImport(ImportFor.LIBRARY, files)
+        vm.post {}
+    }
 }
 
 /**

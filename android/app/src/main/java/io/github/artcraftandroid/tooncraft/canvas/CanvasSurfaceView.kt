@@ -179,6 +179,14 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         }
     }
 
+    /** Off the screen: what was to be looked at later isn't (the session may be closed by then). */
+    override fun onDetachedFromWindow() {
+        holdCheck?.let { removeCallbacks(it) }
+        holdCheck = null
+        removeCallbacks(edgeTick)
+        super.onDetachedFromWindow()
+    }
+
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         window.went()
         vm.session.detachWindow()

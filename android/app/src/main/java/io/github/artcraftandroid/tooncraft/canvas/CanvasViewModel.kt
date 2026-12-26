@@ -56,6 +56,14 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** The project open in the editor. */
     val session: Session = Session()
 
+    private val screen = Handler(Looper.getMainLooper())
+
+    /** Everything handed back to the screen's thread goes through here: none of it asks a session already closed. */
+    private val main = UntilClosed { work, ms -> screen.postDelayed(work, ms) }
+
+    /** [work], begun on a thread of the caller's own, unless the app has closed (see [UntilClosed.whileOpen]). */
+    fun whileOpen(work: () -> Unit) = main.whileOpen(work)
+
     /**
      * The plugins (crates/core plugins.rs), kept in the app's own files (`plugins/`), working on the
      * session: woken from a plugin's thread when one changed something the interface shows, read
@@ -65,9 +73,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         io.github.artcraftandroid.tooncraft.core.Plugins(File(app.filesDir, "plugins").absolutePath).also { p ->
             session.usePlugins(p)
             p.usePlatform(AndroidPluginPlatform(
-                wakeUp = { Handler(Looper.getMainLooper()).post { pluginsWoke() } },
-                askFile = { plugin, request, accept -> Handler(Looper.getMainLooper()).post { askPluginFile(plugin, request, accept) } },
-                askFolder = { plugin, request -> Handler(Looper.getMainLooper()).post { askPluginFolder(plugin, request) } },
+                wakeUp = { main.post { pluginsWoke() } },
+                askFile = { plugin, request, accept -> main.post { askPluginFile(plugin, request, accept) } },
+                askFolder = { plugin, request -> main.post { askPluginFolder(plugin, request) } },
             ))
             // the folders picked for plugins' folder controls, through the system's document trees
             p.useFolderAccess(SystemFolders(app))
@@ -132,7 +140,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         Thread {
             val bytes = readOrNone({ app.contentResolver.openInputStream(uri) }) { io.github.artcraftandroid.tooncraft.RunLog.failed("reading a file picked for a plugin", it) }
             val name = runCatching { displayName(app, uri) }.getOrDefault("picked")
-            Handler(Looper.getMainLooper()).post { pluginFiles.picked(name, bytes) }
+            main.post { pluginFiles.picked(name, bytes) }
         }.start()
     }
 
@@ -239,8 +247,6 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         changed()
     }
 
-    private val main = Handler(Looper.getMainLooper())
-
     /** The thread saves run on: one at a time, below the screen's threads (see [SaverThread]). */
     private val saver: ExecutorService = Executors.newSingleThreadExecutor { job ->
         Thread({
@@ -272,7 +278,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             // looked at every second at most: a save the core makes due at once (a scene opened) goes soon
-            main.postDelayed(this, ((due ?: 1.0) * 1000.0).toLong().coerceIn(250L, 1_000L))
+            screen.postDelayed(this, ((due ?: 1.0) * 1000.0).toLong().coerceIn(250L, 1_000L))
         }
     }
 
@@ -280,13 +286,13 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun resumeAutosave() {
         if (autosaving) return
         autosaving = true
-        main.post(autosaveTick)
+        screen.post(autosaveTick)
     }
 
     /** The app stopped being in front: no clock saves until it is again. */
     fun pauseAutosave() {
         autosaving = false
-        main.removeCallbacks(autosaveTick)
+        screen.removeCallbacks(autosaveTick)
     }
 
     /** The bars hidden (the fullscreen button, or its shortcut). */
@@ -543,7 +549,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         // the reader's languages: which of the system's fallback fonts draws characters a font lacks
         session.setLanguages(android.os.LocaleList.getDefault().toLanguageTags().split(",").filter { it.isNotBlank() })
         Thread {
-            if (session.useSystemFonts() > 0u) android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }
+            whileOpen { if (session.useSystemFonts() > 0u) main.post { changed() } }
         }.start()
         // the interface's colours: the theme those settings pick
         Look.follow(session)
@@ -713,10 +719,12 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** That work made a project of its own, on a thread of its own (a big project takes a while), and what came of it told. */
     fun recoverAside() {
         Thread({
-            val told = session.recoverAside()
-            main.post {
-                keptAside = told
-                changed()
+            whileOpen {
+                val told = session.recoverAside()
+                main.post {
+                    keptAside = told
+                    changed()
+                }
             }
         }, "tooncraft-recover").start()
     }
@@ -1007,14 +1015,17 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        // first of all: a plugin told to stop may wake the interface once more
+        main.close()
         plugins.stopAll()
         pauseAutosave()
         if (export.cancel()) session.exportCancel()
-        saver.shutdown()
-        fileThread.shutdown()
         session.detachWindow()
-        session.close()
-        library.close()
+        // (a save still waiting its turn is made first, a project's new name written)
+        closeAfter(saver, listOf(openThread, fileThread)) {
+            session.close()
+            library.close()
+        }
     }
 
     private companion object {
