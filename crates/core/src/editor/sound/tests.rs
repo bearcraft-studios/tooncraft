@@ -582,3 +582,37 @@ fn a_waveform_keeps_to_the_timelines_zoom() {
     }
     println!("clicks drawn at most {:.1} pt off and {:.1} pt too wide", worst.0, worst.1);
 }
+
+/// Cut again and again, wherever, by Split Audio Clip or Split Drawing, with an offset of its own,
+/// opened again from its file: a sound's pieces are heard as the whole was, on every frame.
+#[test]
+fn a_sound_cut_in_pieces_is_heard_as_the_whole_was() {
+    let heard = |e: &Editor| -> Vec<f64> {
+        let p = e.sound_pieces();
+        let at = |f: u32| f64::from(audio::mix::mix(&p, 44_100, 1, f64::from(f - 1) / 24.0 + 0.013, 1)[0]) * 10.0;
+        (1..=260).map(at).collect()
+    };
+    let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001);
+    let mut e = editor();
+    e.go_to_frame(9);
+    assert!(e.import_sound("Clock", &clock(), false));
+    assert!(e.set_sound_offset(12.0));
+    let whole = heard(&e);
+    assert!((whole[8] - 0.513).abs() < 0.001 && whole[7] == 0.0);
+    for (k, frame) in [100, 40, 101, 180].into_iter().enumerate() {
+        e.go_to_frame(frame);
+        assert!(if k % 2 == 0 { e.split_sound() } else { e.split_drawing() });
+        assert!(same(&heard(&e), &whole), "cut at {frame}");
+    }
+    assert_eq!(e.clip().unwrap().layers[0].drawings.len(), 5);
+    let bytes = tooncraft_engine::projfile::write(&e.project, &e.edit_state(), 0).unwrap();
+    let read = tooncraft_engine::projfile::read(&bytes).unwrap();
+    let mut again = editor();
+    again.open(read.project, &read.state);
+    assert_eq!(again.clip().unwrap().layers[0].drawings.len(), 5);
+    assert!(same(&heard(&again), &whole), "opened again");
+    // each piece's waveform is its own part of the sound's
+    let row = &again.clip().unwrap().layers[0];
+    let whole_wave = again.cell_wave(row.drawings[0].id, row.drawings[0].length as usize * 4);
+    assert!(whole_wave.len() == 31 * 4);
+}

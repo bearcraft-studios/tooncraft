@@ -4852,8 +4852,9 @@ impl Editor {
     }
 
     /// Copies the drawing on the current frame (or, on an empty frame, the one before it) of each
-    /// selected row as Add Drawing places a new one; the current frame moves to the selected row's
-    /// copy. One undo step. With two drawings or more selected, each row's selected drawings are
+    /// selected row as Add Drawing places a new one, a copy that takes the rest of a drawing playing
+    /// on from there (see [`Editor::copy_for_frame`]); the current frame moves to the selected
+    /// row's copy. One undo step. With two drawings or more selected, each row's selected drawings are
     /// pasted again after themselves instead (see `clipboard`).
     pub fn duplicate_drawing(&mut self) -> bool {
         if self.chosen_drawings().len() >= 2 {
@@ -4865,7 +4866,7 @@ impl Editor {
                 let row = e.clip().and_then(|c| c.layers.get(k));
                 let source = row.and_then(|r| r.drawing_at(e.frame).or_else(|| r.drawing_before(e.frame)));
                 let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { continue };
-                let copy = e.project.copy_drawing(&d);
+                let copy = e.copy_for_frame(&d);
                 done |= e.add_on_row(k, copy);
             }
             done && e.clear_secondary_in_step()
@@ -4886,7 +4887,7 @@ impl Editor {
                 let row = e.clip().and_then(|c| c.layers.get(k));
                 let source = row.and_then(|r| r.drawing_at(frame).or_else(|| r.drawing_before(frame)));
                 let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { return false };
-                e.project.copy_drawing(&d)
+                e.copy_for_frame(&d)
             } else {
                 e.project.new_drawing(frame, e.drawing_length.max(1))
             };
@@ -4897,9 +4898,8 @@ impl Editor {
     }
 
     /// The drawing menu's Split Drawing: the drawing on the current frame is cut there, a copy of it
-    /// taking the rest (whatever Settings' split option says). A symbol in it (a video or a clip put
-    /// in the scene) runs on in the copy from where it was at the cut (see [`Editor::run_on`]). On a
-    /// sound row, Split Audio Clip (its sound going on where the first part stops).
+    /// taking the rest (whatever Settings' split option says) and playing on from there (see
+    /// [`Editor::copy_for_frame`]). On a sound row, Split Audio Clip (its sound going on where the first part stops).
     pub fn split_drawing(&mut self) -> bool {
         if self.clip().and_then(|c| c.layers.get(self.layer)).is_some_and(|r| r.sound) {
             return self.split_sound();
@@ -4911,17 +4911,25 @@ impl Editor {
             let row = e.clip().and_then(|c| c.layers.get(k));
             let source = row.and_then(|r| r.drawing_at(e.frame).or_else(|| r.drawing_before(e.frame)));
             let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { return false };
-            let mut copy = e.project.copy_drawing(&d);
-            if d.covers(e.frame) && d.length >= 2 {
-                // the copy takes the rest from the cut: its keys stay on the frames they were on
-                let cut = if e.frame > d.start { e.frame } else { e.frame + 1 };
-                copy.shift_keys(-i64::from(cut - d.start));
-                e.run_on(&d, &mut copy, cut - d.start);
-            }
+            let copy = e.copy_for_frame(&d);
             e.add_on_row(k, copy) && e.clear_secondary_in_step()
         });
         self.split_drawings = split;
         done
+    }
+
+    /// A copy of drawing `d` to put on its row for the current frame. Where that cuts `d` in two (the
+    /// frame in it, Settings' split option on), the copy takes the rest from the cut: its keys stay
+    /// on the frames they were on, and a symbol in it (a video or a clip put in the scene) runs on
+    /// from where it was (see [`Editor::run_on`]).
+    fn copy_for_frame(&mut self, d: &Drawing) -> Drawing {
+        let mut copy = self.project.copy_drawing(d);
+        if self.split_drawings && d.covers(self.frame) && d.length >= 2 {
+            let cut = if self.frame > d.start { self.frame } else { self.frame + 1 };
+            copy.shift_keys(-i64::from(cut - d.start));
+            self.run_on(d, &mut copy, cut - d.start);
+        }
+        copy
     }
 
     /// The symbol layers of `copy` (a copy of drawing `d`, taking it on `moved` frames into it)
@@ -4941,7 +4949,7 @@ impl Editor {
                 continue;
             }
             let Some(s) = self.project.symbol(u.clip) else { continue };
-            own.time = u.frame_at(&l.keyframes, i64::from(moved), rate, s.clip.rate(), s.clip.length()).max(1);
+            own.time = u.time_from(moved, rate, s.clip.rate(), s.clip.length());
         }
     }
 
@@ -7001,6 +7009,37 @@ mod tests {
         assert!(e.split_drawing());
         assert_eq!(spans(&e), vec![(1, 1), (2, 9)]);
         assert_eq!((1..=10).map(|f| seen(&e, f)).collect::<Vec<_>>(), before);
+    }
+
+    /// Duplicate with the split option on cuts the drawing the frame is in, as Split Drawing does: the
+    /// copy's keys go on from the cut. With it off the copy goes after the drawing, from its start.
+    #[test]
+    fn duplicate_cutting_a_drawing_keeps_each_frame_s_keyed_values() {
+        use tooncraft_engine::easing::Easing;
+        use tooncraft_engine::keyframes::{FLOAT, KeyValue, OPACITY};
+        let mut e = editor();
+        for _ in 0..9 {
+            e.extend_drawing();
+        }
+        let keys = &mut e.project.scenes[0].layers[0].drawings[0].layers[0].keyframes;
+        let ch = keys.channel_mut(OPACITY, FLOAT).unwrap();
+        ch.set(0, KeyValue::Float(0.0), &Easing::default());
+        ch.set(9, KeyValue::Float(0.9), &Easing::default());
+        let seen = |e: &Editor| -> Vec<f32> {
+            let row = &e.clip().unwrap().layers[0];
+            let at = |d: &Drawing, i: u32| d.layers[0].keyframes.float_at(OPACITY, i64::from(i)).unwrap();
+            row.drawings.iter().flat_map(|d| (0..d.length).map(move |i| at(d, i))).collect()
+        };
+        let before = seen(&e);
+        e.go_to_frame(6);
+        assert!(e.duplicate_drawing());
+        assert_eq!(spans(&e), vec![(1, 5), (6, 5)]);
+        assert_eq!(seen(&e), before);
+        assert!(e.undo());
+        e.set_split_drawings(false);
+        assert!(e.duplicate_drawing());
+        assert_eq!(spans(&e), vec![(1, 10), (11, 10)]);
+        assert_eq!(seen(&e), [before.clone(), before].concat());
     }
 
     #[test]

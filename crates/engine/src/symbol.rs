@@ -221,6 +221,23 @@ impl SymbolUse {
         self.time_at(keys, local as f64, parent_rate, clip_rate, last).floor() as u32
     }
 
+    /// The Time that has a copy of its layer, in a drawing starting `local` frames later, go on from
+    /// the frame shown there, keyless (see [`SymbolUse::frame_at`] for the rest). On its way back
+    /// (back and forth) a frame past its clip's end, as far as it has turned back: from the frame
+    /// itself it would go forward again.
+    pub fn time_from(&self, local: u32, parent_rate: f64, clip_rate: f64, last: u32) -> u32 {
+        let none = Keyframes::default();
+        let shown = self.frame_at(&none, i64::from(local), parent_rate, clip_rate, last).max(1);
+        if !self.looping || self.mode != LoopMode::Boomerang || last <= 2 {
+            return shown;
+        }
+        let once = SymbolUse { looping: false, ..self.clone() };
+        let gone = once.time_at(&none, f64::from(local), parent_rate, clip_rate, last) - 1.0;
+        let there = f64::from(last - 1);
+        let into = gone.rem_euclid(2.0 * there);
+        if into <= there { shown } else { 2 * last - shown }
+    }
+
     /// Where in its clip it is (a frame from 1, not whole) `local` frames into its drawing (not
     /// whole between frames): [`SymbolUse::frame_at`] before it is cut to a whole frame. What it
     /// plays runs between frames at its rate; Time keys give whole frames, read at the whole frame

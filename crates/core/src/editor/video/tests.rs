@@ -450,3 +450,83 @@ fn a_video_split_in_the_scene_plays_on_in_its_second_part_with_its_sound() {
         assert_eq!(e.clip().unwrap().layers[0].drawings.len(), 1);
     }
 }
+
+/// What the open clip shows and hears of the movie put in it on each of its first `frames` frames:
+/// the frame of the movie's clip (one past its last for none), and where in its sound (seconds, a hundredth into
+/// the frame).
+fn movie_on(e: &Editor, frames: u32) -> Vec<(u32, f64)> {
+    let clip = e.clip().unwrap();
+    let heard = pieces(&e.project, clip);
+    (1..=frames)
+        .map(|f| {
+            let d = clip.layers[0].drawings.iter().find(|d| d.covers(f)).unwrap();
+            let l = &d.layers[0];
+            let u = l.symbol.as_ref().unwrap();
+            let own = &e.project.symbol(u.clip).unwrap().clip;
+            let shown = u.frame_at(&l.keyframes, i64::from(f - d.start), clip.rate(), own.rate(), own.length());
+            let t = f64::from(f - 1) / clip.rate() + 0.01;
+            let sound = f64::from(tooncraft_engine::audio::mix::mix(&heard, 44_100, 1, t, 1)[0]) * 10.0;
+            (shown.min(own.length() + 1), sound)
+        })
+        .collect()
+}
+
+/// GitHub #123: a video cut in the scene plays on from the cut, its picture and its sound, however
+/// it is cut (Split Drawing, or Duplicate, which cuts the drawing the frame is in), at its own speed
+/// or a frame a frame, starting at a frame of its own, looping round, back and forth or not at all,
+/// cut twice, and opened again from its file. To the movie's frame exactly where the scene shows
+/// each of them, else to within one.
+#[test]
+fn a_video_cut_anywhere_plays_on_however_it_runs() {
+    use tooncraft_engine::playback::LoopMode;
+    const FRAMES: u32 = 70;
+    let mut checked = 0;
+    for fps in [24.0, 30.0, 12.0] {
+        for (looping, mode) in [(true, LoopMode::Normal), (true, LoopMode::Boomerang), (false, LoopMode::Normal)] {
+            for (own_rate, time) in [(true, 1), (true, 6), (false, 1)] {
+                for duplicate in [false, true] {
+                    let mut e = editor();
+                    let id = clocked_movie(&mut e, fps, 1.0);
+                    let d = &mut e.clip_mut().unwrap().layers[0].drawings[0];
+                    d.length = FRAMES;
+                    let u = d.layers[0].symbol.as_mut().unwrap();
+                    (u.looping, u.mode, u.own_rate, u.time) = (looping, mode, own_rate, time);
+                    let whole = movie_on(&e, FRAMES);
+                    let exact = fps == 24.0 || !own_rate;
+                    let check = |e: &Editor, what: &str| {
+                        let what = format!("{fps} fps, {looping} {mode:?} {own_rate} {time} {duplicate}: {what}");
+                        for (f, (now, was)) in (1..).zip(movie_on(e, FRAMES).iter().zip(&whole)) {
+                            let turns = |a: u32, b: u32| looping && a.min(b) <= 2 && a.max(b) + 2 > fps as u32;
+                            let near = now.0.abs_diff(was.0) <= u32::from(!exact);
+                            assert!(near || (!exact && turns(now.0, was.0)), "{what}, frame {f}: {now:?}, {was:?}");
+                            if exact {
+                                assert!((now.1 - was.1).abs() < 0.001, "{what}, frame {f}: {now:?}, {was:?}");
+                            }
+                        }
+                    };
+                    for (k, frame) in [38, 15, 53].into_iter().enumerate() {
+                        e.go_to_frame(frame);
+                        let steps = e.history.len();
+                        assert!(if duplicate { e.duplicate_drawing() } else { e.split_drawing() });
+                        assert_eq!(e.history.len(), steps + 1);
+                        assert_eq!(e.clip().unwrap().layers[0].drawings.len(), k + 2);
+                        check(&e, &format!("cut at {frame}"));
+                        checked += 1;
+                    }
+                    let bytes = tooncraft_engine::projfile::write(&e.project, &e.edit_state(), 0).unwrap();
+                    let read = tooncraft_engine::projfile::read(&bytes).unwrap();
+                    let mut again = editor();
+                    again.open(read.project, &read.state);
+                    let sound = again.project.video_sound(id).or(again.project.sounds.first()).unwrap().id;
+                    assert!(again.sound_decoded(sound, clock(1.0)));
+                    check(&again, "opened again");
+                    // undone: the one drawing, as it was
+                    (0..3).for_each(|_| assert!(e.undo()));
+                    assert_eq!(e.clip().unwrap().layers[0].drawings.len(), 1);
+                    check(&e, "undone");
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 3 * 3 * 3 * 2 * 3);
+}
