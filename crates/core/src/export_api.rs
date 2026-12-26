@@ -1456,6 +1456,18 @@ impl Session {
 
     /// Calls the job off; what it wrote goes.
     pub fn export_cancel(&self) {
+        self.export_let_go(None);
+    }
+}
+
+impl Session {
+    /// Ends the job because the interface's part of it failed (the system's
+    /// encoder), `why` for the log; what it wrote goes. One that failed in here is told already.
+    pub fn export_broke_off(&self, why: &str) {
+        self.export_let_go(Some(why));
+    }
+
+    fn export_let_go(&self, failed: Option<&str>) {
         let took = self.export_took();
         let started = self.with(|st| {
             st.export.cancelled = true;
@@ -1469,12 +1481,14 @@ impl Session {
         });
         if started {
             let gpu = self.export_gpu_told();
-            crate::applog::work::told("export", false, &format!("export cancelled {took}{gpu}"));
+            let line = match failed {
+                Some(why) => format!("the export failed {took}{gpu}: {why}"),
+                None => format!("export cancelled {took}{gpu}"),
+            };
+            crate::applog::work::told("export", failed.is_some(), &line);
         }
     }
-}
 
-impl Session {
     /// How many frames the last export smoothed on the GPU (the rest, if any, on the processor).
     pub fn export_smoothed_on_gpu(&self) -> u64 {
         let gpu = self.with(|st| st.export.gpu.clone());
@@ -2234,6 +2248,35 @@ mod tests {
         assert!(r.is_ok());
         s.export_cancel();
         assert_eq!(s.export_step(), Err(ExportError::Nothing));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_export_that_failed_is_told_with_its_reason_and_only_a_cancel_as_one() {
+        use crate::applog::notes::capture::captured;
+        let s = session();
+        let dir = folder("told");
+        s.export_open();
+        s.set_export_tab(ExportTab::Image);
+        let ended = |end: &dyn Fn()| {
+            s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+            let lines = captured(end).1;
+            assert_eq!(s.export_step(), Err(ExportError::Nothing), "nothing goes on");
+            lines
+        };
+        let lines = ended(&|| s.export_broke_off("no encoder"));
+        assert!(lines.len() == 1 && lines[0].contains("export failed after") && lines[0].ends_with(": no encoder"));
+        let lines = ended(&|| s.export_cancel());
+        assert!(lines.len() == 1 && lines[0].contains("export cancelled"), "{lines:?}");
+        // one that failed in here is told once, where it did
+        s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        let failed = || {
+            let broken: Result<(), _> = Err(ExportError::Video { reason: "full".into() });
+            let _ = s.export_failed("a step", broken);
+            s.export_broke_off("full");
+        };
+        let lines = captured(failed).1;
+        assert!(lines.len() == 1 && lines[0].contains("failed at a step"), "{lines:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

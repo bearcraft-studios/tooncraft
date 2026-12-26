@@ -227,8 +227,9 @@ No GitHub account is needed: pick the file for your device under Assets.
   needs Vulkan, and `ffmpeg` installed to make and import movies and to read most sound formats
   (WAV and AIFF work without it).
 * **Mac:** open the `.dmg` and drag ToonCraft into Applications. If macOS says it can't check the
-  app, open it once from *System Settings › Privacy & Security › Open Anyway*. Making and importing
-  movies, and reading most sound formats, need `ffmpeg` installed.
+  app, open it once from *System Settings › Privacy & Security › Open Anyway*. Movies and
+  sounds are made and read by macOS itself; `ffmpeg` (`brew install ffmpeg`) is only needed for kinds
+  macOS doesn't read.
 
 <br>
 

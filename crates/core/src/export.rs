@@ -1309,6 +1309,7 @@ impl ExportJob {
             }
             if let Some(a) = sound {
                 m.audio_config(&a.config);
+                m.audio_lead(a.lead);
                 for unit in &a.samples {
                     m.audio_sample(unit)?;
                 }
@@ -1328,6 +1329,7 @@ impl ExportJob {
             .ok_or_else(|| ExportError::Video { reason: "the encoder's sound couldn't be read".into() })?;
         if let Output::Movie(Some(m)) = &mut self.output {
             m.audio_config(&sound.config);
+            m.audio_lead(sound.lead);
             for unit in &sound.samples {
                 m.audio_sample(unit)?;
             }

@@ -23,6 +23,8 @@ mod easing;
 mod effects;
 mod export;
 mod fallback_fonts;
+#[cfg(any(not(windows), test))]
+mod ffmpeg;
 mod gestures;
 mod gpu_start;
 mod gradient;
@@ -37,10 +39,14 @@ mod layers;
 mod leaving;
 mod liquify;
 mod logfile;
+#[cfg(target_os = "macos")]
+mod mac_media;
 mod markers;
 mod media;
 mod menu_guard;
 mod mesh;
+#[cfg(test)]
+mod movie_round_tests;
 mod panel_thumbs;
 mod paths;
 mod pen;
@@ -788,6 +794,9 @@ impl ApplicationHandler for App {
             Arc::new(video_decode::Decoder::default()),
             video_cache_folder().to_string_lossy().into_owned(),
         );
+        // (what is said of a movie or sound only ffmpeg reads here)
+        #[cfg(not(windows))]
+        session.set_wants_ffmpeg(video_decode::wants_ffmpeg);
         start_autosave(Arc::clone(&session), Arc::clone(&self.in_front));
         session_end::watch(&session);
         self.session = Some(Arc::clone(&session));

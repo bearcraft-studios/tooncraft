@@ -1,7 +1,7 @@
 //! A movie's frames through the system's own H.264 encoder (and its sound through the system's AAC
 //! encoder), into an MP4 the core then takes the encoded pictures and sound from (and puts in its
-//! own MP4 or QuickTime movie): Media Foundation's writer on Windows, the system's ffmpeg
-//! elsewhere. Frames come as NV12 in BT.709's video range; sound as 44.1 kHz stereo 16-bit. A
+//! own MP4 or QuickTime movie): Media Foundation's writer on Windows, AVFoundation's on Macs, the
+//! system's ffmpeg on Linux. Frames come as NV12 in BT.709's video range; sound as 44.1 kHz stereo 16-bit. A
 //! movie whose pictures the core makes itself (ProRes) takes only its sound from here, an MP4 of
 //! the sound alone.
 
@@ -9,7 +9,13 @@ use std::path::Path;
 
 /// What is said where movies are made with ffmpeg and it isn't installed.
 #[cfg_attr(windows, allow(dead_code))]
-pub const NO_FFMPEG: &str = "Making videos needs ffmpeg: install it from your system's packages.";
+pub const NO_FFMPEG: &str = "Making videos needs ffmpeg, and it isn't installed. Install \u{201C}ffmpeg\u{201D} with your \
+     system's package manager (on Ubuntu and Debian: sudo apt install ffmpeg), then export again.";
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+#[path = "video/mac.rs"]
+mod system;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -229,11 +235,13 @@ mod system {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod system {
     use std::io::Write;
     use std::path::Path;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
+
+    use crate::ffmpeg::command;
 
     pub struct Writer {
         child: Child,
@@ -250,7 +258,7 @@ mod system {
         let raw = out.with_extension("pcm");
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         std::fs::write(&raw, bytes).map_err(|e| e.to_string())?;
-        let status = Command::new("ffmpeg")
+        let status = command("ffmpeg")
             .args(["-v", "error", "-y", "-f", "s16le", "-ar", &super::SOUND_RATE.to_string(), "-ac", "2", "-i"])
             .arg(&raw)
             .args(["-c:a", "aac", "-b:a", "128k"])
@@ -280,7 +288,7 @@ mod system {
                 }
                 None => None,
             };
-            let mut cmd = Command::new("ffmpeg");
+            let mut cmd = command("ffmpeg");
             cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-s"])
                 .arg(format!("{width}x{height}"))
                 .arg("-r")

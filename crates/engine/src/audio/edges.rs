@@ -92,6 +92,34 @@ impl Edges {
         let wait = if self.wait <= MOST_WAIT { (self.wait.max(0.0) * rate).round() as usize } else { 0 };
         Cut { wait, from: at(lead), to: length.map_or(frames, |l| at(lead + l)) }
     }
+
+    /// The same for a decoder that may have gone by the file already, in whole or in part (it starts
+    /// a sound that waits where it starts): what is over the length the file says shows which of
+    /// the silences are still there.
+    pub fn cut_if_longer(&self, rate: u32, frames: usize) -> Cut {
+        let rate = f64::from(rate.max(1));
+        let whole = Cut { wait: 0, from: 0, to: frames };
+        let Some(length) = self.length else { return whole };
+        let wait = if self.wait <= MOST_WAIT { self.wait.max(0.0) } else { 0.0 };
+        let (lead, over) = (self.lead.max(0.0), frames as f64 / rate - wait - length);
+        // what may be left: nothing, the filling after, the silence before, or both; and an MP3's
+        // frame of facts with them (each as the time over, and the time to cut from the start)
+        let mut left = vec![(0.0, 0.0), (lead, lead)];
+        if let Some(f) = self.facts_frame {
+            let after = f.rest.map(|r| (r - lead - length).max(0.0));
+            // (more filling than any encoder puts there: the length is wrong)
+            if after.is_some_and(|a| a > MOST_PADDING) {
+                return whole;
+            }
+            left.extend(after.iter().flat_map(|a| [(*a, 0.0), (lead + a, lead), (lead + a + f.one, lead + f.one)]));
+        }
+        let near = |a: &&(f64, f64), b: &&(f64, f64)| (a.0 - over).abs().total_cmp(&(b.0 - over).abs());
+        // (far more over than that: the length is wrong, not the sound)
+        let Some((_, from)) = left.iter().min_by(near).filter(|l| over - l.0 <= MOST_PADDING) else { return whole };
+        let at = |s: f64| ((s * rate).round().max(0.0) as usize).min(frames);
+        let from = at(*from);
+        Cut { wait: 0, from, to: frames.min(from + at(wait + length)) }
+    }
 }
 
 fn start_of(file: &mut impl Read) -> Option<Vec<u8>> {
@@ -285,6 +313,39 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    fn a_decoder_that_goes_by_the_file_itself_has_only_the_rest_cut() {
+        let rate = 44_100;
+        let s = |frames: usize| frames as f64 / f64::from(rate);
+        // an MP3 of 100 frames: 1105 before the sound, 1000 after it
+        let (before, after) = (1105, 1000);
+        let sound = 100 * 1152 - before - after;
+        let facts = FactsFrame { one: s(1152), rest: Some(s(100 * 1152)), left_out: false };
+        let mp3 = Edges { lead: s(before), length: Some(s(sound)), facts_frame: Some(facts), ..Edges::default() };
+        for (decoded, from) in [
+            (sound, 0),
+            (sound + after, 0),
+            (sound + before, before),
+            (sound + before + after, before),
+            (sound + before + after + 1152, before + 1152),
+        ] {
+            assert_eq!(mp3.cut_if_longer(rate, decoded), Cut { wait: 0, from, to: from + sound }, "{decoded}");
+        }
+        // a movie's edit gone by already, its late sound starting where it does: left as it is
+        let movie = Edges { wait: 0.4, lead: s(2112), length: Some(2.0), ..Edges::default() };
+        let whole = 17_640 + 88_200;
+        assert_eq!(movie.cut_if_longer(rate, whole), Cut { wait: 0, from: 0, to: whole });
+        // and one not gone by
+        let note = Edges { lead: s(2112), length: Some(2.0), ..Edges::default() };
+        assert_eq!(note.cut_if_longer(rate, 2112 + 88_200 + 500).from, 2112);
+        // a length that can't be right (its count of frames was never filled in) isn't gone by
+        let wrong = Edges { length: Some(1.0), ..mp3 };
+        assert_eq!(wrong.cut_if_longer(rate, 100 * 1152), Cut { wait: 0, from: 0, to: 100 * 1152 });
+        // a file that names no length: nothing is known, nothing is cut
+        let none = Edges { lead: s(2112), ..Edges::default() };
+        assert_eq!(none.cut_if_longer(rate, 5000), Cut { wait: 0, from: 0, to: 5000 });
+    }
 
     /// An MP3's first frame of facts at 44.1 kHz stereo (`kind`, `frames` after it, the encoder's
     /// silence), behind an ID3 tag of 300 bytes.

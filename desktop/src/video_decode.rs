@@ -1,7 +1,8 @@
 //! The desktop's movie decoder, as thin as it goes: what a movie is (its size, rate, length and
 //! whether it has sound) and the picture showing at a time, through Media Foundation's source
-//! reader on Windows and ffmpeg elsewhere; its sound through the sound services. The core decides
-//! which pictures are wanted and keeps them.
+//! reader on Windows, AVFoundation's on Macs (and ffmpeg for what macOS doesn't read) and ffmpeg on
+//! Linux; its sound through the sound services. The core decides which pictures are wanted and keeps
+//! them.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -71,7 +72,7 @@ fn row_pitch(len: usize, w: usize, h: usize, stride: usize) -> Option<usize> {
 
 /// A picture `w` × `h` as straight RGBA (opaque) from its rows of 32-bit BGRX (`row` gives each
 /// row's bytes, top row first); none where a row is missing or short.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn straight<'a>(w: usize, h: usize, row: impl Fn(usize) -> Option<&'a [u8]>) -> Option<Vec<u8>> {
     if w == 0 || h == 0 {
         return None;
@@ -81,6 +82,25 @@ fn straight<'a>(w: usize, h: usize, row: impl Fn(usize) -> Option<&'a [u8]>) -> 
         let line = row(y).filter(|l| l.len() >= w * 4)?;
         for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(line.as_chunks::<4>().0) {
             *d = [s[2], s[1], s[0], 255];
+        }
+    }
+    Some(out)
+}
+
+/// The same of a picture with see-through parts, from rows of 32-bit BGRA, whose colours are
+/// `multiplied` with how much they cover or not.
+#[cfg(any(target_os = "macos", test))]
+fn see_through<'a>(w: usize, h: usize, multiplied: bool, row: impl Fn(usize) -> Option<&'a [u8]>) -> Option<Vec<u8>> {
+    let mut out = straight(w, h, &row)?;
+    for (y, dst) in out.chunks_exact_mut(w * 4).enumerate() {
+        for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(row(y)?.as_chunks::<4>().0) {
+            let a = u32::from(s[3]);
+            d[3] = s[3];
+            if multiplied && a > 0 {
+                for v in &mut d[..3] {
+                    *v = ((u32::from(*v) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
         }
     }
     Some(out)
@@ -273,180 +293,120 @@ mod system {
     }
 }
 
-#[cfg(not(windows))]
+/// Linux: ffmpeg reads every movie.
+#[cfg(not(any(windows, target_os = "macos")))]
+mod system {
+    pub use super::piped::{Reader, probe};
+}
+
+/// Macs: the system's own decoders, and ffmpeg for the movies they don't take where it is installed.
+#[cfg(target_os = "macos")]
 mod system {
     use std::path::Path;
-    use std::process::Command;
 
     use tooncraft_core::{VideoFacts, VideoPicture};
 
-    fn text(cmd: &mut Command) -> Option<String> {
-        let out = cmd.output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-    }
+    use super::{mac, piped};
+    use crate::ffmpeg::kind;
 
-    fn rate(s: &str) -> f64 {
-        match s.split_once('/') {
-            Some((n, d)) => n.trim().parse::<f64>().unwrap_or(0.0) / d.trim().parse::<f64>().unwrap_or(1.0).max(1e-9),
-            None => s.trim().parse().unwrap_or(0.0),
+    pub fn probe(path: &Path) -> Option<VideoFacts> {
+        match mac::probe(path) {
+            Ok(facts) => {
+                log::info!("a {} movie read by the system: {}", kind(path), super::told(&facts));
+                Some(facts)
+            }
+            Err(e) => {
+                log::warn!("a {} movie the system can't read: {e}", kind(path));
+                piped::probe(path)
+            }
         }
     }
 
-    pub fn probe(path: &Path) -> Option<VideoFacts> {
-        let video = text(
-            Command::new("ffprobe")
-                .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate"])
-                .args(["-show_entries", "format=duration", "-of", "default=noprint_wrappers=1"])
-                .arg(path),
-        )?;
-        let get = |key: &str| video.lines().find_map(|l| l.strip_prefix(key).map(str::to_owned)).unwrap_or_default();
-        let sound = text(
-            Command::new("ffprobe")
-                .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
-                .arg(path),
-        )
-        .unwrap_or_default();
-        Some(VideoFacts {
-            width: get("width=").trim().parse().ok()?,
-            height: get("height=").trim().parse().ok()?,
-            fps: rate(&get("r_frame_rate=")),
-            duration: get("duration=").trim().parse().unwrap_or(0.0),
-            has_sound: !sound.trim().is_empty(),
-        })
+    enum By {
+        System(mac::Reader),
+        Ffmpeg(piped::Reader),
     }
 
     pub struct Reader {
         pub path: String,
-        facts: VideoFacts,
-        on: super::piped::ReadOn,
+        by: By,
     }
 
     impl Reader {
         pub fn open(path: &str) -> Option<Reader> {
-            let facts = probe(Path::new(path))?;
-            let on = super::piped::ReadOn::new(path, (facts.width, facts.height), facts.fps);
-            Some(Reader { path: path.to_owned(), facts, on })
+            let by = match mac::Reader::open(Path::new(path)) {
+                Ok(r) => By::System(r),
+                Err(e) => {
+                    log::info!("a movie's pictures asked of ffmpeg, the system can't read them: {e}");
+                    By::Ffmpeg(piped::Reader::open(path)?)
+                }
+            };
+            Some(Reader { path: path.to_owned(), by })
         }
 
-        /// The picture showing `seconds` in: read on from the last one when it is a little ahead,
-        /// else (or where that gives none) sought.
         pub fn picture(&mut self, seconds: f64) -> Option<VideoPicture> {
-            let (width, height) = (self.facts.width, self.facts.height);
-            let pixels =
-                self.on.picture(seconds).or_else(|| super::piped::sought(&self.path, (width, height), seconds))?;
-            Some(VideoPicture { width, height, pixels, layout: Default::default() })
-        }
-    }
-}
-
-/// Pictures through ffmpeg (where the system has no decoder of its own).
-#[cfg(any(not(windows), test))]
-mod piped {
-    use std::io::Read;
-    use std::process::{Child, Command, Stdio};
-
-    /// The bytes of a picture `size`, straight RGBA.
-    fn bytes_of((w, h): (u32, u32)) -> usize {
-        w as usize * h as usize * 4
-    }
-
-    /// The picture showing `seconds` into the movie at `path`, by an ffmpeg of its own.
-    pub fn sought(path: &str, size: (u32, u32), seconds: f64) -> Option<Vec<u8>> {
-        let out = Command::new("ffmpeg")
-            .args(["-v", "error", "-ss", &format!("{:.6}", seconds.max(0.0)), "-i", path])
-            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-            .output()
-            .ok()?;
-        (out.status.success() && out.stdout.len() == bytes_of(size)).then_some(out.stdout)
-    }
-
-    /// An ffmpeg giving a movie's pictures one after the other from a time on, stopped once dropped.
-    /// (One started for each picture, going back to the key picture before it, took longer than the
-    /// picture shows.)
-    pub struct ReadOn {
-        path: String,
-        size: (u32, u32),
-        fps: f64,
-        running: Option<Running>,
-        /// How many were started.
-        pub started: u32,
-    }
-
-    struct Running {
-        child: Child,
-        /// The time its first picture shows, and how many were read.
-        from: f64,
-        read: u64,
-    }
-
-    impl Drop for Running {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
-    /// The most pictures read past to come to a later one.
-    const PAST_MOST: u64 = 24;
-
-    impl ReadOn {
-        pub fn new(path: &str, size: (u32, u32), fps: f64) -> ReadOn {
-            let fps = if fps.is_finite() && fps > 0.0 { fps } else { 30.0 };
-            ReadOn { path: path.to_owned(), size, fps, running: None, started: 0 }
-        }
-
-        fn start(&mut self, seconds: f64) -> Option<()> {
-            // (at an even rate whatever the movie's times: its pictures are counted from here on)
-            let child = Command::new("ffmpeg")
-                .args(["-v", "error", "-ss", &format!("{seconds:.6}"), "-i", &self.path])
-                .args(["-an", "-sn", "-vf", &format!("fps={:.6}:start_time=0:round=near", self.fps)])
-                .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
-            self.started += 1;
-            self.running = Some(Running { child, from: seconds, read: 0 });
-            Some(())
-        }
-
-        /// The picture showing `seconds` in; none past the last, or where ffmpeg gives none.
-        pub fn picture(&mut self, seconds: f64) -> Option<Vec<u8>> {
-            let seconds = seconds.max(0.0);
-            // which of the pictures of the one running it is, counted from its first
-            let nth = |r: &Running| {
-                let n = ((seconds - r.from) * self.fps).round();
-                (n >= r.read as f64 && n < (r.read + PAST_MOST) as f64).then_some(n as u64)
-            };
-            let nth = match self.running.as_ref().and_then(nth) {
-                Some(n) => n,
-                None => {
-                    self.running = None;
-                    self.start(seconds)?;
-                    0
-                }
-            };
-            let got = self.running.as_mut().and_then(|r| {
-                let out = r.child.stdout.as_mut()?;
-                let mut picture = vec![0u8; bytes_of(self.size)];
-                while r.read <= nth {
-                    out.read_exact(&mut picture).ok()?;
-                    r.read += 1;
-                }
-                Some(picture)
-            });
-            if got.is_none() {
-                self.running = None;
+            match &mut self.by {
+                By::System(r) => r.picture(seconds),
+                By::Ffmpeg(r) => r.picture(seconds),
             }
-            got
         }
     }
 }
+
+/// What a movie is, for the log.
+#[cfg(any(not(windows), test))]
+fn told(facts: &VideoFacts) -> String {
+    let VideoFacts { width, height, fps, duration, has_sound } = facts;
+    format!("{width} x {height}, {fps:.3} fps, {duration:.2} s, {}", if *has_sound { "with sound" } else { "silent" })
+}
+
+/// Whether the file at `path`, which couldn't be read, is one ffmpeg would read were it installed.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn wants_ffmpeg(_path: &Path) -> bool {
+    !crate::ffmpeg::installed()
+}
+
+/// Whether the file at `path`, which couldn't be read, is one ffmpeg would read were it installed:
+/// here only what macOS doesn't take, a damaged file of a kind it does is itself at fault.
+#[cfg(target_os = "macos")]
+pub fn wants_ffmpeg(path: &Path) -> bool {
+    use std::io::Read;
+    if crate::ffmpeg::installed() {
+        return false;
+    }
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(400).read_to_end(&mut head));
+    read.is_ok() && (not_apples(&head) || mac::lacks_a_decoder(path))
+}
+
+/// Whether a file that starts with `head` is of a kind macOS reads nothing of, by its first bytes:
+/// Matroska and WebM, AVI, Ogg, Flash, Windows Media and MPEG streams.
+#[cfg(any(target_os = "macos", test))]
+fn not_apples(head: &[u8]) -> bool {
+    let starts = |with: &[u8]| head.starts_with(with);
+    starts(&[0x1A, 0x45, 0xDF, 0xA3])
+        || (starts(b"RIFF") && head.get(8..11) == Some(b"AVI"))
+        || starts(b"OggS")
+        || starts(b"FLV")
+        || starts(&[0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11])
+        || starts(&[0, 0, 1, 0xBA])
+        || (starts(b"G") && head.get(188) == Some(&b'G') && head.get(376) == Some(&b'G'))
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(crate) mod mac;
+// (checked on every system, used on Macs)
+#[cfg(any(target_os = "macos", test))]
+mod colours;
+#[cfg(any(target_os = "macos", test))]
+mod follow;
+#[cfg(any(not(windows), test))]
+pub(crate) mod piped;
 
 #[cfg(test)]
 mod tests {
-    use super::{row_pitch, straight};
+    use super::{not_apples, row_pitch, see_through, straight};
 
     /// A picture `w` × `h` as BGRX rows `pitch` bytes apart with `spare` rows below (what lies
     /// past the picture junk), and the RGBA it should come back as.
@@ -498,6 +458,37 @@ mod tests {
         assert_eq!(straight(2, 2, |_| Some(&[0u8; 4][..])), None);
     }
 
+    #[test]
+    fn see_through_pictures_come_back_straight() {
+        // a half-covered red, a clear pixel, a full one, and junk past the row
+        let row = |red: u8| [[0, 0, red, 128], [9, 9, 9, 0], [30, 20, 10, 255], [7; 4]].concat();
+        let want = [[255, 0, 0, 128], [9, 9, 9, 0], [10, 20, 30, 255]].concat();
+        let multiplied = row(128);
+        assert_eq!(see_through(3, 2, true, |_| Some(&multiplied[..])), Some([&want[..], &want].concat()));
+        let plain = row(255);
+        assert_eq!(see_through(3, 1, false, |_| Some(&plain[..])), Some(want));
+        assert_eq!(see_through(3, 2, false, |y| (y == 0).then_some(&plain[..])), None);
+    }
+
+    #[test]
+    fn files_of_kinds_macos_doesnt_read_are_known_by_their_first_bytes() {
+        let mut stream = vec![0u8; 400];
+        for at in [0, 188, 376] {
+            stream[at] = b'G';
+        }
+        for (what, head) in [
+            ("Matroska", &[0x1A, 0x45, 0xDF, 0xA3, 1][..]),
+            ("AVI", b"RIFF\x10\0\0\0AVI LIST"),
+            ("Ogg", b"OggS\0"),
+            ("a transport stream", &stream),
+        ] {
+            assert!(not_apples(head), "{what}");
+        }
+        for head in [&b"\0\0\0\x18ftypmp42"[..], b"RIFF\x10\0\0\0WAVEfmt ", b"ID3\x04", b"fLaC", b"GIF89a", b""] {
+            assert!(!not_apples(head), "{head:?}");
+        }
+    }
+
     /// A movie `w` × `h` of a white block on black (towards the top left) through the system's
     /// encoder, and its first picture back through the system's decoder; none where the system
     /// has no encoder.
@@ -534,7 +525,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("movie.mp4");
-        let made = std::process::Command::new("ffmpeg")
+        let made = crate::ffmpeg::command("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30:duration=3"])
             .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "frag_keyframe+empty_moov"])
             .arg(&path)
@@ -560,7 +551,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("movie.mp4");
-        let made = std::process::Command::new("ffmpeg")
+        let made = crate::ffmpeg::command("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=24:duration=3"])
             .args(["-c:v", "libx264", "-g", "72", "-pix_fmt", "yuv420p"])
             .arg(&path)

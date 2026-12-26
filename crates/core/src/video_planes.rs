@@ -149,6 +149,18 @@ pub(crate) fn upright(p: &VideoPicture) -> Option<(u32, u32, Vec<u8>)> {
     Some((uw, uh, out))
 }
 
+/// A picture `w` × `h` of four bytes a pixel set upright by `turns` quarter turns clockwise, for an
+/// interface whose decoder hands pixels over as they were filmed; its size with it.
+pub fn turned_upright(pixels: Vec<u8>, w: u32, h: u32, turns: u32) -> (u32, u32, Vec<u8>) {
+    match turns % 4 {
+        0 => (w, h, pixels),
+        n => {
+            let out = turned(&pixels, w as usize, h as usize, n);
+            if n % 2 == 1 { (h, w, out) } else { (w, h, out) }
+        }
+    }
+}
+
 /// Where pixel (`x`, `y`) of a picture `w` × `h` set upright by `turns` quarter turns lies in it.
 fn before_turning(x: usize, y: usize, w: usize, h: usize, turns: u32) -> (usize, usize) {
     match turns % 4 {
@@ -325,6 +337,20 @@ mod tests {
             let on = [(10, 0), (uw - 1, 10), (uw - 11, uh - 1), (0, uh - 11)][turns as usize];
             assert!(near(r.pixel(on.0 as u32, on.1 as u32), painted(10, 0)), "{turns} turns");
         }
+    }
+
+    #[test]
+    fn pixels_filmed_sideways_are_set_upright() {
+        // 3 × 2, each pixel its number: turned clockwise the left column becomes the top row
+        let px: Vec<u8> = (0..6u8).flat_map(|n| [n; 4]).collect();
+        let numbers = |turns| {
+            let (w, h, out) = turned_upright(px.clone(), 3, 2, turns);
+            (w, h, out.chunks(4).map(|c| c[0]).collect::<Vec<_>>())
+        };
+        assert_eq!(numbers(0), (3, 2, vec![0, 1, 2, 3, 4, 5]));
+        assert_eq!(numbers(1), (2, 3, vec![3, 0, 4, 1, 5, 2]));
+        assert_eq!(numbers(2), (3, 2, vec![5, 4, 3, 2, 1, 0]));
+        assert_eq!(numbers(3), (2, 3, vec![2, 5, 1, 4, 0, 3]));
     }
 
     #[test]

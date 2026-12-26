@@ -335,8 +335,8 @@ fn start(session: &Arc<Session>, st: &mut ExportUi) {
             s.export_cancel();
             return;
         }
-        if made.is_err() {
-            s.export_cancel();
+        if let Err(why) = &made {
+            s.export_broke_off(why);
         }
         let _ = tell.send(made);
     });

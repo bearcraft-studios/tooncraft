@@ -33,6 +33,7 @@ use crate::editor::video::{MovieFacts, VideoRefusal, stem};
 use crate::library_import::{BRUSH_ENDINGS, ImportReport, PALETTE_ENDINGS, PICTURE_ENDINGS, Picture, decode_picture};
 use crate::settings::Pref;
 use crate::video::VideoDecoder;
+use crate::video_api::WantsFfmpeg;
 
 /// A file a picker handed over, where it lies on disk (what the system hands over only as a
 /// stream the interface first copies into a file of its own).
@@ -121,6 +122,8 @@ pub(crate) struct Job {
     free: Option<u64>,
     /// Where an SVG file's layers go: they are made for it on the import's thread.
     svg_place: Option<SvgPlace>,
+    /// Tells whether a file that couldn't be read wants ffmpeg (see `video_api`).
+    wants_ffmpeg: Option<WantsFfmpeg>,
 }
 
 /// What the files of an import gave: what was taken, and the first that couldn't be (none when
@@ -143,7 +146,13 @@ impl Job {
             started: std::time::Instant::now(),
             free: None,
             svg_place: None,
+            wants_ffmpeg: None,
         }
+    }
+
+    /// Its files the decoder gives nothing of looked at by `wants`.
+    fn asking(self, wants: Option<WantsFfmpeg>) -> Job {
+        Job { wants_ffmpeg: wants, ..self }
     }
 
     /// Its SVG files' layers made for `place`.
@@ -255,7 +264,7 @@ fn take(
             return Ok(Taken::Movie(f.name.clone(), bytes, movie));
         }
         if target == ImportFor::Video {
-            return Err(refusal(VideoRefusal::Unreadable));
+            return Err(refusal(crate::video_api::unread(job.wants_ffmpeg, &f.path)));
         }
     }
     if SOUND_ENDINGS.contains(&end.as_str()) || movie_named || target == ImportFor::Audio {
@@ -285,6 +294,9 @@ fn take(
                     ),
                 );
                 Ok(Taken::Sound(stem(&f.name), pcm))
+            }
+            None if crate::video_api::unread(job.wants_ffmpeg, &f.path) == VideoRefusal::NeedsFfmpeg => {
+                Err(refusal(VideoRefusal::NeedsFfmpeg))
             }
             None if movie_named => Err("the movie has no sound".to_owned()),
             None => Err("the sound couldn't be read".to_owned()),
@@ -534,8 +546,9 @@ impl Session {
     /// while they are read, and the next [`Session::import_done`] after puts in what they gave.
     /// False while another import runs.
     pub fn start_import(&self, target: ImportFor, files: Vec<ImportPath>) -> bool {
-        let svg_place = self.with(|st| st.editor.svg_place());
-        let job = Arc::new(Job::new(target, files.len()).within(self.memory_free()).placing(svg_place));
+        let (svg_place, wants) = self.with(|st| (st.editor.svg_place(), st.media.wants_ffmpeg));
+        let job = Job::new(target, files.len()).within(self.memory_free()).placing(svg_place).asking(wants);
+        let job = Arc::new(job);
         let decoder = self.with(|st| {
             if st.import.is_some() || st.rasterize.is_some() {
                 return None;

@@ -33,9 +33,20 @@ pub fn video_refusal_text(why: VideoRefusal) -> Vec<String> {
     let message = match why {
         VideoRefusal::TooLarge => "Videos larger than 4096 × 4096 pixels can't be imported.",
         VideoRefusal::Unreadable => "The file isn't a video that can be imported, or it is damaged.",
+        VideoRefusal::NeedsFfmpeg => NEEDS_FFMPEG,
     };
     vec!["Import Failed".to_owned(), message.to_owned()]
 }
+
+/// What is said of a movie or a sound only ffmpeg reads here where it isn't installed: that, and
+/// how to get it (nothing is wrong with the file).
+#[cfg(target_os = "macos")]
+pub(crate) const NEEDS_FFMPEG: &str = "macOS can't read this kind of file, but ffmpeg can, and it isn't installed. Get it \
+     with Homebrew (brew.sh): open Terminal, type \u{201C}brew install ffmpeg\u{201D}, then import the file again.";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const NEEDS_FFMPEG: &str = "Videos and most sounds are read with ffmpeg, and it isn't installed. Install \
+     \u{201C}ffmpeg\u{201D} with your system's package manager (on Ubuntu and Debian: sudo apt install ffmpeg), then \
+     import the file again.";
 
 /// The Add Layer › Image alert: its title and its buttons (Cancel last).
 #[uniffi::export]
@@ -43,10 +54,17 @@ pub fn image_add_text() -> Vec<String> {
     ["Import Image", "Import from Photos", "Import from Files", "Cancel"].iter().map(|s| (*s).to_owned()).collect()
 }
 
+/// Whether the file at a path, which the decoder gave nothing of, is one ffmpeg would read were it
+/// installed.
+pub type WantsFfmpeg = fn(&std::path::Path) -> bool;
+
 /// The session's media: the decoder's deck, and the videos whose sound is being read.
 #[derive(Debug)]
 pub(crate) struct Media {
     pub deck: Arc<VideoDeck>,
+    /// Tells of a file that couldn't be read whether that is for want of ffmpeg (none: this
+    /// system's decoder never uses it).
+    pub wants_ffmpeg: Option<WantsFfmpeg>,
     /// Those asked for in the project open, by their files' names (forgotten as another opens, or
     /// the same again: its sounds are to be read again).
     sounds_asked: HashMap<String, Asked>,
@@ -67,7 +85,7 @@ const SOUND_AGAIN: Duration = Duration::from_secs(2);
 
 impl Default for Media {
     fn default() -> Media {
-        Media { deck: VideoDeck::new(), sounds_asked: HashMap::new() }
+        Media { deck: VideoDeck::new(), wants_ffmpeg: None, sounds_asked: HashMap::new() }
     }
 }
 
@@ -189,12 +207,27 @@ impl Session {
     }
 }
 
+/// Why nothing was read of the movie at `path`: for want of ffmpeg, or the file itself.
+pub(crate) fn unread(wants: Option<WantsFfmpeg>, path: &str) -> VideoRefusal {
+    if wants.is_some_and(|w| w(std::path::Path::new(path))) {
+        VideoRefusal::NeedsFfmpeg
+    } else {
+        VideoRefusal::Unreadable
+    }
+}
+
 impl Session {
+    /// Where the decoder uses ffmpeg (the desktop app on Linux and Macs): `wants` tells of a file it
+    /// gave nothing of whether ffmpeg is what it wants, so that this is said and not the file blamed.
+    pub fn set_wants_ffmpeg(&self, wants: WantsFfmpeg) {
+        self.with(|st| st.media.wants_ffmpeg = Some(wants));
+    }
+
     /// [`Session::import_video`]'s work.
     fn import_video_at(&self, name: &str, path: &str) -> Option<VideoRefusal> {
         let path = path.to_owned();
-        let decoder = self.with(|st| st.media.deck.decoder());
-        let Some(facts) = decoder.and_then(|d| d.probe(path.clone())) else { return Some(VideoRefusal::Unreadable) };
+        let (decoder, wants) = self.with(|st| (st.media.deck.decoder(), st.media.wants_ffmpeg));
+        let Some(facts) = decoder.and_then(|d| d.probe(path.clone())) else { return Some(unread(wants, &path)) };
         if facts.width > tooncraft_engine::video::MAX_SIDE || facts.height > tooncraft_engine::video::MAX_SIDE {
             return Some(VideoRefusal::TooLarge);
         }
@@ -392,5 +425,11 @@ mod tests {
         assert_eq!(s.import_video("x.mov".into(), missing), Some(VideoRefusal::Unreadable));
         assert!(s.edit(|e| e.project.videos.is_empty()));
         assert_eq!(video_refusal_text(VideoRefusal::TooLarge).len(), 2);
+        // the same file where ffmpeg is what it wants: that is said, with how to get it
+        s.set_wants_ffmpeg(|p| p.to_string_lossy().ends_with(".txt"));
+        assert_eq!(s.import_video("bad.txt".into(), movie("bad.txt")), Some(VideoRefusal::NeedsFfmpeg));
+        assert_eq!(s.import_video("bad.mkv".into(), movie("bad.mkv")), Some(VideoRefusal::Unreadable));
+        let said = video_refusal_text(VideoRefusal::NeedsFfmpeg);
+        assert!(said[1].contains("ffmpeg") && said[1].contains("install") && !said[1].contains("damaged"), "{said:?}");
     }
 }

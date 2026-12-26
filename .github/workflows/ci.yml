@@ -42,12 +42,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
-  # The code only a Mac builds (its fonts, help pages and log folder), checked on a Mac with Apple's
-  # compiler: the plugins' compiler builds a small C part of its own for every Unix target, which a
-  # Linux runner can't make for the Mac. Never in a private copy, where a Mac's minutes cost ten
-  # times a Linux runner's.
+  # The code only a Mac builds (its fonts, help pages, log folder, movies and sounds), checked on a
+  # Mac with Apple's compiler: the plugins' compiler builds a small C part of its own for every Unix
+  # target, which a Linux runner can't make for the Mac. Never in a private copy, where a Mac's
+  # minutes cost ten times a Linux runner's.
   macos:
-    name: Clippy for macOS
+    name: macOS (clippy, movies and sounds)
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15
     timeout-minutes: 60
@@ -59,7 +59,9 @@ jobs:
           targets: aarch64-apple-darwin
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --target aarch64-apple-darwin -p tooncraft-desktop -- -D warnings
+      - run: cargo clippy --target aarch64-apple-darwin -p tooncraft-desktop --all-targets -- -D warnings
+      # movies and sounds through the system's own decoders and encoders, which no other runner has
+      - run: cargo test --target aarch64-apple-darwin -p tooncraft-desktop -- video sound movie ffmpeg
 
   android:
     name: Android (clippy, lint, unit tests, release APK)

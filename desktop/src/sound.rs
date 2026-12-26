@@ -1,6 +1,6 @@
 //! The desktop's sound services, as thin as they go: sound files decoded by the system (Media
-//! Foundation on Windows, ffmpeg elsewhere: MP3, AAC, FLAC and movies' sound; WAV and AIFF the
-//! core reads itself), the speakers fed from the core's deck, and the microphone handed to the
+//! Foundation on Windows, AVFoundation on Macs, ffmpeg on Linux: MP3, AAC, FLAC and movies' sound;
+//! WAV and AIFF the core reads itself), the speakers fed from the core's deck, and the microphone handed to the
 //! core while the Audio Recording sheet records. Everything that decides anything is in the core.
 
 use std::path::Path;
@@ -17,6 +17,12 @@ use tooncraft_core::SoundSamples;
 mod speakers;
 #[cfg(windows)]
 pub use speakers::Output;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac;
+// (checked on every system, used on Macs)
+#[cfg(any(target_os = "macos", test))]
+mod laid;
 #[cfg(test)]
 mod offset_tests;
 
@@ -100,22 +106,62 @@ mod system {
     }
 }
 
-#[cfg(not(windows))]
+/// Linux: ffmpeg reads every sound the core doesn't.
+#[cfg(not(any(windows, target_os = "macos")))]
+mod system {
+    pub use super::piped::decode;
+}
+
+/// Macs: the system's own decoders, and ffmpeg for the sounds they don't take where it is
+/// installed.
+#[cfg(target_os = "macos")]
 mod system {
     use std::path::Path;
-    use std::process::Command;
 
     use tooncraft_core::SoundSamples;
 
+    use crate::ffmpeg::kind;
+
     pub fn decode(path: &Path) -> Result<SoundSamples, String> {
-        let out = Command::new("ffmpeg")
+        match super::mac::decode(path) {
+            Ok(s) => {
+                let frames = s.samples.len() / 2 / usize::from(s.channels.max(1));
+                let seconds = frames as f64 / f64::from(s.rate.max(1));
+                log::info!("the sound of a {} file read by the system: {seconds:.2} s at {} Hz", kind(path), s.rate);
+                Ok(s)
+            }
+            Err(e) => {
+                log::warn!("the sound of a {} file the system can't read: {e}", kind(path));
+                if crate::ffmpeg::installed() { super::piped::decode(path) } else { Err(e) }
+            }
+        }
+    }
+}
+
+/// Sounds through ffmpeg.
+#[cfg(not(windows))]
+mod piped {
+    use std::path::Path;
+
+    use tooncraft_core::SoundSamples;
+
+    use crate::ffmpeg::{command, kind, said};
+
+    pub fn decode(path: &Path) -> Result<SoundSamples, String> {
+        let out = command("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(path)
             // (silence first for a movie's sound that starts after its pictures)
             .args(["-vn", "-af", "aresample=async=1:first_pts=0"])
             .args(["-f", "s16le", "-acodec", "pcm_s16le", "-ac", "2", "-ar", "44100", "-"])
+            .stdin(std::process::Stdio::null())
             .output()
             .map_err(|e| {
+                log::warn!(
+                    "the sound of a {} file needs ffmpeg, which couldn't be started: {:?}",
+                    kind(path),
+                    e.kind()
+                );
                 if e.kind() == std::io::ErrorKind::NotFound {
                     crate::video::NO_FFMPEG.to_owned()
                 } else {
@@ -123,8 +169,11 @@ mod system {
                 }
             })?;
         if !out.status.success() || out.stdout.is_empty() {
+            let why = said(&out.stderr, &path.to_string_lossy());
+            log::warn!("the sound of a {} file ffmpeg can't read: {why}", kind(path));
             return Err("the sound couldn't be read".to_owned());
         }
+        log::info!("the sound of a {} file read by ffmpeg", kind(path));
         Ok(SoundSamples { rate: 44_100, channels: 2, samples: out.stdout })
     }
 }

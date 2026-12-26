@@ -247,7 +247,7 @@ pub use transform_api::{
 };
 pub use video::{PictureLayout, VideoDecoder, VideoFacts, VideoPicture};
 pub use video_api::{image_add_text, video_import_endings, video_import_types, video_refusal_text};
-pub use video_planes::{ColoursFound, PicturePlanes, VideoColours, video_colours_shown};
+pub use video_planes::{ColoursFound, PicturePlanes, VideoColours, turned_upright, video_colours_shown};
 
 /// The fill tool's flash round an open area (see [`Session::fill_flash`]).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]

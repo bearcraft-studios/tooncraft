@@ -63,6 +63,18 @@ impl SoundSamples {
         samples.extend(self.samples.get(cut.from * frame..cut.to * frame).unwrap_or_default());
         SoundSamples { samples, ..self }
     }
+
+    /// The same for a decoder that goes by what some kinds of files tell and not others', and starts
+    /// a late sound where it starts: only what is still over what the file says is cut.
+    pub fn as_the_file_tells_if_longer(self, path: &std::path::Path) -> SoundSamples {
+        let told = std::fs::File::open(path).ok().and_then(|f| Edges::read(&mut std::io::BufReader::new(f)));
+        let Some(edges) = told else { return self };
+        let frame = 2 * usize::from(self.channels.max(1));
+        let cut = edges.cut_if_longer(self.rate, self.samples.len() / frame);
+        let mut samples = silence(cut.wait, self.channels);
+        samples.extend(self.samples.get(cut.from * frame..cut.to * frame).unwrap_or_default());
+        SoundSamples { samples, ..self }
+    }
 }
 
 /// `frames` frames of silence.

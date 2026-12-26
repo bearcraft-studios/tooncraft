@@ -690,7 +690,6 @@ jobs:
       - name: Files
         run: |
           (cd dist && for f in *.dmg; do echo "**$f** ($(du -h "$f" | cut -f1))"; echo; done) >>"$GITHUB_STEP_SUMMARY"
-          echo "Movies and sounds need ffmpeg on the PATH." >>"$GITHUB_STEP_SUMMARY"
 
       - id: sums
         name: Checksums

@@ -116,6 +116,8 @@ pub struct AudioTrack {
     pub config: Vec<u8>,
     /// The access units, in order (as read; empty while writing).
     pub samples: Vec<Vec<u8>>,
+    /// How many frames of silence the encoder put before the sound, as the movie's edit says.
+    pub lead: u32,
 }
 
 /// Writes a movie of one video track, and an AAC one beside it when given.
@@ -324,13 +326,20 @@ impl<W: Write + Seek> MovieWriter<W> {
     /// `config` is the encoder's setup (it may come later, through [`MovieWriter::audio_config`]).
     pub fn audio(&mut self, rate: u32, channels: u16, config: &[u8]) {
         let (rate, channels) = (rate.clamp(1, 0xFFFF), channels.clamp(1, 2));
-        self.audio = Some(AudioTrack { rate, channels, config: config.to_vec(), samples: Vec::new() });
+        self.audio = Some(AudioTrack { rate, channels, config: config.to_vec(), samples: Vec::new(), lead: 0 });
     }
 
     /// The sound encoder's setup, once it gives it.
     pub fn audio_config(&mut self, config: &[u8]) {
         if let Some(a) = &mut self.audio {
             a.config = config.to_vec();
+        }
+    }
+
+    /// How many frames of silence the encoder put before the sound: players leave them out.
+    pub fn audio_lead(&mut self, frames: u32) {
+        if let Some(a) = &mut self.audio {
+            a.lead = frames;
         }
     }
 
@@ -615,7 +624,9 @@ impl<W: Write + Seek> MovieWriter<W> {
         let qt = self.container == Container::QuickTime;
         let n = self.audio_samples.len();
         let duration = n as u64 * u64::from(AAC_FRAMES);
-        let ms = (duration * 1000 / u64::from(a.rate.max(1))) as u32;
+        // (the silence its encoder put first isn't heard: an edit starts after it)
+        let lead = u64::from(a.lead).min(duration.saturating_sub(1));
+        let ms = ((duration - lead) * 1000 / u64::from(a.rate.max(1))) as u32;
 
         let mut tkhd = Vec::new();
         tkhd.extend_from_slice(&[0; 8]);
@@ -677,6 +688,10 @@ impl<W: Write + Seek> MovieWriter<W> {
         mdia.extend_from_slice(&handler(qt, b"mhlr", b"soun", "SoundHandler"));
         mdia.extend_from_slice(&boxed(b"minf", &minf));
         let mut trak = tkhd;
+        if lead > 0 {
+            let edit = [1, ms, lead as u32, 0x0001_0000].map(be32).concat();
+            trak.extend_from_slice(&boxed(b"edts", &full(b"elst", 0, 0, &edit)));
+        }
         trak.extend_from_slice(&boxed(b"mdia", &mdia));
         Some((boxed(b"trak", &trak), ms))
     }
@@ -900,9 +915,22 @@ pub fn read_audio_track(file: &[u8]) -> Option<AudioTrack> {
                 at = at.saturating_add(u64::from(size));
             }
         }
-        return Some(AudioTrack { rate, channels, config, samples });
+        return Some(AudioTrack { rate, channels, config, samples, lead: lead_of(trak) });
     }
     None
+}
+
+/// Where in its media a track starts to be heard: its first edit that isn't an empty stretch.
+fn lead_of(trak: &[u8]) -> u32 {
+    let Some(list) = child(trak, b"edts").and_then(|e| child(e, b"elst")) else { return 0 };
+    // (the times are 64-bit in a list of version 1)
+    let (width, at) = if list.first() == Some(&1) { (20, 12) } else { (12, 4) };
+    let long = width == 20;
+    table(list, 0, width)
+        .iter()
+        .filter_map(|e| if long && u32_at(e, 8)? != 0 { None } else { u32_at(e, at) })
+        .find(|t| *t < 1 << 31)
+        .unwrap_or(0)
 }
 
 /// A movie's first video track as read: its sample entry's kind, size and depth, and its samples
@@ -1339,6 +1367,41 @@ mod tests {
         // the setup sits in the decoder's descriptor: tag 5, length 2
         let at = mp4.windows(5).position(|w| w == [0x05, 0x80, 0x80, 0x80, 0x02]).unwrap();
         assert_eq!(&mp4[at + 5..at + 7], &[0x11, 0x90]);
+    }
+
+    #[test]
+    fn the_silence_an_encoder_puts_before_the_sound_is_left_out_by_an_edit() {
+        for container in [Container::Mp4, Container::QuickTime] {
+            let mut w = MovieWriter::new(Cursor::new(Vec::new()), container, 320, 240, 24).unwrap();
+            w.config(&stream(&[&SPS, &PPS]));
+            w.audio(44_100, 2, &[0x12, 0x10]);
+            w.audio_lead(2112);
+            w.sample(&stream(&[&[0x65, 1, 0xAA]]), 0, true).unwrap();
+            for i in 0..45u8 {
+                w.audio_sample(&[0x21, i]).unwrap();
+            }
+            let file = w.finish().unwrap().into_inner();
+            let a = read_audio_track(&file).unwrap();
+            assert_eq!((a.lead, a.samples.len()), (2112, 45));
+            // as those who play the sound read it: from there on, for what is left
+            let edges = crate::audio::edges::Edges::read(&mut Cursor::new(&file)).unwrap();
+            assert!((edges.lead - 2112.0 / 44_100.0).abs() < 1e-9, "{edges:?}");
+            assert!((edges.length.unwrap() - (45.0 * 1024.0 - 2112.0) / 44_100.0).abs() < 1e-3, "{edges:?}");
+        }
+        // without any there is no edit
+        assert_eq!(read_audio_track(&movie_with_sound(Container::Mp4, 48, 94)).unwrap().lead, 0);
+    }
+
+    #[test]
+    fn an_edit_of_64_bit_times_or_an_empty_first_stretch_is_read() {
+        let edit = |version: u8, entries: &[u8], n: u32| {
+            boxed(b"edts", &full(b"elst", version, 0, &[&be32(n)[..], entries].concat()))
+        };
+        let long = [&900u64.to_be_bytes()[..], &1024u64.to_be_bytes(), &be32(0x0001_0000)].concat();
+        assert_eq!(lead_of(&edit(1, &long, 1)), 1024);
+        let empty = [400, u32::MAX, 0x0001_0000, 900, 2112, 0x0001_0000].map(be32).concat();
+        assert_eq!(lead_of(&edit(0, &empty, 2)), 2112);
+        assert_eq!(lead_of(b""), 0);
     }
 
     #[test]

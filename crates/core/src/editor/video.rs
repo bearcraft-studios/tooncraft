@@ -26,6 +26,8 @@ pub enum VideoRefusal {
     TooLarge,
     /// Not a movie the system reads (no picture track).
     Unreadable,
+    /// One only ffmpeg reads here, and it isn't installed (on Linux and Macs).
+    NeedsFfmpeg,
 }
 
 /// What the Library's import took in, and each movie it couldn't (its file's name and why).

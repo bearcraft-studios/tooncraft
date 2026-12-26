@@ -387,6 +387,41 @@ fn a_project_file_comes_into_the_open_project_whole_and_the_library_stays_open()
 }
 
 #[test]
+fn a_file_that_wants_ffmpeg_says_so_and_is_not_blamed() {
+    // a decoder that reads nothing, as the desktop's does on Linux where ffmpeg isn't installed
+    struct Nothing;
+    impl VideoDecoder for Nothing {
+        fn probe(&self, _path: String) -> Option<VideoFacts> {
+            None
+        }
+        fn picture(&self, _path: String, _seconds: f64) -> Option<VideoPicture> {
+            None
+        }
+        fn sound(&self, _path: String) -> Option<SoundSamples> {
+            None
+        }
+        fn close(&self, _path: String) {}
+    }
+    let s = Session::new();
+    let dir = folder("ffmpeg");
+    s.set_video_decoder(Arc::new(Nothing), dir.to_string_lossy().into_owned());
+    let told = |target, name: &str| {
+        assert!(s.start_import(target, vec![file(&dir, name, b"not read here")]));
+        done(&s).failed.pop().unwrap()
+    };
+    assert!(told(ImportFor::Video, "Beach.mp4").contains("damaged"));
+    assert!(told(ImportFor::Audio, "Song.mp3").contains("couldn't be read"));
+    s.set_wants_ffmpeg(|p| !p.to_string_lossy().contains("Broken"));
+    let files = [(ImportFor::Video, "Beach.mp4"), (ImportFor::Audio, "Song.mp3"), (ImportFor::Library, "Beach.mov")];
+    for (target, name) in files {
+        let why = told(target, name);
+        assert!(why.contains(crate::video_api::NEEDS_FFMPEG) && !why.contains("damaged"), "{name}: {why}");
+    }
+    // one that is itself at fault is still told of
+    assert!(told(ImportFor::Video, "Broken.mp4").contains("damaged"));
+}
+
+#[test]
 fn a_project_file_renamed_on_its_way_comes_in_by_what_it_holds() {
     // a download or a share hands a project file over as "….zip" or with no ending at all: the
     // Library's Import takes it as a project all the same (GitHub #30)
