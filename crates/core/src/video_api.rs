@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+pub use tooncraft_engine::audio::edges::FirstPicture;
 use tooncraft_engine::projfile::Kind;
 
 use crate::editor::video::{MovieFacts, VideoRefusal};
@@ -52,6 +53,12 @@ pub(crate) const NEEDS_FFMPEG: &str = "Videos and most sounds are read with ffmp
 #[uniffi::export]
 pub fn image_add_text() -> Vec<String> {
     ["Import Image", "Import from Photos", "Import from Files", "Cancel"].iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// When the first pictures of the movie at `path` show, by its edits (see [`FirstPicture`]).
+pub fn first_picture(path: &std::path::Path) -> Option<FirstPicture> {
+    let file = std::fs::File::open(path).ok()?;
+    tooncraft_engine::audio::edges::first_picture(&mut std::io::BufReader::new(file))
 }
 
 /// Whether the file at a path, which the decoder gave nothing of, is one ffmpeg would read were it

@@ -100,7 +100,131 @@ fn a_movies_facts_and_pictures_come_back_in_any_order() {
         each_shows_when_asked_for((w, h), |at| reader.picture(at));
     }
     decoder.close(path);
-    std::fs::remove_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The movie `bytes` (one track, its facts after its pictures) with other edits: how many seconds
+/// nothing shows first, and how many frames more than its own edit are left out before the first
+/// shown; none at all where not even that is asked for.
+#[cfg(any(windows, target_os = "macos"))]
+fn with_edits(bytes: &[u8], edits: Option<(f64, u32)>) -> Vec<u8> {
+    let at = |b: &[u8], name: &[u8; 4]| b.windows(4).position(|w| w == name).map(|i| i - 4);
+    let word = |b: &[u8], i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
+    let (before, facts) = bytes.split_at(at(bytes, b"moov").unwrap());
+    let mut facts = facts.to_vec();
+    // (a header's units a second come after its version and two times)
+    let unit = |name: &[u8; 4]| word(&facts, at(&facts, name).unwrap() + 20);
+    let (movie, track) = (unit(b"mvhd"), unit(b"mdhd"));
+    let own = at(&facts, b"elst").map_or(0, |i| word(&facts, i + 20));
+    let mut grown = 0i64;
+    if let Some(i) = at(&facts, b"edts") {
+        let size = word(&facts, i);
+        facts.drain(i..i + size as usize);
+        grown -= i64::from(size);
+    }
+    if let Some((nothing, frames)) = edits {
+        let mut list = vec![[(nothing * f64::from(movie)).round() as u32, u32::MAX, 0x0001_0000]];
+        list.retain(|_| nothing > 0.0);
+        list.push([movie * (24 - frames) / 24, own + frames * track / 24, 0x0001_0000]);
+        let list: Vec<u8> = list.concat().into_iter().flat_map(u32::to_be_bytes).collect();
+        let count = (list.len() as u32 / 12).to_be_bytes();
+        let elst = [&(list.len() as u32 + 16).to_be_bytes()[..], b"elst", &[0; 4], &count, &list].concat();
+        let edts = [&(elst.len() as u32 + 8).to_be_bytes()[..], b"edts", &elst].concat();
+        let after = at(&facts, b"tkhd").unwrap();
+        let after = after + word(&facts, after) as usize;
+        grown += edts.len() as i64;
+        facts.splice(after..after, edts);
+    }
+    for name in [b"moov", b"trak"] {
+        let i = at(&facts, name).unwrap();
+        let size = (i64::from(word(&facts, i)) + grown) as u32;
+        facts[i..i + 4].copy_from_slice(&size.to_be_bytes());
+    }
+    [before, &facts].concat()
+}
+
+/// Which pictures show when goes by the movie's edits, as its sound does: frames left out at its
+/// start aren't shown, and pictures that begin late do so.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_movies_edits_say_which_picture_shows_when() {
+    let dir = folder("edits");
+    let bytes = std::fs::read(steps(&dir, 320, 180).unwrap()).unwrap();
+    let movie = |name: &str, edits: Option<(f64, u32)>| {
+        let path = dir.join(name);
+        std::fs::write(&path, with_edits(&bytes, edits)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let decoder = Decoder::default();
+    let check = |path: &str, i: i32, frame: i32| {
+        let p = decoder.picture(path.to_owned(), f64::from(i) / 24.0).unwrap();
+        assert!(shows(&p, frame as usize), "{path}: {i} shows frame {frame}");
+    };
+    let order = || (0..24).chain([3, 20, 4, 5, 23, 0, 11, 10]);
+    // two frames more left out
+    let cut = movie("cut.mp4", Some((0.0, 2)));
+    order().for_each(|i| check(&cut, i, (i + 2).min(23)));
+    // nothing for a quarter of a second: the first picture stands till then, the others come later
+    let late = movie("late.mp4", Some((0.25, 0)));
+    order().for_each(|i| check(&late, i, (i - 6).max(0)));
+    let both = movie("both.mp4", Some((0.25, 3)));
+    // (Windows hands the pictures left out here over as well, all at 0: the first of them stands
+    // while nothing shows)
+    order().filter(|i| *i > 6 || !cfg!(windows)).for_each(|i| check(&both, i, (i - 6).max(0) + 3));
+    // no edits: its pictures at their own times, which may start late
+    let none = movie("none.mp4", None);
+    let first = decoder.picture(none.clone(), 1.0 / 24.0).unwrap();
+    let own = (0..3).find(|k| shows(&decoder.picture(none.clone(), f64::from(k + 1) / 24.0).unwrap(), 1)).unwrap();
+    assert!(own == 0 || shows(&first, 0));
+    order().for_each(|i| check(&none, i, (i - own).max(0)));
+    println!("a movie of this system's encoder without its edit shows frame 1 at {}", own + 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same with movies of another encoder, in the ways it writes them (none made: no ffmpeg here,
+/// nothing to check). The system goes by the edits of some of these itself.
+#[cfg(windows)]
+#[test]
+fn another_encoders_movies_show_the_right_picture_too() {
+    let dir = folder("x264");
+    let source = "color=black:size=320x180:rate=24:duration=1,geq=lum='40+8*N':cb=128:cr=128";
+    let input = ["-f", "lavfi", "-i", source];
+    let codec = ["-c:v", "libx264", "-crf", "5", "-pix_fmt", "yuv420p", "-color_range", "tv"];
+    let sound = ["-f", "lavfi", "-i", "sine=duration=1.25"];
+    let (reordered, delayed) = (["-bf", "2"], ["-itsoffset", "0.25"]);
+    // (each with how many pictures late it starts)
+    let movies = [
+        ("reordered", [&input[..], &codec, &reordered].concat(), 0),
+        ("in-order", [&input[..], &codec, &["-bf", "0"]].concat(), 0),
+        ("no-edit", [&input[..], &codec, &reordered, &["-use_editlist", "0"]].concat(), 2),
+        (
+            "fragments",
+            [&input[..], &codec, &reordered, &["-movflags", "frag_keyframe+empty_moov+delay_moov"]].concat(),
+            0,
+        ),
+        ("late", [&delayed[..], &input, &sound, &codec, &reordered, &["-c:a", "aac"]].concat(), 6),
+    ];
+    let decoder = Decoder::default();
+    for (name, made_by, late) in movies {
+        let path = dir.join(format!("{name}.mp4"));
+        let made = crate::ffmpeg::command("ffmpeg").args(["-v", "error", "-y"]).args(made_by).arg(&path).status();
+        if !made.is_ok_and(|s| s.success()) {
+            println!("no movie made: {name}");
+            continue;
+        }
+        let path = path.to_string_lossy().into_owned();
+        let shown = |i: i32| {
+            let p = decoder.picture(path.clone(), f64::from(i) / 24.0).unwrap();
+            let v = i32::from(tooncraft_core::video::raster_of(&p).unwrap().pixel(20, 20)[0]);
+            (0..24).min_by_key(|i| (shade(*i) - v).abs()).unwrap() as i32
+        };
+        let order: Vec<i32> = (0..24).chain([3, 20, 4, 5, 23, 0, 11, 10]).collect();
+        let got: Vec<i32> = order.iter().map(|i| shown(*i)).collect();
+        assert_eq!(got, order.iter().map(|i| (i - late).max(0)).collect::<Vec<_>>(), "{name}");
+        // past its end the last stays, asked for anew too
+        assert_eq!((shown(100), shown(2) <= 2, shown(400)), (23, true, 23), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A WAV file of 44.1 kHz mono: `quiet` seconds of nothing, then a tone up to `long` seconds.
@@ -156,7 +280,7 @@ fn an_exported_movies_sound_is_heard_where_it_was_put() {
     // (Windows' encoder says nothing of the silence it puts first)
     let most = if cfg!(windows) { 0.06 } else { 0.005 };
     assert!((begins - 0.5).abs() < most, "heard at {begins:.4} s");
-    std::fs::remove_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -172,7 +296,7 @@ fn a_file_that_isnt_a_movie_is_none_and_gives_no_sound() {
         assert!(decoder.picture(path.clone(), 0.0).is_none(), "{name}");
         assert!(decoder.sound(path).is_none(), "{name}");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What only a Mac's own frameworks are asked for (never ffmpeg, whether it is installed or not).
@@ -194,7 +318,7 @@ mod mac {
         drop(reader);
         let given_up = Writer::new(&dir.join("given-up.mp4"), 320, 180, 24, 4_000_000, Some(vec![0; 88_200])).unwrap();
         drop(given_up);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -217,7 +341,7 @@ mod mac {
         // the bright left is the top
         assert!(i32::from(p.pixel(90, 20)[0]) - shade(12) < 5 && p.pixel(90, 20)[0] > 100);
         assert!(p.pixel(90, 300)[0] < 5);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -239,7 +363,7 @@ mod mac {
         let p = reader.picture(0.0).unwrap();
         assert_eq!((p.width, p.height), (info.width, info.height));
         assert!(p.pixels.as_chunks::<4>().0.iter().all(|c| c[3] == 0), "{:?}", &p.pixels[..8]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -250,6 +374,6 @@ mod mac {
         std::fs::write(&matroska, [0x1A, 0x45, 0xDF, 0xA3, 0x01, 0, 0, 0]).unwrap();
         assert!(!crate::video_decode::wants_ffmpeg(&cut));
         assert_eq!(crate::video_decode::wants_ffmpeg(&matroska), !crate::ffmpeg::installed());
-        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

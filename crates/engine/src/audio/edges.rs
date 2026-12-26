@@ -15,6 +15,8 @@ const MOST_WAIT: f64 = 600.0;
 /// How much more than the sound an MP3's last block may hold, seconds: a length that would take
 /// away more is wrong (its count of frames isn't always filled in), and isn't taken.
 const MOST_PADDING: f64 = 0.12;
+/// How many of a movie's pictures are looked at for the first one shown.
+const FIRST: usize = 64;
 
 /// What a file says of where its sound begins and ends.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -244,16 +246,66 @@ fn scale(header: &[u8]) -> Option<f64> {
     be32(header, at).filter(|s| *s > 0).map(f64::from)
 }
 
-/// What a movie's facts say of its first sound track.
-fn movie(moov: &[u8]) -> Option<Edges> {
+/// A movie's first track of `kind`, its units a second, and what its edits say.
+fn track_of<'a>(moov: &'a [u8], kind: &[u8; 4]) -> Option<(&'a [u8], f64, Edges)> {
     let track = boxes(moov)
         .filter(|(n, _)| *n == b"trak")
         .map(|(_, t)| t)
-        .find(|t| inside(t, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12)) == Some(b"soun"))?;
+        .find(|t| inside(t, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12)) == Some(kind))?;
     let unit = scale(inside(track, &[b"mdia", b"mdhd"])?)?;
     let edges = inside(track, &[b"edts", b"elst"])
         .and_then(|list| edit_list(list, scale(inside(moov, &[b"mvhd"])?)?, unit))
         .unwrap_or_default();
+    Some((track, unit, edges))
+}
+
+/// When a movie's first pictures show by its edits, seconds. A decoder that doesn't go by them, or
+/// only by some, tells other times.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FirstPicture {
+    /// The first one stored: before the movie's start (less than 0) where the edits leave it out.
+    pub stored: f64,
+    /// The first one they leave in.
+    pub kept: f64,
+    /// How long nothing shows first.
+    pub wait: f64,
+}
+
+/// The first pictures of the movie `file`; none where it has no edits to go by, or is in fragments
+/// (its own facts name no pictures), or isn't of this kind.
+pub fn first_picture(file: &mut (impl Read + Seek)) -> Option<FirstPicture> {
+    let moov = facts_of_movie(file)?;
+    let (track, unit, edits) = track_of(&moov, b"vide")?;
+    if edits.lead == 0.0 && edits.wait == 0.0 {
+        return None;
+    }
+    let table = |name: &[u8]| inside(track, &[b"mdia", b"minf", b"stbl", name]);
+    // runs of pictures: how many, and what each of them has
+    let runs = |list: &[u8]| -> Vec<(u32, u32)> {
+        let rows = list.get(8..).unwrap_or_default().as_chunks::<8>().0.iter();
+        rows.take(FIRST).filter_map(|r| Some((be32(r, 0)?, be32(r, 4)?))).collect()
+    };
+    let each = |runs: Vec<(u32, u32)>| {
+        runs.into_iter().flat_map(|(n, v)| std::iter::repeat_n(v, (n as usize).min(FIRST))).take(FIRST)
+    };
+    // (stored in the order they are decoded: the first shown is one of the first few)
+    let mut later = table(b"ctts").map(runs).map(each).into_iter().flatten();
+    let shown = each(runs(table(b"stts")?)).scan(0i64, |at, long| {
+        let shows = *at + i64::from(later.next().unwrap_or(0).cast_signed());
+        *at += i64::from(long);
+        Some(shows as f64 / unit - edits.lead)
+    });
+    let shown: Vec<f64> = shown.collect();
+    let wait = if edits.wait <= MOST_WAIT { edits.wait } else { 0.0 };
+    let stored = shown.iter().copied().min_by(f64::total_cmp)? + wait;
+    // (one further on than was looked at starts with the edit, as near as can be told)
+    let kept = shown.iter().copied().filter(|s| *s > -1e-6).min_by(f64::total_cmp).unwrap_or(0.0) + wait;
+    Some(FirstPicture { stored, kept, wait })
+}
+
+/// What a movie's facts say of its first sound track.
+fn movie(moov: &[u8]) -> Option<Edges> {
+    let (_, unit, edges) = track_of(moov, b"soun")?;
     if edges.lead > 0.0 || edges.wait > 0.0 {
         return Some(edges);
     }
@@ -395,30 +447,70 @@ mod tests {
         [&(held.len() as u32 + 8).to_be_bytes()[..], name, &held].concat()
     }
 
+    #[test]
+    fn a_movies_edit_list_says_when_its_first_picture_shows() {
+        // pictures of 20 units (600 a second) in the order 0, 2, 1, 3, their times two late
+        let list = |rows: &[[u32; 2]]| {
+            let rows: Vec<u8> = rows.concat().into_iter().flat_map(u32::to_be_bytes).collect();
+            [&[0; 4], &(rows.len() as u32 / 8).to_be_bytes()[..], &rows].concat()
+        };
+        let stts = boxed(b"stts", &[&list(&[[4, 20]])]);
+        let ctts = boxed(b"ctts", &[&list(&[[1, 40], [1, 60], [1, 20], [1, 40]])]);
+        let first = |edits: &[(u32, i32)], tables: &[&[u8]]| {
+            first_picture(&mut Cursor::new(movie_of(edits, tables, &[(3000, 1024)], b"")))
+        };
+        let near = |got: Option<FirstPicture>, stored: f64, kept: f64, wait: f64| {
+            let g = got.unwrap();
+            let off = [g.stored - stored, g.kept - kept, g.wait - wait];
+            assert!(off.iter().all(|d| d.abs() < 1e-9), "{g:?}, not {stored}, {kept}, {wait}");
+        };
+        // the edit takes the two away; a picture more; and nothing for half a second first
+        near(first(&[(3000, 40)], &[&stts, &ctts]), 0.0, 0.0, 0.0);
+        near(first(&[(3000, 60)], &[&stts, &ctts]), -20.0 / 600.0, 0.0, 0.0);
+        near(first(&[(3000, 50)], &[&stts, &ctts]), -10.0 / 600.0, 10.0 / 600.0, 0.0);
+        near(first(&[(500, -1), (2000, 40)], &[&stts, &ctts]), 0.5, 0.5, 0.5);
+        near(first(&[(500, -1), (2000, 100)], &[&stts, &ctts]), 0.4, 0.5, 0.5);
+        near(first(&[(500, -1), (2000, 0)], &[&stts]), 0.5, 0.5, 0.5);
+        // a stretch of nothing that can't be right isn't gone by; and an edit past the pictures seen
+        near(first(&[(700_000, -1), (1000, 40)], &[&stts, &ctts]), 0.0, 0.0, 0.0);
+        near(first(&[(1000, 6000)], &[&stts]), -10.0, 0.0, 0.0);
+        // no edit, or one that changes nothing; and a movie in fragments, which names no pictures
+        assert_eq!(first(&[], &[&stts, &ctts]), None);
+        assert_eq!(first(&[(3000, 0)], &[&stts]), None);
+        assert_eq!(first(&[(3000, 40)], &[&boxed(b"stts", &[&list(&[])])]), None);
+        assert_eq!(first(&[(3000, 40)], &[]), None);
+        // counts that can't be right take no time
+        near(first(&[(3000, 40)], &[&boxed(b"stts", &[&list(&[[u32::MAX, 20]])]), &ctts]), 0.0, 0.0, 0.0);
+        assert_eq!(first_picture(&mut Cursor::new(b"not a movie at all".to_vec())), None);
+        assert_eq!(first_picture(&mut Cursor::new(Vec::new())), None);
+    }
+
     /// A movie of a sound track at 48 kHz with edits (how long in milliseconds, from where in the
     /// track), a picture track before it, and `note` in its facts.
     fn movie_file(edits: &[(u32, i32)], note: &[u8]) -> Vec<u8> {
+        movie_of(&[(256, 2305)], &[], edits, note)
+    }
+
+    /// The same, with the edits of its picture track and the tables of its pictures.
+    fn movie_of(pictures: &[(u32, i32)], tables: &[&[u8]], sound: &[(u32, i32)], note: &[u8]) -> Vec<u8> {
         let header = |unit: u32| [&[0u8; 12][..], &unit.to_be_bytes(), &[0; 8]].concat();
-        let list: Vec<u8> =
-            edits.iter().flat_map(|(l, s)| [l.to_be_bytes(), s.to_be_bytes(), [0, 1, 0, 0]].concat()).collect();
-        let edits_box = boxed(b"elst", &[&[0; 4], &(edits.len() as u32).to_be_bytes(), &list]);
-        let track = |kind: &[u8; 4], unit: u32, edits: &[u8]| {
+        let edts = |edits: &[(u32, i32)]| {
+            let list: Vec<u8> =
+                edits.iter().flat_map(|(l, s)| [l.to_be_bytes(), s.to_be_bytes(), [0, 1, 0, 0]].concat()).collect();
+            let list = boxed(b"elst", &[&[0; 4], &(edits.len() as u32).to_be_bytes(), &list]);
+            if edits.is_empty() { Vec::new() } else { boxed(b"edts", &[&list]) }
+        };
+        let track = |kind: &[u8; 4], unit: u32, edits: &[u8], tables: &[&[u8]]| {
             let hdlr = boxed(b"hdlr", &[&[0; 8], kind, &[0; 12]]);
-            boxed(b"trak", &[edits, &boxed(b"mdia", &[&boxed(b"mdhd", &[&header(unit)]), &hdlr])])
+            let minf = boxed(b"minf", &[&boxed(b"stbl", tables)]);
+            boxed(b"trak", &[edits, &boxed(b"mdia", &[&boxed(b"mdhd", &[&header(unit)]), &hdlr, &minf])])
         };
         let moov = boxed(
             b"moov",
             &[
                 &boxed(b"mvhd", &[&header(1000)]),
-                &track(
-                    b"vide",
-                    600,
-                    &boxed(
-                        b"edts",
-                        &[&boxed(b"elst", &[&[0, 0, 0, 0, 0, 0, 0, 1], &[0, 0, 1, 0, 0, 0, 9, 9, 0, 1, 0, 0]])],
-                    ),
-                ),
-                &track(b"soun", 48_000, &if edits.is_empty() { Vec::new() } else { boxed(b"edts", &[&edits_box]) }),
+                &track(b"vide", 600, &edts(pictures), tables),
+                &track(b"soun", 48_000, &edts(sound), &[]),
                 note,
             ],
         );

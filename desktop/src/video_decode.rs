@@ -112,7 +112,7 @@ mod system {
     use std::path::Path;
     use std::sync::OnceLock;
 
-    use tooncraft_core::{VideoFacts, VideoPicture};
+    use tooncraft_core::{VideoFacts, VideoPicture, first_picture};
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -139,11 +139,21 @@ mod system {
         width: u32,
         height: u32,
         fps: f64,
+        /// How much later its pictures' times are than in the movie, seconds: the system goes by the
+        /// edits of some movies (those in fragments), by part of others' and mostly by none.
+        late: f64,
+        /// How long nothing shows first, by its edits (seconds): their first picture stands till then.
+        wait: f64,
+        /// How long the movie is by the system (100 ns).
+        long: i64,
         /// The bytes a row takes in a buffer as its type gives them (0: not given).
         stride: usize,
         /// When the last picture read starts and ends (100 ns), and the picture.
         last: Option<(i64, i64, VideoPicture)>,
     }
+
+    /// A picture of the system's, with when it starts and ends (100 ns).
+    type Timed = (i64, i64, IMFSample);
 
     // the reader is free-threaded; it is only ever used under the decoder's lock
     unsafe impl Send for Reader {}
@@ -170,6 +180,14 @@ mod system {
         Ok(reader)
     }
 
+    /// How long a movie is (100 ns); 0 where it isn't told.
+    fn length_of(reader: &IMFSourceReader) -> i64 {
+        unsafe { reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) }
+            .ok()
+            .and_then(|v| u64::try_from(&v).ok())
+            .map_or(0, |d| i64::try_from(d).unwrap_or(0))
+    }
+
     pub fn probe(path: &Path) -> Option<VideoFacts> {
         if !started() {
             return None;
@@ -179,11 +197,7 @@ mod system {
         let got = unsafe { reader.GetCurrentMediaType(VIDEO).ok()? };
         let size = unsafe { got.GetUINT64(&MF_MT_FRAME_SIZE).ok()? };
         let fps = unsafe { got.GetUINT64(&MF_MT_FRAME_RATE) }.map(ratio).unwrap_or(30.0);
-        let duration =
-            unsafe { reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) }
-                .ok()
-                .and_then(|v| u64::try_from(&v).ok())
-                .map_or(0.0, |d| d as f64 / UNITS);
+        let duration = length_of(&reader) as f64 / UNITS;
         let has_sound = unsafe { reader.GetNativeMediaType(AUDIO, 0) }.is_ok();
         Some(VideoFacts { width: (size >> 32) as u32, height: (size & 0xFFFF_FFFF) as u32, fps, duration, has_sound })
     }
@@ -200,21 +214,77 @@ mod system {
             // (the bytes a row of it takes in a buffer, where its type says)
             let stride =
                 unsafe { got.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.map_or(0, |v| v.cast_signed().unsigned_abs() as usize);
-            Some(Reader {
+            let long = length_of(&reader);
+            let mut reader = Reader {
                 path: path.to_owned(),
                 reader,
+                late: 0.0,
+                wait: 0.0,
+                long,
                 width: (size >> 32) as u32,
                 height: (size & 0xFFFF_FFFF) as u32,
                 fps: if fps > 0.0 { fps } else { 30.0 },
                 last: None,
                 stride,
-            })
+            };
+            // what it tells of the first picture against what the movie's edits say of it
+            if let Some(first) = first_picture(Path::new(path))
+                && let Some((at, ..)) = reader.next().ok().and_then(|(sample, _)| sample)
+            {
+                // (a unit on: it leaves off what is less than one)
+                // (and where nothing shows first it goes by where the edits start, but not by that wait)
+                let shows = if first.wait > 0.0 { first.kept } else { first.stored };
+                (reader.late, reader.wait) = ((at + 1) as f64 / UNITS - shows, first.wait);
+            }
+            Some(reader)
+        }
+
+        /// The next picture the system has, with when it starts and ends, and whether that is the end
+        /// of the movie.
+        fn next(&self) -> windows::core::Result<(Option<Timed>, bool)> {
+            let (mut flags, mut ts) = (0u32, 0i64);
+            let mut sample: Option<IMFSample> = None;
+            unsafe { self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))? };
+            let frame = (UNITS / self.fps) as i64;
+            let sample = sample.map(|s| (ts, ts + unsafe { s.GetSampleDuration() }.unwrap_or(frame).max(1), s));
+            Ok((sample, flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0))
+        }
+
+        /// Goes to the key picture before `at`.
+        fn seek(&mut self, at: i64) -> Option<()> {
+            let pos = PROPVARIANT::from(at);
+            if unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &pos) }.is_err() {
+                // a movie it can't seek in (one in fragments with no index): read on from its start
+                self.reader = open_reader(&self.path).ok()?;
+            }
+            self.last = None;
+            Some(())
+        }
+
+        /// Reads on to the picture showing at `at` (100 ns), else to the last there is.
+        fn read_to(&mut self, at: i64) -> Option<VideoPicture> {
+            let mut passed = None;
+            loop {
+                let (sample, ended) = self.next().unwrap_or((None, true));
+                if let Some(s) = sample {
+                    passed = Some(s);
+                }
+                if ended || passed.as_ref().is_some_and(|(_, end, _)| *end > at) {
+                    break;
+                }
+            }
+            if let Some((start, end, sample)) = passed {
+                let p = self.convert(&sample)?;
+                self.last = Some((start, end, p));
+            }
+            self.last.as_ref().map(|l| l.2.clone())
         }
 
         /// The picture showing `seconds` in: read on from the last one when it is a little ahead,
         /// else from the key picture before it.
         pub fn picture(&mut self, seconds: f64) -> Option<VideoPicture> {
-            let at = (seconds.max(0.0) * UNITS) as i64;
+            // (to the nearest unit: the sum of two such times may come out just under a picture's)
+            let at = ((seconds.max(self.wait) + self.late).max(0.0) * UNITS).round() as i64;
             if let Some((start, end, p)) = &self.last
                 && (*start..*end).contains(&at)
             {
@@ -222,39 +292,14 @@ mod system {
             }
             let ahead = self.last.as_ref().is_some_and(|(start, _, _)| *start <= at && at - *start < UNITS as i64);
             if !ahead {
-                let pos = PROPVARIANT::from(at);
-                if unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &pos) }.is_err() {
-                    // a movie it can't seek in (one in fragments with no index): read on from its
-                    // start
-                    self.reader = open_reader(&self.path).ok()?;
-                }
-                self.last = None;
+                self.seek(at)?;
             }
-            let frame = (UNITS / self.fps) as i64;
-            loop {
-                let mut flags = 0u32;
-                let mut ts = 0i64;
-                let mut sample: Option<IMFSample> = None;
-                let read = unsafe {
-                    self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
-                };
-                if read.is_err() {
-                    return self.last.as_ref().map(|l| l.2.clone());
-                }
-                if let Some(s) = sample {
-                    let length = unsafe { s.GetSampleDuration() }.unwrap_or(frame).max(1);
-                    let end = ts + length;
-                    if end > at {
-                        let p = self.convert(&s)?;
-                        self.last = Some((ts, end, p.clone()));
-                        return Some(p);
-                    }
-                }
-                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                    // past the end: the last picture there is
-                    return self.last.as_ref().map(|l| l.2.clone());
-                }
+            if let Some(p) = self.read_to(at) {
+                return Some(p);
             }
+            // past the end there is nothing: the last picture stays, found from a little before it
+            self.seek((self.long.min(at) - UNITS as i64).max(0))?;
+            self.read_to(at)
         }
 
         /// A sample's picture as straight RGBA (opaque).
