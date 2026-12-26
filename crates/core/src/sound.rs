@@ -347,6 +347,12 @@ pub struct Latency {
 const TOLD_FRESH: f64 = 2.0;
 /// How often the device is asked when it is heard (seconds).
 const ASK_EVERY: f64 = 0.5;
+/// The output taking nothing for longer than this (seconds) may have run dry: what it was told of
+/// when it is heard no longer holds.
+const GAP: f64 = 0.05;
+/// How long after such a gap the device is asked at every piece (seconds): the gap itself is heard
+/// only once what was queued before it has been.
+const ASK_AFTER_GAP: f64 = 0.5;
 
 /// The mixer the output reads.
 #[derive(Debug)]
@@ -363,6 +369,9 @@ pub struct Deck {
     clock: Option<PlayClock>,
     /// The output was set since [`Deck::take_new_output`] last looked.
     new_output: bool,
+    /// When the output last took a piece, and until when the device is asked at each one.
+    taken: Option<f64>,
+    ask_until: f64,
 }
 
 impl Default for Deck {
@@ -376,6 +385,8 @@ impl Default for Deck {
             anchor: None,
             clock: None,
             new_output: false,
+            taken: None,
+            ask_until: f64::NEG_INFINITY,
         }
     }
 }
@@ -419,17 +430,19 @@ impl Deck {
 
     /// The device's word: output frame `index` (counted from the first it was given) is heard at
     /// time `at` (the deck's clock; past or to come), said at time `now`. Frames not given yet
-    /// can't have been heard: such a word is left.
+    /// can't have been heard: such a word is left, and so is an old one from before the output ran
+    /// dry or rested, by which more would have been heard by now than was given.
     pub fn presented(&mut self, index: f64, at: f64, now: f64) {
-        if index.is_finite() && at.is_finite() && now.is_finite() && index >= 0.0 && index <= self.given as f64 {
+        let by_now = index + (now - at).max(0.0) * f64::from(self.rate.max(1));
+        if by_now.is_finite() && index >= 0.0 && by_now <= self.given as f64 {
             self.anchor = Some(Anchor { index, at, told: true, given: now });
         }
     }
 
     /// Whether the device should be asked when it is heard (at time `now`): never told, or not
-    /// for a while.
+    /// for a while, or the output may have run dry just before.
     pub fn wants_told(&self, now: f64) -> bool {
-        !self.anchor.is_some_and(|a| a.told && now - a.given < ASK_EVERY)
+        now < self.ask_until || !self.anchor.is_some_and(|a| a.told && now - a.given < ASK_EVERY)
     }
 
     /// The output frame heard at time `now` (not whole), none when it isn't known, or the output
@@ -494,6 +507,8 @@ impl Deck {
         self.anchor = None;
         self.clock = None;
         self.new_output = true;
+        self.taken = None;
+        self.ask_until = f64::NEG_INFINITY;
     }
 
     /// Whether the output is another one since this was last asked.
@@ -516,6 +531,9 @@ impl Deck {
     /// The next `frames` frames, two channels interleaved, given at time `now` (the deck's clock):
     /// heard a latency from now unless the device has told otherwise lately.
     pub fn render(&mut self, frames: usize, now: f64) -> Vec<f32> {
+        if self.taken.replace(now).is_some_and(|t| now - t > GAP) {
+            self.ask_until = now + ASK_AFTER_GAP;
+        }
         if now.is_finite() && !self.anchor.is_some_and(|a| a.told && now - a.given < TOLD_FRESH) {
             self.anchor = Some(Anchor { index: self.given as f64, at: now + self.latency, told: false, given: now });
         }
@@ -1032,5 +1050,7 @@ impl SoundOut {
 
 #[cfg(test)]
 mod clock_tests;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;

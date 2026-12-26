@@ -4124,8 +4124,9 @@ impl Session {
     }
 
     pub fn play_pause(&self) {
-        let now = self.shared.now();
-        self.edit(|e| e.play_pause(now));
+        // (the time read once the session is held: a wait for it is no part of the play, whose
+        // sound starts after it)
+        self.edit(|e| e.play_pause(self.shared.now()));
     }
 
     /// Steps playback to now; true when what is shown changed since the interface was last told so

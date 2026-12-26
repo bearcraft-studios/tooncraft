@@ -313,3 +313,29 @@ fn a_keyed_blur_made_on_the_gpu_at_1920_by_1080() {
     );
     assert!(on_gpu.mean < cpu.mean, "{on_gpu:?} against {cpu:?}");
 }
+
+/// Play pressed while the canvas holds the session (a slow phone drawing a frame): playback's time
+/// runs from when it starts, not from the press, so its first frames aren't rushed past the sound
+/// that starts with it (GitHub #123).
+#[test]
+fn a_wait_for_the_session_is_no_part_of_the_play() {
+    let s = Session::new();
+    s.with(|st| st.editor.open(Project::new("slow", 64, 64, 1), &EditState::default()));
+    s.with(|st| (0..4).for_each(|_| assert!(st.editor.extend_drawing())));
+    let (tell, held) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let shared = &s.shared;
+        scope.spawn(move || {
+            let session = shared.state.lock();
+            tell.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(1100));
+            drop(session);
+        });
+        held.recv().unwrap();
+        s.play_pause();
+    });
+    s.tick();
+    // at a frame a second: still the first
+    assert_eq!(s.with(|st| st.editor.frame()), 1);
+    assert!(s.is_playing());
+}
