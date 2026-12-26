@@ -124,6 +124,7 @@ use tooncraft_engine::projfile::{self, EditState};
 use tooncraft_gpu::{Renderer, wgpu};
 
 use crate::editor::MaskMenu;
+use crate::editor::lock_check::Action;
 
 pub use appearance::{AppearanceState, BrushCursor, EditorSides};
 pub use backup::BackupCard;
@@ -736,8 +737,10 @@ fn run_layer_action(e: &mut Editor, i: usize, action: LayerAction) -> bool {
         LayerAction::Copy => e.copy_layers(i),
         LayerAction::PasteAbove => e.paste_layers(),
         LayerAction::Duplicate => e.duplicate_chosen(list, i),
-        LayerAction::Clear => e.clear_drawing_layer(i),
-        LayerAction::Delete => e.delete_panel_layer(i, true),
+        LayerAction::Clear => !e.refuse_action(Action::ClearPixels(i)) && e.clear_drawing_layer(i),
+        LayerAction::Delete => {
+            !e.refuse_action(Action::Delete { list, index: i, alone: false }) && e.delete_panel_layer(i, true)
+        }
         LayerAction::MergeDown => e.merge_down(i),
         LayerAction::Rasterize => e.rasterize_layer(i),
         LayerAction::MergeAllVisible => e.merge_all_visible(i),
@@ -3288,7 +3291,7 @@ impl Session {
                     if matches!(shortcut, Shortcut::Undo | Shortcut::Redo) {
                         st.editor.undo_asked_by("a key");
                     }
-                    keys::run(&mut st.editor, shortcut, now);
+                    keys::press(&mut st.editor, shortcut, now);
                 }
             }
             settings_api::keep_settings(st);
@@ -3461,13 +3464,13 @@ impl Session {
     }
 
     pub fn add_drawing_layer(&self) {
-        self.edit(Editor::add_drawing_layer);
+        self.edit(|e| !e.refuse_action(Action::OnRow) && e.add_drawing_layer());
     }
 
     /// The Layers panel's "+" › Group: a group inside the selected layer when it is an open group
     /// (at its top), else right above it; selected.
     pub fn add_layer_group(&self) {
-        self.edit(Editor::add_layer_group);
+        self.edit(|e| !e.refuse_action(Action::OnRow) && e.add_layer_group());
     }
 
     /// The timeline's Add Layer › Group: a group of rows placed as Layer is.
@@ -3481,13 +3484,32 @@ impl Session {
     }
 
     /// A drag refused for leaving or joining a locked group, or for dragging drawings from a locked
-    /// or hidden row, or an edit refused for a locked or hidden layer or row: the alert asking to
-    /// unlock it (or show it).
+    /// or hidden row, or an edit or a press on the canvas refused for a locked or hidden layer or
+    /// row: the alert asking to unlock it (or show it); or the background painted on (a layer to
+    /// draw on offered), or a layer the smudge can't smear (made pixels).
     pub fn locked_group_prompt(&self) -> Option<crate::brush_api::Confirm> {
         use crate::editor::Refused;
         self.edit(|e| {
             e.locked_prompt().map(|(name, kind, why)| {
                 let (state, message, confirm) = match why {
+                    Refused::Paper => {
+                        let (what, confirm) = match e.row_offered() {
+                            Some(row) => (format!("Draw on \u{201c}{row}\u{201d} instead."), "Select Layer"),
+                            None => ("Add a layer to draw on.".to_owned(), "Add Layer"),
+                        };
+                        return crate::brush_api::Confirm {
+                            title: "Nothing to Draw On".to_owned(),
+                            message: format!("\u{201c}{name}\u{201d} holds only a color. {what}"),
+                            confirm: confirm.to_owned(),
+                        };
+                    }
+                    Refused::NeedsPixels => {
+                        return crate::brush_api::Confirm {
+                            title: "Rasterize Layer".to_owned(),
+                            message: format!("\u{201c}{name}\u{201d} can be smudged once it is made of pixels."),
+                            confirm: "Rasterize".to_owned(),
+                        };
+                    }
                     Refused::GroupLocked => ("Locked", "is locked, so nothing can be moved in or out of it.", "Unlock"),
                     Refused::RowLocked => ("Locked", "is locked, so its drawings can't be moved.", "Unlock"),
                     Refused::RowHidden => ("Hidden", "is hidden, so its drawings can't be moved.", "Show"),
@@ -3648,7 +3670,9 @@ impl Session {
             RowAction::PasteAbove => e.paste_rows(false),
             RowAction::Duplicate => e.duplicate_chosen(list, i),
             RowAction::Clear => e.clear_chosen_rows(i),
-            RowAction::Delete => e.delete_chosen(list, i),
+            RowAction::Delete => {
+                !e.refuse_action(Action::Delete { list, index: i, alone: false }) && e.delete_chosen(list, i)
+            }
             RowAction::SetAsFillReference | RowAction::RemoveFillReference => e.toggle_row_fill_reference(i),
             RowAction::SetAsGuide | RowAction::RemoveGuide => e.toggle_row_guide(i),
             RowAction::LockTransparency | RowAction::UnlockTransparency => e.toggle_row_alpha_lock(i),
@@ -3971,19 +3995,19 @@ impl Session {
     }
 
     pub fn add_drawing(&self) {
-        self.edit(Editor::add_drawing);
+        self.edit(|e| !e.refuse_action(Action::OnRows) && e.add_drawing());
     }
 
     pub fn duplicate_drawing(&self) {
-        self.edit(Editor::duplicate_drawing);
+        self.edit(|e| !e.refuse_action(Action::DuplicateDrawing) && e.duplicate_drawing());
     }
 
     pub fn extend_drawing(&self) {
-        self.edit(Editor::extend_drawing);
+        self.edit(|e| !e.refuse_action(Action::OnRows) && e.extend_drawing());
     }
 
     pub fn delete_drawing(&self) {
-        self.edit(Editor::delete_drawing);
+        self.edit(|e| !e.refuse_action(Action::OnRow) && e.delete_drawing());
     }
 
     pub fn set_fps(&self, fps: u32) {

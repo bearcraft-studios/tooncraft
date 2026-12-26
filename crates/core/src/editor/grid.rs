@@ -42,6 +42,7 @@ use tooncraft_engine::project::{Clip, Id};
 use super::Editor;
 use super::groups::{LockedGroup, Refused};
 use super::keys::KeyDrag;
+use super::lock_check::Action;
 use super::reorder::{
     ANIMATION_SECONDS, CANCEL_DRIFT, HOLD_SECONDS, HOLD_SLOP, LIFT_SCALE, LayerList, START_DISTANCE, ease_in,
     ease_in_out, ease_out, jitter, progress, spring,
@@ -1527,13 +1528,13 @@ impl Editor {
             DrawingAction::SelectAllLayers => target.is_some_and(|(row, id)| self.select_all_layers_in(row, id)),
             DrawingAction::Copy => self.copy_drawings(),
             DrawingAction::Paste => self.paste_from_menu(),
-            DrawingAction::AddDrawing => self.add_drawing_here(false),
-            DrawingAction::Duplicate => self.add_drawing_here(true),
-            DrawingAction::SplitDrawing => self.split_drawing(),
+            DrawingAction::AddDrawing => !self.refuse_action(Action::OnRow) && self.add_drawing_here(false),
+            DrawingAction::Duplicate => !self.refuse_action(Action::OnRow) && self.add_drawing_here(true),
+            DrawingAction::SplitDrawing => !self.refuse_action(Action::OnRow) && self.split_drawing(),
             DrawingAction::LoopDrawings => self.loop_drawings(),
             DrawingAction::ReverseDrawings => self.reverse_drawings(),
             DrawingAction::Clear => self.clear_chosen_drawings(),
-            DrawingAction::Delete => self.delete_chosen_drawings(),
+            DrawingAction::Delete => !self.refuse_action(Action::DeleteDrawings) && self.delete_chosen_drawings(),
             DrawingAction::CreateSymbol => target.is_some_and(|(row, id)| self.create_symbol_from_drawing(row, id)),
             DrawingAction::SeparateLayers => self.separate_layers(),
             DrawingAction::ExtendToEnd => false,

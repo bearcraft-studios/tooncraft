@@ -16,6 +16,7 @@ use tooncraft_engine::selection::{Area, Shape};
 
 use super::Editor;
 use super::clipboard::{Copied, blocks_of};
+use super::lock_check::Action;
 use super::transform::GizmoPoint;
 
 /// How the selection tool draws areas.
@@ -391,6 +392,9 @@ impl Editor {
         self.drop_lift();
         let i = self.selected_drawing_layer();
         let Some(l) = self.current_drawing().and_then(|d| d.layers.get(i)).cloned() else { return false };
+        if cut && self.refuse_action(Action::Cut(i)) {
+            return false;
+        }
         if self.sel.area.is_none() {
             // the layer as it is (a group with what is in it), its transparency unlocked
             let mut layers = self.current_drawing().map(|d| blocks_of(&d.layers, &[i])).unwrap_or_default();

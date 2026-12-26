@@ -5,6 +5,7 @@
 use tooncraft_engine::colour::Rgba;
 
 use crate::Session;
+use crate::editor::lock_check::Action;
 use crate::editor::{EffectCard, EffectControl, EffectGroup, EffectInfo};
 
 #[uniffi::export]
@@ -171,7 +172,7 @@ impl Session {
     /// The right bar's trash: deletes the effect selected in the open Properties panel, else the
     /// selected pixels or layers (or, as Settings say, the selected rows).
     pub fn trash(&self, properties: Option<bool>) -> bool {
-        self.edit(|e| e.trash(properties))
+        self.edit(|e| !e.refuse_action(Action::Trash(properties)) && e.trash(properties))
     }
 
     /// Whether effects show on the canvas (the timeline's FX switch).

@@ -952,6 +952,17 @@ impl Editor {
         specs.into_iter().enumerate().filter(|(i, _)| rows.contains(i)).collect()
     }
 
+    /// Whose keys the selected property rows show, each once.
+    pub(super) fn picked_homes(&self) -> Vec<KeyHome> {
+        let mut homes: Vec<KeyHome> = Vec::new();
+        for (_, spec) in self.picked_specs() {
+            if !homes.contains(&spec.home) {
+                homes.push(spec.home);
+            }
+        }
+        homes
+    }
+
     /// How many keys the rows shown keep, every effect's counted.
     pub(super) fn keys_total(&self) -> usize {
         boxes_of(&self.key_specs())

@@ -189,11 +189,11 @@ impl Editor {
     /// selected layer, beside it (a selected group is not entered), empty, black, in the default
     /// font at [`NEW_SIZE_SHARE`] of the canvas's shorter side (at most [`NEW_SIZE_MOST`]), its box's
     /// top left (its origin and pivot) at the tap; selected. An empty frame gets a drawing first;
-    /// a locked row or a group of rows takes none. One undo step. Whether it was put in.
+    /// a locked or hidden row or a group of rows takes none. One undo step. Whether it was put in.
     pub(super) fn add_text_layer(&mut self, at: Vec2) -> bool {
         let Some(on_canvas) = self.view.screen_to_canvas(at) else { return false };
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
-        if row.locked || !row.holds_drawings() {
+        if row.locked || !row.visible || !row.holds_drawings() {
             return false;
         }
         let (w, h) = self.canvas_size();

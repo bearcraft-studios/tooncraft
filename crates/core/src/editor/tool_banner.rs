@@ -87,7 +87,7 @@ impl Editor {
     /// Picks `tool` from the bar at time `now` (seconds): as [`Editor::tap_tool`], and a tool
     /// newly taken up shows its name for a moment. True when it was already in hand.
     pub fn tap_tool_from_bar(&mut self, tool: Tool, now: f64) -> bool {
-        let again = self.tap_tool(tool);
+        let again = self.take_tool(tool, true);
         if !again && self.tool == tool {
             self.tool_banner = Some((tool, now, None));
         }

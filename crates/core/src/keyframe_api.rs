@@ -5,6 +5,7 @@ use tooncraft_engine::easing::{EaseKind, EaseMode, Easing, MOST_BACK_INTENSITY, 
 
 use crate::Session;
 use crate::editor::KeyRowInfo;
+use crate::editor::lock_check::Action;
 
 /// What Migrate Legacy Keyframes' alert says.
 pub const MIGRATE_MESSAGE: &str = "This layer's path keys are kept in an older form. Make them keys of each \
@@ -330,11 +331,11 @@ impl Session {
     }
 
     pub fn add_keyframe(&self) -> bool {
-        self.edit(|e| e.add_keyframe())
+        self.edit(|e| !e.refuse_action(Action::EditKeys) && e.add_keyframe())
     }
 
     pub fn delete_keyframe(&self) -> bool {
-        self.edit(|e| e.delete_keyframe())
+        self.edit(|e| !e.refuse_action(Action::EditKeys) && e.delete_keyframe())
     }
 
     /// Moves the selected keys together, the first of them to frame `to`.

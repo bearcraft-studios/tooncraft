@@ -1228,7 +1228,7 @@ impl Editor {
 
     /// What the right bar's trash deletes: the selected effect while the Properties panel shows
     /// its layer (`properties`: its tab, the row's or the drawing layer's), else the drawing.
-    fn trash_effect(&self, properties: Option<bool>) -> Option<(bool, Id)> {
+    pub(super) fn trash_effect(&self, properties: Option<bool>) -> Option<(bool, Id)> {
         let row = properties?;
         let id = self.effect_pick?;
         self.effect_list(row)?.iter().any(|e| e.id == id).then_some((row, id))

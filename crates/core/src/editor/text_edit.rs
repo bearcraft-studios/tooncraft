@@ -336,7 +336,7 @@ impl Editor {
     }
 
     /// The topmost visible text layer of the current drawing whose box holds screen point `at`.
-    fn text_layer_at(&self, at: Vec2) -> Option<usize> {
+    pub(super) fn text_layer_at(&self, at: Vec2) -> Option<usize> {
         let d = self.current_drawing()?;
         (0..d.layers.len()).find(|&i| {
             let Some(l) = d.layers.get(i).filter(|l| l.is_text() && l.visible && !l.locked) else { return false };

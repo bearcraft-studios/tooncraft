@@ -14,6 +14,7 @@ use tooncraft_engine::project::Id;
 
 use super::{Editor, LayerList, PAPER, SWIPE_BACK_SECONDS, SWIPE_BUTTON, SWIPE_REVEAL_SECONDS, ease_out, progress};
 use crate::chrome;
+use crate::editor::lock_check::Action;
 
 /// The red of an action that deletes.
 pub const DESTRUCTIVE: u32 = 0xFF6161;
@@ -211,6 +212,9 @@ impl Editor {
     /// Runs action `a` on entry `id` of `list`.
     fn run_swipe(&mut self, list: LayerList, id: Id, a: Act) {
         let Some(i) = self.nest_of(list).iter().position(|e| e.id == id) else { return };
+        if a == Act::Delete && self.refuse_action(Action::Delete { list, index: i, alone: true }) {
+            return;
+        }
         match (list, a) {
             (LayerList::Rows, Act::Duplicate) => {
                 self.duplicate_layer(i);

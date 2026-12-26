@@ -60,6 +60,7 @@ mod in_hand;
 mod keys;
 mod library_clipboard;
 pub mod liquify;
+pub(crate) mod lock_check;
 pub mod markers;
 mod masks;
 pub mod mesh_tool;
@@ -3578,7 +3579,8 @@ impl Editor {
         };
         let mut k = self.drawing_layer.min(drawing.layers.len().saturating_sub(1));
         let Some(target) = drawing.layers.get(k) else { return false };
-        if !target.visible || target.locked {
+        // (one the brush doesn't paint on isn't touched: the stroke gets a new layer beside it)
+        if (!target.visible || target.locked) && self.paints_on(drawing, k) {
             self.project = before.project;
             return false;
         }

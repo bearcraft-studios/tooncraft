@@ -6,6 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::editor::lock_check::Action;
 use crate::editor::{Editor, Tool};
 
 /// What a shortcut does. The last three are the app's own: the interface's size (Settings ›
@@ -643,6 +644,30 @@ fn arrow(s: Shortcut) -> (f32, f32) {
         S::MoveDown | S::MoveDownFar => (0.0, 1.0),
         _ => (0.0, 0.0),
     }
+}
+
+/// What `shortcut` does that a locked (or hidden) layer or row refuses.
+fn locked_action(e: &Editor, shortcut: Shortcut) -> Option<Action> {
+    match shortcut {
+        Shortcut::AddDrawing | Shortcut::ExtendDrawing => Some(Action::OnRows),
+        Shortcut::DuplicateDrawing => Some(Action::DuplicateDrawing),
+        Shortcut::AddDrawingLayer => Some(Action::OnRow),
+        Shortcut::Delete => Some(Action::Trash(e.trash_effect_anywhere())),
+        _ => None,
+    }
+}
+
+/// The person's `shortcut` at time `now`: as [`run`], but what a locked or hidden layer or row
+/// refuses asks to unlock (or show) it instead.
+pub fn press(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
+    if let Shortcut::Tool { tool } = shortcut {
+        e.take_tool(tool, false);
+        return true;
+    }
+    if locked_action(e, shortcut).is_some_and(|a| e.refuse_action(a)) {
+        return false;
+    }
+    run(e, shortcut, now)
 }
 
 /// Runs `shortcut` at time `now`; false for what the interface does itself (menus, panels,

@@ -6,7 +6,8 @@
 //! [`crate::page_flip`]). A finger's stroke with the brush, the eraser or the smudge lays nothing
 //! where it went down: it begins where the finger first moves (or lifts, for a dot), so a finger
 //! held still for the pipette leaves no mark; and it takes nothing the finger gave in its first
-//! thirtieth of a second (a quicker tap lays no dot).
+//! thirtieth of a second (a quicker tap lays no dot). A press the layer can't take (it is
+//! locked, say) draws nothing and shows its alert once: see [`crate::editor::lock_check`].
 
 use tooncraft_engine::geom::Vec2;
 
@@ -182,6 +183,17 @@ struct Hold {
     due: f64,
 }
 
+/// A press the tool in hand can't take (the layer locked, say: see [`Editor::press_refusal`]), and
+/// what it is to be told: a pen's (or the mouse's) was as it went down, a finger's is as it lifts,
+/// for it may yet be one of two turning the canvas, a palm, or held for the pipette.
+#[derive(Clone, Copy, Debug)]
+struct RefusedPress {
+    id: u64,
+    kind: PointerKind,
+    from: Vec2,
+    down: f64,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Tap {
     started: f64,
@@ -197,6 +209,8 @@ pub struct Touches {
     drawing: Option<(u64, f64)>,
     /// A finger down whose stroke begins only once it moves or lifts, and when it went down.
     waiting: Option<(u64, f64)>,
+    /// The press under way that draws nothing and has its alert.
+    refused: Option<RefusedPress>,
     gesture: Option<Gesture>,
     /// Fingers lifted after a gesture don't draw until all are up.
     held: bool,
@@ -451,6 +465,7 @@ impl Touches {
             self.cancel_stroke(e, StrokeEnd::Pipette, now);
         }
         self.waiting = None;
+        self.refused = None;
         e.long_press_pipette(h.at, h.due);
         self.drawing = Some((h.id, h.due));
         true
@@ -495,8 +510,22 @@ impl Touches {
                     self.stroke_end(e, how, ev.time);
                 }
                 self.waiting = None;
-                self.drawing = self.stroke_begin(e, &ev, at, pressure).then_some((ev.id, ev.time));
+                self.refused = None;
+                self.drawing = if let Some(why) = e.press_refusal(at) {
+                    self.log.not_taken(&ev, e.tool());
+                    self.refused = Some(RefusedPress { id: ev.id, kind: ev.kind, from: at, down: ev.time });
+                    // (told now: held on, it takes no pipette up under the alert)
+                    self.hold = None;
+                    // (not over a canvas two fingers are turning)
+                    if self.gesture.is_none() {
+                        e.show_refusal(why);
+                    }
+                    None
+                } else {
+                    self.stroke_begin(e, &ev, at, pressure).then_some((ev.id, ev.time))
+                };
             }
+            Phase::Up | Phase::Cancel if self.refused.is_some_and(|r| r.id == ev.id) => self.refused = None,
             Phase::Move if self.drawing.is_some_and(|(id, _)| id == ev.id) => self.stroke_to(e, &ev, at, pressure),
             Phase::Up if self.drawing.is_some_and(|(id, _)| id == ev.id) => {
                 self.stroke_to(e, &ev, at, pressure);
@@ -551,8 +580,12 @@ impl Touches {
                             e.tool(),
                             Tool::Pointer | Tool::Path | Tool::Text | Tool::Bone | Tool::Mesh | Tool::Pipette
                         );
-                    if takes && self.drawing.is_none() && !self.held {
-                        if self.marks(e, at) {
+                    // (a palm beside a pen told its layer is locked begins nothing of its own)
+                    let beside_refused = self.refused.is_some_and(|r| r.kind != PointerKind::Touch);
+                    if takes && self.drawing.is_none() && !self.held && !beside_refused {
+                        if e.press_refusal(at).is_some() {
+                            self.refused = Some(RefusedPress { id: ev.id, kind: ev.kind, from: at, down: ev.time });
+                        } else if self.marks(e, at) {
                             self.waiting = Some((ev.id, ev.time));
                         } else {
                             self.drawing = self.stroke_begin(e, &ev, at, 1.0).then_some((ev.id, ev.time));
@@ -562,6 +595,9 @@ impl Touches {
                     }
                 } else if n == 2 {
                     self.waiting = None;
+                    if self.refused.is_some_and(|r| r.kind == PointerKind::Touch) {
+                        self.refused = None;
+                    }
                     // two fingers on the ruler's band move and turn it, not the canvas
                     let other = self.fingers.iter().find(|f| f.id != ev.id).map(|f| f.at);
                     if self.drawing.is_none_or(|(id, _)| self.fingers.iter().any(|f| f.id == id))
@@ -652,6 +688,15 @@ impl Touches {
                     && ev.time - down >= FINGER_START
                 {
                     self.drawing = self.stroke_begin(e, &ev, at, 1.0).then_some((id, down));
+                }
+                // a finger lifted that could draw nothing: why
+                if let Some(r) = self.refused.take_if(|r| r.id == ev.id && r.kind == PointerKind::Touch)
+                    && ev.phase == Phase::Up
+                    && ev.time - r.down >= FINGER_START
+                    && let Some(why) = e.press_refusal(r.from)
+                {
+                    self.log.not_taken(&ev, e.tool());
+                    e.show_refusal(why);
                 }
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     if ev.phase == Phase::Up {

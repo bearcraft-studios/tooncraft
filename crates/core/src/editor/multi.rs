@@ -143,7 +143,7 @@ impl Editor {
 
     /// What a menu opened on entry `index` acts on: every selected one when it is the selected one,
     /// else it alone.
-    fn acting_on(&self, list: LayerList, index: usize) -> Vec<usize> {
+    pub(super) fn acting_on(&self, list: LayerList, index: usize) -> Vec<usize> {
         if index == self.primary_of(list) { self.chosen(list) } else { vec![index] }
     }
 

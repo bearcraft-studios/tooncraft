@@ -26,7 +26,6 @@ use tooncraft_engine::transform::{is_identity, parents_at, place};
 use tooncraft_engine::vector::VectorArt;
 use tooncraft_engine::vector::path_layer::PathArt;
 
-use super::groups::{LockedGroup, Refused};
 use super::reorder::LayerList;
 use super::{Editor, merges_down};
 
@@ -234,34 +233,6 @@ impl Editor {
         self.local_frame().and_then(|f| u32::try_from(f).ok()).unwrap_or(0)
     }
 
-    /// Refuses an edit adding a layer to the selected row's drawing when the row is locked or
-    /// hidden: the alert asks to unlock (or show) it. Whether it was refused.
-    pub(super) fn refuse_row_edit(&mut self) -> bool {
-        let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
-        let why = match (row.locked, row.visible) {
-            (true, _) => Refused::Locked,
-            (false, false) => Refused::Hidden,
-            _ => return false,
-        };
-        self.locked_prompt = Some(LockedGroup { list: LayerList::Rows, id: row.id, why });
-        self.changed();
-        true
-    }
-
-    /// Refuses an edit of layer `index` of the current drawing when it is locked or hidden (its own
-    /// switches): the alert asks to unlock (or show) it. Whether it was refused.
-    pub(super) fn refuse_layer_edit(&mut self, index: usize) -> bool {
-        let Some(l) = self.current_drawing().and_then(|d| d.layers.get(index)) else { return false };
-        let why = match (l.locked, l.visible) {
-            (true, _) => Refused::Locked,
-            (false, false) => Refused::Hidden,
-            _ => return false,
-        };
-        self.locked_prompt = Some(LockedGroup { list: LayerList::DrawingLayers, id: l.id, why });
-        self.changed();
-        true
-    }
-
     /// Whether layer `index`'s menu offers Rasterize: every layer but a pixel layer.
     pub fn can_rasterize_layer(&self, index: usize) -> bool {
         self.current_drawing().and_then(|d| d.layers.get(index)).is_some_and(|l| !l.is_pixel() || l.is_untyped())
@@ -394,10 +365,13 @@ impl Editor {
     /// switches): a vector layer of both's shapes when both are plain vector or path layers (one
     /// path layer when both are plain path layers of one style); two vector groups one group of what
     /// both held (the upper's on top; placed where they showed when either group was moved); else a
-    /// pixel layer (a group drawn whole, as it shows). What is made is selected. A locked or hidden row asks to be unlocked (or shown)
-    /// instead.
+    /// pixel layer (a group drawn whole, as it shows). What is made is selected. A
+    /// locked or hidden row, or such an upper layer, asks to be unlocked (or shown) instead.
     pub fn merge_down(&mut self, index: usize) -> bool {
-        if !self.current_drawing().is_some_and(|d| merges_down(&d.layers, index)) || self.refuse_row_edit() {
+        if !self.current_drawing().is_some_and(|d| merges_down(&d.layers, index))
+            || self.refuse_row_edit()
+            || self.refuse_layer_edit(index)
+        {
             return false;
         }
         let (local, fps, size, cap) = (self.frame_in_drawing(), self.fps(), self.canvas_size(), self.shown_cap());

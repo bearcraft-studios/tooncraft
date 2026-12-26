@@ -136,6 +136,10 @@ pub enum Refused {
     /// A layer or row to be changed (or added to) is locked, or hidden.
     Locked,
     Hidden,
+    /// The background was painted on: it holds only a color.
+    Paper,
+    /// The smudge was pressed on a layer it can't smear: a text, a symbol, a group.
+    NeedsPixels,
 }
 
 /// One entry of a list as it nests.
@@ -331,6 +335,9 @@ impl Editor {
     /// name, what kind of layer it is, and why, for the alert.
     pub fn locked_prompt(&self) -> Option<(String, &'static str, Refused)> {
         let locked = self.locked_prompt?;
+        if locked.list == LayerList::Rows && self.is_paper_id(locked.id) {
+            return Some((self.clip()?.paper.name.clone(), "Animation Layer", locked.why));
+        }
         let name = self.nest_of(locked.list).into_iter().find(|e| e.id == locked.id)?.name;
         let kind = match locked.list {
             LayerList::DrawingLayers => {
@@ -352,16 +359,24 @@ impl Editor {
         Some((name, kind, locked.why))
     }
 
-    /// The alert's answer: unlock the group or row (or show the row; one undo step; the move isn't
-    /// made again), or leave it.
+    /// The alert's answer: unlock the group, row or layer (or show it, rasterize it, or go to a row
+    /// to draw on; one undo step; the move, the edit or the stroke isn't made again), or leave it.
     pub fn answer_locked_prompt(&mut self, unlock: bool) -> bool {
         let Some(locked) = self.locked_prompt.take() else { return false };
         self.changed();
         if !unlock {
             return false;
         }
+        if locked.list == LayerList::Rows && self.is_paper_id(locked.id) {
+            return if locked.why == Refused::Paper {
+                self.go_to_a_row_to_draw_on()
+            } else {
+                self.set_paper_locked(false)
+            };
+        }
         let Some(index) = self.nest_of(locked.list).iter().position(|e| e.id == locked.id) else { return false };
         match (locked.list, locked.why) {
+            (LayerList::DrawingLayers, Refused::NeedsPixels) => self.rasterize_layer(index),
             (LayerList::Rows, Refused::RowHidden | Refused::Hidden) => self.set_layer_visible(index, true),
             (LayerList::DrawingLayers, Refused::Hidden) => self.set_drawing_layer_visible(index, true),
             (LayerList::DrawingLayers, _) => self.set_drawing_layer_locked(index, false),

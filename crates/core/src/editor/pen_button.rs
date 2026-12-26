@@ -95,7 +95,7 @@ impl Editor {
         if to == self.tool {
             return PenButtonOutcome::Nothing;
         }
-        self.pick_tool(to);
+        self.take_tool(to, false);
         PenButtonOutcome::ToolChanged
     }
 }
