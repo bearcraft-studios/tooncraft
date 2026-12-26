@@ -539,3 +539,46 @@ fn another_output_while_playing_takes_the_sound_up_where_the_picture_is() {
     let first = from_i16(i16::from_le_bytes([out[0], out[1]]));
     assert!((said(first) - shown).abs() < 0.01, "sound at {} s, picture at {shown} s", said(first));
 }
+
+/// The waveform keeps to the timeline's zoom (GitHub #123: it kept one size at every zoom, but for a
+/// whole song on the screen): a three-minute song's clicks, a bar a point, drawn within two points
+/// of where the ruler has their time, at every frame width from a song in 90 points to the
+/// timeline's widest; and as wide as they last, not as wide as a stretch of the summary.
+#[test]
+fn a_waveform_keeps_to_the_timelines_zoom() {
+    const SECONDS: usize = 180;
+    const CLICK: usize = 441;
+    let mut e = editor();
+    let mut samples = vec![0i16; SECONDS * 44_100];
+    for (n, s) in samples.iter_mut().enumerate() {
+        // a click each 7 s, from 1.003 s on, 10 ms long
+        if (n + 7 * 44_100 - 44_232) % (7 * 44_100) < CLICK {
+            *s = if n % 2 == 0 { 30_000 } else { -30_000 };
+        }
+    }
+    assert!(e.import_sound("Song", &Pcm::new(44_100, 1, samples), false));
+    let d = &e.clip().unwrap().layers[0].drawings[0];
+    let (id, length) = (d.id, d.length);
+    assert_eq!(length, SECONDS as u32 * 24);
+    let mut worst = (0.0f64, 0.0f64);
+    for frame in [0.02, 0.5, 3.0, 10.0, 20.0, 40.0, 80.0, 117.3, f64::from(crate::chrome::MAX_FRAME_WIDTH)] {
+        let width = frame * f64::from(length);
+        let columns = width as usize;
+        let click = CLICK as f64 / 44_100.0 * 24.0 * frame;
+        for k in 0..25 {
+            let at = (44_232 + k * 7 * 44_100) as f64 / 44_100.0 * 24.0 * frame;
+            // the part of the cell a phone's screen shows round it
+            let first = (at as usize).saturating_sub(200);
+            let bars = e.cell_wave_in(id, columns, first..first + 400 + click as usize);
+            let near = |i: &usize| ((first + i) as f64 - at).abs() < click + 60.0_f64.min(3.0 * 24.0 * frame);
+            let lit: Vec<usize> = (0..bars.len()).filter(|i| bars[*i] > 0.1).filter(near).collect();
+            let (Some(a), Some(b)) = (lit.first(), lit.last()) else { panic!("{frame} pt a frame: no click {k}") };
+            let off = (first + a) as f64 - at;
+            let wide = (b - a + 1) as f64 - click;
+            worst = (worst.0.max(off.abs()), worst.1.max(wide.abs()));
+            assert!(off.abs() <= 2.0, "{frame} pt a frame: click {k} drawn {off:.1} pt off");
+            assert!(wide.abs() <= 3.0, "{frame} pt a frame: click {k} {wide:.1} pt too wide");
+        }
+    }
+    println!("clicks drawn at most {:.1} pt off and {:.1} pt too wide", worst.0, worst.1);
+}

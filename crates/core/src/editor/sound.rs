@@ -374,13 +374,12 @@ impl Editor {
             return Vec::new();
         };
         let Some(a) = d.layers.iter().find_map(|l| l.audio.as_ref()) else { return Vec::new() };
-        let Some(peaks) = self.project.sounds.iter().find(|s| s.id == a.sound).and_then(|s| s.peaks.clone()) else {
-            return Vec::new();
-        };
+        let Some(sound) = self.project.sounds.iter().find(|s| s.id == a.sound) else { return Vec::new() };
+        let (Some(peaks), Some(pcm)) = (&sound.peaks, &sound.pcm) else { return Vec::new() };
         let from = f64::from(a.offset) / fps;
         let to = from + f64::from(d.length.max(1)) / fps;
         peaks
-            .columns_in(from, to, columns, shown.start..shown.end.min(shown.start.saturating_add(1 << 14)))
+            .columns_of(pcm, from, to, columns, shown.start..shown.end.min(shown.start.saturating_add(1 << 14)))
             .into_iter()
             .map(|(lo, hi)| ((hi - lo) * 0.9).clamp(0.0, 1.0))
             .collect()

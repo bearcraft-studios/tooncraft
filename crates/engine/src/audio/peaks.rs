@@ -68,4 +68,40 @@ impl Peaks {
             })
             .collect()
     }
+
+    /// [`Peaks::columns_in`] of `pcm`, the sound this is the summary of: read from its samples where
+    /// a column is shorter than a bucket (the timeline zoomed in), each column showing its own
+    /// stretch rather than that of the bucket round it, several columns wide.
+    pub fn columns_of(
+        &self,
+        pcm: &Pcm,
+        from: f64,
+        to: f64,
+        columns: usize,
+        shown: std::ops::Range<usize>,
+    ) -> Vec<(f32, f32)> {
+        let step = (to - from) / columns as f64 * f64::from(pcm.rate.max(1));
+        // (not a number: nothing to tell apart, as the summary says it)
+        if !step.is_finite() || step <= 0.0 || step >= BUCKET as f64 {
+            return self.columns_in(from, to, columns, shown);
+        }
+        let c = usize::from(pcm.channels.max(1));
+        let samples: &[i16] = &pcm.samples;
+        let begin = from * f64::from(pcm.rate.max(1));
+        (shown.start.min(columns)..shown.end.min(columns))
+            .map(|i| {
+                let (a, b) = (begin + step * i as f64, begin + step * (i + 1) as f64);
+                if a < 0.0 {
+                    return (0.0, 0.0);
+                }
+                // (with the sample after it, so that a column of one shows the way to the next)
+                let first = a.floor() as usize;
+                let last = (b.ceil() as usize).max(first.saturating_add(2)).min(pcm.frames());
+                let run = samples.get(first.saturating_mul(c)..last.saturating_mul(c)).unwrap_or_default();
+                let lo = run.iter().copied().min().unwrap_or(0);
+                let hi = run.iter().copied().max().unwrap_or(0);
+                (from_i16(lo), from_i16(hi))
+            })
+            .collect()
+    }
 }
