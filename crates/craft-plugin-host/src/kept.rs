@@ -100,7 +100,7 @@ impl Unreadable {
         #[cfg(unix)]
         let shut = {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
             Unreadable { path: path.to_owned() }
         };
         std::fs::read(path).is_err().then_some(shut)
