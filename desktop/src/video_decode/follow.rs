@@ -17,7 +17,7 @@ pub trait Source {
 const AHEAD: f64 = 1.0;
 /// How much later than asked a picture may start and still be the one showing, seconds: times come
 /// rounded to the movie's own units (hundredths of a second in some).
-const ROUNDED: f64 = 0.001;
+pub const ROUNDED: f64 = 0.001;
 /// How far before the time asked for reading starts: a picture and a half, then ever further where
 /// what it gives first is later still (one picture may stand for many seconds, a still or a screen
 /// recording), then from the movie's start.
@@ -31,6 +31,8 @@ pub struct Follow<S: Source> {
     now: Option<(f64, S::Picture)>,
     next: Option<(f64, S::Picture)>,
     ended: bool,
+    /// Whether the picture read last is the movie's first: it stands till it starts, too.
+    first: bool,
     /// To be started again: reading broke off after the last picture.
     broken: bool,
     breaks: u32,
@@ -41,7 +43,7 @@ pub struct Follow<S: Source> {
 impl<S: Source> Follow<S> {
     pub fn new(source: S, fps: f64) -> Follow<S> {
         let fps = if fps.is_finite() && fps > 0.0 { fps } else { 30.0 };
-        Follow { source, fps, now: None, next: None, ended: false, broken: false, breaks: 0, started: 0 }
+        Follow { source, fps, now: None, next: None, ended: false, first: false, broken: false, breaks: 0, started: 0 }
     }
 
     /// What it reads.
@@ -55,6 +57,7 @@ impl<S: Source> Follow<S> {
         self.source.start(seconds)?;
         self.now = self.read();
         self.next = self.read();
+        self.first = seconds <= 0.0;
         self.now.is_some().then_some(())
     }
 
@@ -76,7 +79,7 @@ impl<S: Source> Follow<S> {
     fn reads_on_to(&self, at: f64) -> bool {
         let Some((from, _)) = &self.now else { return false };
         let shows = self.next.as_ref().is_some_and(|(next, _)| *next > at);
-        *from <= at && (shows || (!self.broken && (self.ended || at - from < AHEAD)))
+        (*from <= at || self.first) && (shows || (!self.broken && (self.ended || at - from < AHEAD)))
     }
 
     /// The picture showing `seconds` in: the first where the movie's pictures start later, the last
@@ -96,7 +99,7 @@ impl<S: Source> Follow<S> {
             }
         }
         while self.next.as_ref().is_some_and(|(t, _)| *t <= at) {
-            self.now = self.next.take();
+            (self.now, self.first) = (self.next.take(), false);
             self.next = self.read();
         }
         self.now.as_ref().map(|(_, p)| p)
@@ -192,6 +195,22 @@ mod tests {
                 assert_eq!(f.picture(at), Some(&if at < 20.99 { 1 } else { 2 }), "{at}");
             }
             assert_eq!(f.started, 1);
+        }
+    }
+
+    #[test]
+    fn the_first_picture_stands_till_it_starts_without_reading_anew() {
+        // pictures from the third second on, played from the start, then asked for from the start again
+        let times: Vec<f64> = (0..48).map(|i| 3.0 + f64::from(i) / 24.0).collect();
+        for late in [false, true] {
+            let mut f = Follow::new(Fake { times: times.clone(), late, ..Fake::default() }, 24.0);
+            for i in 0..120usize {
+                assert_eq!(f.picture(i as f64 / 24.0), Some(&i.saturating_sub(72)), "{i}, late {late}");
+            }
+            assert_eq!(f.started, 1, "late {late}");
+            assert_eq!(f.picture(0.0), Some(&0));
+            assert_eq!(f.picture(2.9), Some(&0));
+            assert_eq!(f.started, 2, "late {late}");
         }
     }
 

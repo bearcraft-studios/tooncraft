@@ -28,7 +28,7 @@ use objc2_foundation::NSNumber;
 use tooncraft_core::{PictureLayout, VideoFacts, VideoPicture, turned_upright};
 
 use super::colours::{Matrix, half_colour, turns_of};
-use super::follow::{Follow, Source};
+use super::follow::{Follow, ROUNDED, Source};
 use crate::mac_media::{bridged, format_of, name, open, said, settings, track};
 
 /// A movie opened for its pictures: its first picture track, and how its pictures are asked for.
@@ -44,6 +44,8 @@ struct Movie {
     wanted: u32,
     /// Whether it has see-through parts.
     see_through: bool,
+    /// When nothing shows, by its edits: from and to, seconds.
+    nothing: Vec<(f64, f64)>,
 }
 
 impl Movie {
@@ -81,8 +83,17 @@ impl Movie {
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             };
             let fps = if fps.is_finite() && fps > 0.0 { fps } else { 30.0 };
-            Ok(Movie { asset, track, size, turns: turns_of(turn.a, turn.b), fps, matrix, wanted, see_through })
+            let edits = track.segments();
+            let empty = edits.iter().filter(|e| e.isEmpty()).map(|e| e.timeMapping().target);
+            let nothing = empty.map(|t| (t.start.seconds(), t.start.seconds() + t.duration.seconds())).collect();
+            Ok(Movie { asset, track, size, turns: turns_of(turn.a, turn.b), fps, matrix, wanted, see_through, nothing })
         }
+    }
+
+    /// Whether a picture starting `at` stands for an edit with nothing in it (the system makes up a
+    /// black one there).
+    fn is_nothing(&self, at: f64) -> bool {
+        self.nothing.iter().any(|(from, to)| (from - ROUNDED..to - ROUNDED).contains(&at))
     }
 
     fn facts(&self) -> Result<VideoFacts, String> {
@@ -158,7 +169,7 @@ impl Movie {
 }
 
 /// The text attached to a picture under `key`.
-fn attached(buffer: &CVPixelBuffer, key: &CFString) -> Option<String> {
+pub fn attached(buffer: &CVPixelBuffer, key: &CFString) -> Option<String> {
     // SAFETY: how it is attached isn't asked for (the call that took this one's place is for macOS
     // 12 on, and an app that names it doesn't start on 11)
     #[allow(deprecated)]
@@ -256,9 +267,10 @@ impl Source for Pictures {
         // taken from it
         unsafe {
             while let Some(sample) = output.copyNextSampleBuffer() {
-                // (samples without a picture only mark something)
+                // (samples without a picture only mark something, and one where nothing shows is none
+                // of the movie's: the picture before it stays, or the first stands till it starts)
                 let at = sample.presentation_time_stamp().seconds();
-                if let Some(picture) = sample.image_buffer().filter(|_| at.is_finite()) {
+                if let Some(picture) = sample.image_buffer().filter(|_| at.is_finite() && !self.movie.is_nothing(at)) {
                     return Ok(Some((at, picture)));
                 }
             }
@@ -303,6 +315,17 @@ impl Reader {
         let movie = autoreleasepool(|_| Movie::open(path))?;
         let fps = movie.fps;
         Ok(Reader(Follow::new(Pictures { movie, reading: None }, fps)))
+    }
+
+    /// What it takes the movie for, for a test that fails.
+    #[cfg(test)]
+    pub fn takes_it_for(&self) -> String {
+        let m = &self.0.source().movie;
+        let (size, turns, fps, matrix) = (m.size, m.turns, m.fps, m.matrix);
+        let (wanted, clear, nothing) = (four(m.wanted), m.see_through, &m.nothing);
+        format!(
+            "{size:?}, {turns} turns, {fps} fps, {matrix:?}, asked for as {wanted}, see-through {clear}, nothing at {nothing:?}"
+        )
     }
 
     /// The picture showing `seconds` in.
