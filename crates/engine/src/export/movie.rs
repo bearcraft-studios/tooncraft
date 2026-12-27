@@ -261,6 +261,23 @@ fn config_in(data: &[u8], depth: u8) -> Option<Vec<u8>> {
     None
 }
 
+/// What says that a sound track's edit is all the silence there is to leave out (the QuickTime file
+/// format's "encoder delay" pages): all `units` decode from the one before them on. A sound without
+/// it is taken for one that says nothing of its encoder's silence, and Apple's players leave out
+/// 2112 frames more than the edit does.
+fn rolls(units: u32) -> Vec<u8> {
+    let mut kind = b"roll".to_vec();
+    for v in [2u32, 1] {
+        kind.extend_from_slice(&be32(v)); // two bytes a kind, one kind
+    }
+    kind.extend_from_slice(&be16((-1i16).cast_unsigned()));
+    let mut of = b"roll".to_vec();
+    for v in [1, units, 1] {
+        of.extend_from_slice(&be32(v)); // one run: every unit is of the first kind
+    }
+    [full(b"sgpd", 1, 0, &kind), full(b"sbgp", 0, 0, &of)].concat()
+}
+
 /// The identity matrix boxes carry.
 fn matrix() -> Vec<u8> {
     [0x0001_0000u32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000].iter().flat_map(|v| v.to_be_bytes()).collect()
@@ -676,6 +693,9 @@ impl<W: Write + Seek> MovieWriter<W> {
             }
         }
         stbl.extend_from_slice(&full(if big { b"co64" } else { b"stco" }, 0, 0, &co));
+        if lead > 0 {
+            stbl.extend_from_slice(&rolls(n as u32));
+        }
         let stbl = boxed(b"stbl", &stbl);
 
         let mut minf = full(b"smhd", 0, 0, &[0; 4]);
@@ -1387,9 +1407,20 @@ mod tests {
             let edges = crate::audio::edges::Edges::read(&mut Cursor::new(&file)).unwrap();
             assert!((edges.lead - 2112.0 / 44_100.0).abs() < 1e-9, "{edges:?}");
             assert!((edges.length.unwrap() - (45.0 * 1024.0 - 2112.0) / 44_100.0).abs() < 1e-3, "{edges:?}");
+            // and told apart from a sound that says nothing of it, where 2112 frames more go: every
+            // unit decodes from the one before it on
+            let moov = child(&file, b"moov").unwrap();
+            let sound = children(moov).into_iter().filter(|(k, _)| k == b"trak").nth(1).unwrap().1;
+            let stbl = [b"mdia", b"minf", b"stbl"].iter().fold(sound, |b, k| child(b, k).unwrap());
+            let kinds = [&[1, 0, 0, 0][..], b"roll", &[0, 0, 0, 2, 0, 0, 0, 1, 0xFF, 0xFF]].concat();
+            assert_eq!(child(stbl, b"sgpd"), Some(&kinds[..]));
+            let runs = [&[0; 4][..], b"roll", &[0, 0, 0, 1, 0, 0, 0, 45, 0, 0, 0, 1]].concat();
+            assert_eq!(child(stbl, b"sbgp"), Some(&runs[..]));
         }
-        // without any there is no edit
-        assert_eq!(read_audio_track(&movie_with_sound(Container::Mp4, 48, 94)).unwrap().lead, 0);
+        // without any there is no edit, and nothing said of one
+        let without = movie_with_sound(Container::Mp4, 48, 94);
+        assert_eq!(read_audio_track(&without).unwrap().lead, 0);
+        assert!(!without.windows(4).any(|w| w == b"sgpd" || w == b"sbgp"));
     }
 
     #[test]
