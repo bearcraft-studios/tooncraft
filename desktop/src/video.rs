@@ -437,14 +437,38 @@ mod tests {
             .map(|frame| tooncraft_core::export::draw(&p, At { scene: 0, frame }, w, h, Resampling::Standard, aa))
             .collect();
         let decoder = crate::video_decode::Decoder::default();
+        #[cfg(target_os = "macos")]
+        for path in [dir.join("encoded.mp4").as_path(), std::path::Path::new(&made.path)] {
+            println!("{}", crate::mac_told::pictures(path, 0.0));
+        }
+        let back: Vec<Vec<u8>> = (0..drawn.len())
+            .map(|i| decoder.picture(made.path.clone(), (i as f64 + 0.5) / 24.0).unwrap())
+            .map(|p| crate::video_decode::pixels_of(&p))
+            .collect();
+        for (i, back) in back.iter().enumerate() {
+            // (what each is nearest, and against its own frame upside down: for one that fails)
+            let near = |j: usize| drawn.get(j).map_or(0.0, |d| psnr(back, d));
+            let best = (0..drawn.len()).max_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap();
+            let over: Vec<u8> = drawn[i].chunks(w as usize * 4).rev().flatten().copied().collect();
+            let middle = (h as usize / 2 * w as usize + w as usize / 2) * 4;
+            println!(
+                "frame {}: {:.1} dB, nearest frame {} ({:.1} dB), upside down {:.1} dB, its middle {:?} for {:?}",
+                i + 1,
+                near(i),
+                best + 1,
+                near(best),
+                psnr(back, &over),
+                &back[middle..middle + 4],
+                &drawn[i][middle..middle + 4]
+            );
+        }
         for (i, want) in drawn.iter().enumerate() {
-            let back = decoder.picture(made.path.clone(), (i as f64 + 0.5) / 24.0).unwrap();
-            let own = psnr(&back.pixels, want);
+            let own = psnr(&back[i], want);
             assert!(own > 32.0, "frame {}: {own:.1} dB", i + 1);
             // (each pose lasts two frames: the next other one is two away)
             for j in [i.checked_sub(2), Some(i + 2)].into_iter().flatten() {
                 if let Some(other) = drawn.get(j) {
-                    let theirs = psnr(&back.pixels, other);
+                    let theirs = psnr(&back[i], other);
                     assert!(
                         theirs < own,
                         "frame {} nearer frame {} ({theirs:.1} dB) than its own ({own:.1})",
@@ -488,7 +512,7 @@ mod tests {
                     aa,
                 );
                 let back = decoder.picture(movie.clone(), (f64::from(frame) - 0.5) / 24.0).unwrap();
-                psnr(&back.pixels, &want)
+                psnr(&crate::video_decode::pixels_of(&back), &want)
             })
             .collect();
         each.sort_by(f64::total_cmp);
@@ -539,7 +563,7 @@ mod tests {
         for frame in [1, steps / 2, steps].into_iter().filter(|f| *f >= 1) {
             let want = tooncraft_core::export::draw(&p, At { scene: 0, frame }, w, h, Resampling::Standard, aa);
             let back = decoder.picture(made.path.clone(), (f64::from(frame) - 0.5) / 24.0).unwrap();
-            worst = worst.min(psnr(&back.pixels, &want));
+            worst = worst.min(psnr(&crate::video_decode::pixels_of(&back), &want));
         }
         println!("  frames decoded against drawn: {worst:.1} dB at worst");
         let _ = std::fs::remove_dir_all(&dir);

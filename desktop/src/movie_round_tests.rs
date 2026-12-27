@@ -166,13 +166,21 @@ fn a_movies_edits_say_which_picture_shows_when() {
     order().for_each(|i| check(&cut, i, (i + 2).min(23)));
     // nothing for a quarter of a second: the first picture stands till then, the others come later
     let late = movie("late.mp4", Some((0.25, 0)));
+    #[cfg(target_os = "macos")]
+    for from in [0.0, 0.2] {
+        println!("{}", crate::mac_told::pictures(Path::new(&late), from));
+    }
     order().for_each(|i| check(&late, i, (i - 6).max(0)));
     let both = movie("both.mp4", Some((0.25, 3)));
+    #[cfg(target_os = "macos")]
+    println!("{}", crate::mac_told::pictures(Path::new(&both), 0.0));
     // (Windows hands the pictures left out here over as well, all at 0: the first of them stands
     // while nothing shows)
     order().filter(|i| *i > 6 || !cfg!(windows)).for_each(|i| check(&both, i, (i - 6).max(0) + 3));
     // no edits: its pictures at their own times, which may start late
     let none = movie("none.mp4", None);
+    #[cfg(target_os = "macos")]
+    println!("{}", crate::mac_told::pictures(Path::new(&none), 0.0));
     let first = decoder.picture(none.clone(), 1.0 / 24.0).unwrap();
     let own = (0..3).find(|k| shows(&decoder.picture(none.clone(), f64::from(k + 1) / 24.0).unwrap(), 1)).unwrap();
     assert!(own == 0 || shows(&first, 0));
@@ -270,6 +278,11 @@ fn an_exported_movies_sound_is_heard_where_it_was_put() {
     if let Some(keep) = std::env::var_os("EXPORT_KEEP") {
         std::fs::copy(&made.path, keep).unwrap();
     }
+    // (the encoder's own file and the export: what each says, and where the tone is in each)
+    #[cfg(target_os = "macos")]
+    for path in [temp.as_path(), Path::new(&made.path)] {
+        println!("{}", crate::mac_told::sound(path));
+    }
     let decoder = Decoder::default();
     assert!(decoder.probe(made.path.clone()).unwrap().has_sound);
     let heard = decoder.sound(made.path).unwrap();
@@ -346,8 +359,9 @@ mod mac {
 
     #[test]
     fn a_movie_keeping_transparency_is_read_with_it() {
-        // a ProRes 4444 movie of an empty canvas: every pixel clear
+        // a ProRes 4444 movie of an empty canvas without its background: every pixel clear
         let s = Session::with_canvas(96, 64, 12);
+        s.set_background_visible(false);
         s.export_open();
         s.set_export_tab(ExportTab::Video);
         s.export_choose(ExportControl::FileType, 1);
@@ -359,10 +373,40 @@ mod mac {
             s.export_step().unwrap();
         }
         let made = s.export_finish().unwrap();
+        println!("{}", crate::mac_told::pictures(Path::new(&made.path), 0.0));
         let mut reader = crate::video_decode::mac::Reader::open(Path::new(&made.path)).unwrap();
         let p = reader.picture(0.0).unwrap();
         assert_eq!((p.width, p.height), (info.width, info.height));
         assert!(p.pixels.as_chunks::<4>().0.iter().all(|c| c[3] == 0), "{:?}", &p.pixels[..8]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_movies_clear_half_clear_and_full_parts_stay_so() {
+        use tooncraft_engine::export::movie::{Container, MovieWriter, VideoCodec};
+        // a red band over a half-clear one (its colour multiplied, as exports have it) over nothing
+        let (w, h) = (96u32, 96u32);
+        let band = |c: [u8; 4]| c.repeat((w * h / 3) as usize);
+        let rgba = [band([200, 40, 20, 255]), band([100, 20, 10, 128]), band([0; 4])].concat();
+        let out = std::io::Cursor::new(Vec::new());
+        let mut movie = MovieWriter::with_codec(out, Container::QuickTime, VideoCodec::ProRes4444, w, h, 24).unwrap();
+        for i in 0..3i64 {
+            movie.frame(&tooncraft_engine::export::prores::encode(&rgba, w, h), i * 1_000_000 / 24).unwrap();
+        }
+        let dir = folder("bands");
+        let path = dir.join("bands.mov");
+        std::fs::write(&path, movie.finish().unwrap().into_inner()).unwrap();
+        println!("{}", crate::mac_told::pictures(&path, 0.0));
+        let mut reader = crate::video_decode::mac::Reader::open(&path).unwrap();
+        println!("{}", reader.takes_it_for());
+        let p = reader.picture(0.0).unwrap();
+        assert_eq!((p.width, p.height), (w, h));
+        let at = |y: u32| <[u8; 4]>::try_from(&p.pixels[((y * w + w / 2) * 4) as usize..][..4]).unwrap();
+        let [full, half, clear] = [16, 48, 80].map(at);
+        println!("full {full:?}, half clear {half:?}, clear {clear:?}");
+        assert!(full[3] == 255 && full.iter().zip([200, 40, 20]).all(|(a, b)| a.abs_diff(b) <= 8), "{full:?}");
+        assert!(half[3].abs_diff(128) <= 2, "{half:?}");
+        assert_eq!(clear[3], 0, "{clear:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

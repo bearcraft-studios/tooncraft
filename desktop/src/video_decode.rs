@@ -449,6 +449,13 @@ mod follow;
 #[cfg(any(not(windows), test))]
 pub(crate) mod piped;
 
+/// A decoded picture's pixels (RGBA), whichever way its decoder gives it: as planes, too.
+#[cfg(test)]
+pub fn pixels_of(p: &tooncraft_core::VideoPicture) -> Vec<u8> {
+    let r = tooncraft_core::video::raster_of(p).unwrap();
+    (0..r.height()).flat_map(|y| (0..r.width()).map(move |x| (x, y))).flat_map(|(x, y)| r.pixel(x, y)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{not_apples, row_pitch, see_through, straight};
@@ -557,6 +564,8 @@ mod tests {
             writer.frame(&nv12).unwrap();
         }
         writer.finish().unwrap();
+        #[cfg(target_os = "macos")]
+        println!("{}", crate::mac_told::pictures(&path, 0.0));
         let picture = super::system::Reader::open(&path.to_string_lossy()).and_then(|mut r| r.picture(0.0));
         let _ = std::fs::remove_dir_all(&dir);
         Some(picture.unwrap_or_else(|| panic!("{w} x {h}: no picture back")))
@@ -628,7 +637,12 @@ mod tests {
             let Some(p) = there_and_back(w, h) else { return };
             assert_eq!((p.width, p.height), (w, h));
             let (w, h) = (w as usize, h as usize);
-            let red = |x: usize, y: usize| p.pixels.get((y * w + x) * 4).copied().unwrap_or(0);
+            let pixels = super::pixels_of(&p);
+            let red = |x: usize, y: usize| pixels.get((y * w + x) * 4).copied().unwrap_or(0);
+            println!("{w} x {h}: {:?}", p.layout);
+            for y in (0..8).map(|i| i * h / 8 + h / 16) {
+                println!("  row {y}: {:?}", [1, 3, 5, 7, 9, 11, 13, 15].map(|i| red(i * w / 16, y)));
+            }
             // the block's sides stand upright all the way down
             for y in (h / 8 + 4..h / 2 - 4).step_by(8) {
                 let (inside, outside) = ([w / 8 + 4, w / 2 - 5], [w / 8 - 5, w / 2 + 4]);

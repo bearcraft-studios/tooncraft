@@ -41,6 +41,9 @@ mod liquify;
 mod logfile;
 #[cfg(target_os = "macos")]
 mod mac_media;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod mac_told;
 mod markers;
 mod media;
 mod menu_guard;
