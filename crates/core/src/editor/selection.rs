@@ -153,7 +153,21 @@ impl Editor {
         let area = self.sel.area.as_ref()?;
         let l = self.current_drawing()?.layers.get(index)?;
         let back = self.drawing_layer_world(index)?.inverse()?;
-        Some(area.mask(back, l.pixels.width(), l.pixels.height()))
+        let mut mask = area.mask(back, l.pixels.width(), l.pixels.height());
+        if l.is_pixel() && area.soft_edge == 0.0 {
+            let (cols, rows) = mask.grid();
+            for ty in 0..rows {
+                for tx in 0..cols {
+                    if let Some(t) = mask.tile_mut(tx, ty) {
+                        for p in t.px.as_chunks_mut::<4>().0.iter_mut() {
+                            p[3] = if p[3] >= 128 { 255 } else { 0 };
+                        }
+                    }
+                }
+            }
+            mask.drop_clear_tiles();
+        }
+        Some(mask)
     }
 
     /// The transform tool's second tap: with nothing selected, selects a rectangle round the
